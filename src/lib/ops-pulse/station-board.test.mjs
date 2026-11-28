@@ -217,9 +217,9 @@ test("DSR normalization preserves incomplete history and unattempted assigned sh
   assert.equal(board.daDsr[0].dsrPct, 15/17*100);
   const station = {stationCode: "KLZA", board};
   const sheets = stationBoardSheets({businessDate:"2026-11-03"}, "dsr", [station]);
-  assert.equal(sheets[0].rows[0]["Outcome missing"], 1);
+  assert.equal(sheets[0].rows[0]["Amazon status"], "Source retry: 1");
   assert.equal(sheets[0].rows[0]["History checks pending"], 334);
-  assert.equal(sheets[0].rows.at(-1)["Outcome missing"], 1);
+  assert.equal(sheets[0].rows.at(-1)["Amazon status"], "Source retry: 1");
 });
 
 test('DSR uses the agreed five operational bands and respects the configured target', async () => {

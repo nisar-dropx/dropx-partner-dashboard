@@ -1,4 +1,5 @@
 "use client";
+import { dsrStatusText } from '@/lib/ops-pulse/dsr-statuses';
 import { boardRefreshReasonNote, boardRefreshStatus } from "@/lib/ops-pulse/board-refresh-status";
 import { boardSourceStatus, withBoardSourceStatus } from "@/lib/ops-pulse/board-source-status";
 import { RtsReport } from "./rts-report";
@@ -245,7 +246,7 @@ function buildShareTable(
     DSR_HEADERS.rejected,
     DSR_HEADERS.oor,
     DSR_HEADERS.total,
-    ...(hasOther ? ["Outcome missing"] : []),
+    ...(hasOther ? ["Amazon status"] : []),
     pctHeader,
   ];
   const rows: BoardShareCell[][] = [];
@@ -262,7 +263,7 @@ function buildShareTable(
         { text: String(da.rejected || 0), align: "right" },
         { text: String(da.oor || 0), color: oorTextColor(da.oor, da.total, station.fetchedAt), bold: !!oorTextColor(da.oor, da.total, station.fetchedAt), align: "right" },
         { text: String(da.total), align: "right" },
-        ...(hasOther ? [{ text: String(da.other || 0), align: "right" as const }] : []),
+        ...(hasOther ? [{ text: dsrStatusText(da), align: "right" as const }] : []),
         { text: da.total ? `${da.dsrPct.toFixed(2)}%` : "—", bold: true, bg: da.total ? dsrHeatColor(da.dsrPct) : undefined, color: da.total ? dsrPctTextColor(da.dsrPct) : undefined, align: "right" },
       ]);
     }
@@ -277,7 +278,7 @@ function buildShareTable(
       { text: String(tot.rejected), bold: true, align: "right", bg: "#edf2f8" },
       { text: String(tot.oor), bold: true, align: "right", bg: "#edf2f8" },
       { text: String(tot.total), bold: true, align: "right", bg: "#edf2f8" },
-      ...(hasOther ? [{ text: String(tot.other || 0), align: "right" as const, bold: true }] : []),
+      ...(hasOther ? [{ text: dsrStatusText(tot), align: "right" as const, bold: true }] : []),
       { text: `${tot.dsrPct.toFixed(2)}%`, bold: true, bg: dsrHeatColor(tot.dsrPct), color: dsrPctTextColor(tot.dsrPct), align: "right" },
     ]);
   }
@@ -1343,12 +1344,12 @@ export function StationBoardView({ initial, stationNames = {}, clusters = [], in
         </div> : <div className={s.scroll}>
           <ReportTable className={`${s.table} ${s.compactTable}`} reportTitle={report.title} reportExport={() => excelReport()}>
             <thead><tr>{report.headers.map(header => <th key={header} aria-sort={sort.header === header ? sort.direction === "asc" ? "ascending" : "descending" : "none"}>
-              <button type="button" className={s.sortButton} title={header === STATION_DSR_PENDING_HEADER ? "Physically at station, due on the selected date, with no dispatch or attempt on or before that date. Driver assignment alone does not exclude a shipment." : header === STATION_DSR_PHYSICAL_HEADER ? "All shipments physically at station across EDD dates, including held and returned stock. Includes EDD pending today; these columns are not additive." : header === "Outcome missing" ? "Click to inspect shipments awaiting history verification or returned without a recorded delivery outcome. A return alone does not prove failure or rejection. Included in Assigned." : header === DSR_HEADERS.failed ? "Amazon delivery-failed outcome: the operational attempted count. Rejections remain separate." : header === DSR_HEADERS.oor ? "Red: more than 50% still on road from 1 pm IST, based on the station snapshot time." : undefined} onClick={() => setSorts(previous => ({ ...previous, [sortKey]: { header, direction: sort.header === header && sort.direction === "desc" ? "asc" : "desc" } }))}>{header}<span aria-hidden="true">{sort.header === header ? sort.direction === "asc" ? "↑" : "↓" : "↕"}</span></button>
+              <button type="button" className={s.sortButton} title={header === STATION_DSR_PENDING_HEADER ? "Physically at station, due on the selected date, with no dispatch or attempt on or before that date. Driver assignment alone does not exclude a shipment." : header === STATION_DSR_PHYSICAL_HEADER ? "All shipments physically at station across EDD dates, including held and returned stock. Includes EDD pending today; these columns are not additive." : header === "Amazon status" ? "Actual Amazon state and reason for remaining assigned shipments. Source retries are data checks, not shipment statuses. Click for tracking IDs." : header === DSR_HEADERS.failed ? "Amazon delivery-failed outcome: the operational attempted count. Rejections remain separate." : header === DSR_HEADERS.oor ? "Red: more than 50% still on road from 1 pm IST, based on the station snapshot time." : undefined} onClick={() => setSorts(previous => ({ ...previous, [sortKey]: { header, direction: sort.header === header && sort.direction === "desc" ? "asc" : "desc" } }))}>{header}<span aria-hidden="true">{sort.header === header ? sort.direction === "asc" ? "↑" : "↓" : "↕"}</span></button>
             </th>)}</tr></thead>
             <tbody>{report.rows.slice(0, report.rows.length - report.totalRows).map((row, i) => <tr key={`${report.rowStations[i]}-${i}`} className={report.groupStarts[i] ? s.groupStart : undefined}>
               {row.map((cell, column) => {
                 const header = report.headers[column];
-                const metric = ({ [STATION_DSR_PENDING_HEADER]: "eddPending", [STATION_DSR_PHYSICAL_HEADER]: "physicalAtStation", Assigned: "assigned", Total: "assigned", Delivered: "delivered", "Delivery Failed": "failed", "Delivery Rejected": "rejected", "Out on Road": "onRoad", "Outcome missing": "other" } as Record<string, StationDsrMetric>)[header];
+                const metric = ({ [STATION_DSR_PENDING_HEADER]: "eddPending", [STATION_DSR_PHYSICAL_HEADER]: "physicalAtStation", Assigned: "assigned", Total: "assigned", Delivered: "delivered", "Delivery Failed": "failed", "Delivery Rejected": "rejected", "Out on Road": "onRoad", "Amazon status": "other" } as Record<string, StationDsrMetric>)[header];
                 const stationCode = report.rowStations[i];
                 const stationMetric = view === "dsr" && level === "station" && metric && cell.text !== "—";
                 return <td key={column} style={{ background: cell.bg, color: cell.color, textAlign: cell.align, fontWeight: cell.bold ? 650 : undefined }}>
@@ -1491,26 +1492,26 @@ export function StationBoardView({ initial, stationNames = {}, clusters = [], in
                     <strong>{view === "dot" ? "DOT" : view === "premium" ? "Premium DOT" : view === "standard" ? "Standard DOT" : view === "swa" ? "SWA DSR" : view === "zero" ? "Zero deliveries" : "DA DSR"} · {selected.stationCode}</strong>
                     <small>{formatOpsDate(payload.businessDate, payload.businessDate)} · DropX Logistics</small>
                   </div>
-                  <div className={s.shareColsWide} style={{ gridTemplateColumns: "minmax(88px, 1.5fr) repeat(7, minmax(46px, .85fr))" }}>
+                  <div className={s.shareColsWide} style={{ gridTemplateColumns: "minmax(88px, 1.5fr) repeat(5, minmax(46px, .85fr)) minmax(140px, 2fr) minmax(46px, .85fr)" }}>
                     <span>{DSR_HEADERS.da}</span>
                     <span>{DSR_HEADERS.total}</span>
                     <span>{DSR_HEADERS.delivered}</span>
                     <span>{DSR_HEADERS.oor}</span>
                     <span>{DSR_HEADERS.failed}</span>
                     <span>{DSR_HEADERS.rejected}</span>
-                    <span>Outcome missing</span>
+                    <span>Amazon status</span>
                     <span>{isDotView(view) ? "DOT%" : DSR_HEADERS.dsrPct}</span>
                   </div>
                   <div className={`${s.shareRows} ${s.shareRowsScroll}`}>
                     {[...daDsrForView(selected.board, view)].sort((a, b) => view === "zero" ? b.oor - a.oor : b.dsrPct - a.dsrPct).map((da) => (
-                      <div key={da.driverId} className={s.shareRowWide} style={{ gridTemplateColumns: "minmax(88px, 1.5fr) repeat(7, minmax(46px, .85fr))" }}>
+                      <div key={da.driverId} className={s.shareRowWide} style={{ gridTemplateColumns: "minmax(88px, 1.5fr) repeat(5, minmax(46px, .85fr)) minmax(140px, 2fr) minmax(46px, .85fr)" }}>
                         <span title={da.driverName || da.driverId}>{da.driverName || da.driverId}</span>
                         <strong>{da.total}</strong>
                         <strong>{da.delivered}</strong>
                         <strong title="Red: more than 50% still on road in a snapshot taken from 1 pm IST onward." style={{ color: oorTextColor(da.oor, da.total, selected.fetchedAt) }}>{da.oor || 0}</strong>
                         <strong>{da.failed || 0}</strong>
                         <strong>{da.rejected || 0}</strong>
-                        <strong>{da.other || 0}</strong>
+                        <strong>{dsrStatusText(da)}</strong>
                         <strong style={{ background: performanceColour(da.dsrPct, performanceTarget).bg, color: performanceColour(da.dsrPct, performanceTarget).color }}>{da.dsrPct.toFixed(2)}%</strong>
                       </div>
                     ))}
@@ -1521,14 +1522,14 @@ export function StationBoardView({ initial, stationNames = {}, clusters = [], in
                       }
                       const tot = sumDaDsr(das);
                       return (
-                        <div className={`${s.shareRowWide} ${s.shareTotal}`} style={{ gridTemplateColumns: "minmax(88px, 1.5fr) repeat(7, minmax(46px, .85fr))" }}>
+                        <div className={`${s.shareRowWide} ${s.shareTotal}`} style={{ gridTemplateColumns: "minmax(88px, 1.5fr) repeat(5, minmax(46px, .85fr)) minmax(140px, 2fr) minmax(46px, .85fr)" }}>
                           <span>Grand Total · {tot.daCount} DA{tot.daCount === 1 ? "" : "s"}</span>
                           <strong>{tot.total}</strong>
                           <strong>{tot.delivered}</strong>
                           <strong>{tot.oor}</strong>
                           <strong>{tot.failed}</strong>
                           <strong>{tot.rejected}</strong>
-                          <strong>{tot.other || 0}</strong>
+                          <strong>{dsrStatusText(tot)}</strong>
                           <strong style={{ background: performanceColour(tot.dsrPct, performanceTarget).bg, color: performanceColour(tot.dsrPct, performanceTarget).color }}>{tot.dsrPct.toFixed(2)}%</strong>
                         </div>
                       );
