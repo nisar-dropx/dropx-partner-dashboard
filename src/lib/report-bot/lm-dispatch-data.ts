@@ -23,7 +23,8 @@ export type DispatchReport = {
 };
 export type TodayEddStation = { stationCode: string; count: number; trackingIds: BoardTidExportRow[]; asOf: string };
 export type TodayEddSnapshot = { asOf: string; stations: TodayEddStation[]; unverifiedStations: string[]; pending: boolean };
-export type EodDsrRow = { Station:string; "Verified total":number; Delivered:number; "Delivery failed":number; Rejected:number; "On road":number; "DSR %":string };
+import {dsrSummary,type EodDsrRow} from "./lm-dsr-summary";
+export type {EodDsrRow} from "./lm-dsr-summary";
 export type EodCReturnRow = CReturnSummary;
 export type EodDigest = {
   asOf:string;
@@ -158,11 +159,7 @@ export async function loadEodDigest(stationCodes: string[], day: string, options
   const stamps:string[] = [];
   for (const station of stations.sort((a,b)=>a.stationCode.localeCompare(b.stationCode))) {
     stamps.push(fresh(station.fetchedAt, day,options.maxAgeMinutes??90));
-    const das = station.board.daDsr;
-    const sum = (key:"delivered"|"failed"|"rejected"|"oor"|"total") => das.reduce((total,row)=>total+Number(row[key] || 0),0);
-    const delivered = sum("delivered");
-    const known = delivered + sum("failed") + sum("rejected") + sum("oor");
-    dsr.push({Station:station.stationCode,"Verified total":known,Delivered:delivered,"Delivery failed":sum("failed"),Rejected:sum("rejected"),"On road":sum("oor"),"DSR %":known ? `${(delivered/known*100).toFixed(1)}%` : "—"});
+    dsr.push(dsrSummary(station.stationCode,station.board.daDsr));
     dot.push(eodDotRow(station.stationCode, stationDotTotals(station.board,"standard"), stationDotTotals(station.board,"premium")));
 
   }
@@ -349,9 +346,8 @@ export async function loadDispatchReport(key: ReportKey, company: string, locati
   if (key === "zero") {
     rows.push(["Zero-delivery rows", zero.length], ...zero.map((d): [string,number] => [d.driverName || d.driverId || "Unassigned", d.total]));
   } else {
-    const sum = (key: "delivered"|"total"|"failed"|"rejected"|"oor") => das.reduce((n,d) => n+d[key],0);
-    const total=sum("total"), delivered=sum("delivered");
-    rows.push(["Total",total],["Delivered",delivered],["On road",sum("oor")],["Failed",sum("failed")],["Rejected",sum("rejected")],["DSR",total ? (100*delivered/total).toFixed(2)+"%" : "—"]);
+    const summary=dsrSummary(code,das);
+    rows.push(...Object.entries(summary).filter(([key,value])=>key!=='Station'&&(key!=='Source retries'||value!==0)) as DispatchReport['rows']);
   }
   if (b.dsrHistoryPending) rows.push(["History checks pending", b.dsrHistoryPending]);
   return { asOf, rows, pending: key === "zero" ? zero.length > 0 : das.some(d => d.delivered < d.total) };

@@ -2,13 +2,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import ts from 'typescript';
+import * as dsr from './lm-dsr-summary.ts';
 import * as live from './lm-live-report.ts';
 function fixture(){
  const day=new Date(Date.now()+19800000).toISOString().slice(0,10),queued=[];
  const station=(code,age)=>({stationCode:code,businessDate:day,hasSnapshot:true,fetchedAt:new Date(Date.now()-age*60000).toISOString(),board:{daDsr:[{delivered:4,failed:0,rejected:0,oor:6}],cReturnTotal:0,physicalInventoryCount:0}});
  const rows=[station('FRESH',1),station('STALE',60)];
  const dependencies={
-  './lm-live-report':live,
+  './lm-live-report':live,'./lm-dsr-summary':dsr,
   '@/lib/ops-pulse/edd-worker':{fetchLoadFlashBoard:async()=>({stations:rows}),fetchLoadFlashTracking:async()=>[],queueLoadFlashStations:async codes=>queued.push(codes)},
   '@/lib/ops-pulse/station-board-tids':{BOARD_TID:{EDD:'edd',PHYSICAL:'physical',CRETURN:'creturn'},mapBoardTidExportRows:()=>[]},
   '@/lib/ops-pulse/dot-metrics':{stationDotTotals:()=>({})},'./lm-eod-dot':{eodDotRow:()=>({})},

@@ -1,3 +1,4 @@
+import { dsrStatusCounts, dsrStatusText } from './dsr-statuses.ts';
 import { sumDot, parseDotTotals, type DotTotals } from "./dot-metrics.ts";
 import type { StationBoardRegionId } from "./station-board-regions.ts";
 import { regionForStation, regionLabel, STATION_BOARD_REGIONS } from "./station-board-regions.ts";
@@ -47,6 +48,7 @@ export type StationBoardDaDsr = {
   rejected: number;
   oor: number;
   other?: number;
+  otherStatuses?: Record<string, number>;
   total: number;
   dsrPct: number;
 };
@@ -206,6 +208,7 @@ export function sumDaDsr(rows: StationBoardDaDsr[]): {
   rejected: number;
   oor: number;
   other?: number;
+  otherStatuses?: Record<string, number>;
   total: number;
   dsrPct: number;
   daCount: number;
@@ -271,6 +274,7 @@ function parseDaDsrList(value: unknown): StationBoardDaDsr[] {
       rejected: Number(da.rejected) || 0,
       oor: Number(da.oor) || 0,
       other: Number(da.other) || 0,
+      otherStatuses: da.otherStatuses && typeof da.otherStatuses === 'object' ? Object.fromEntries(Object.entries(da.otherStatuses).filter(([,n]) => Number.isSafeInteger(n) && Number(n)>0).map(([k,n]) => [k,Number(n)])) : undefined,
       total,
       dsrPct: total > 0 ? (delivered / total) * 100 : 0,
     });
@@ -817,7 +821,7 @@ export function stationBoardSheets(
         [DSR_HEADERS.failed]: da.failed,
         [DSR_HEADERS.rejected]: da.rejected,
         [DSR_HEADERS.dsrPct]: da.dsrPct,
-        "Outcome missing": da.other || 0,
+        "Amazon status": dsrStatusText(da),
         "History checks pending": station.board.dsrHistoryPending || 0,
         "Zero delivery": da.delivered === 0 ? "Yes" : "No",
       })),
@@ -835,7 +839,7 @@ export function stationBoardSheets(
         [DSR_HEADERS.failed]: tot.failed,
         [DSR_HEADERS.rejected]: tot.rejected,
         [DSR_HEADERS.dsrPct]: tot.dsrPct,
-        "Outcome missing": tot.other || 0,
+        "Amazon status": dsrStatusText(tot),
         "History checks pending": stations.reduce((n, s) => n + (s.board.dsrHistoryPending || 0), 0),
         "Zero delivery": "",
       });
@@ -864,7 +868,7 @@ export function stationBoardSheets(
       [DSR_HEADERS.oor]: da.oor,
       [DSR_HEADERS.failed]: da.failed,
       [DSR_HEADERS.rejected]: da.rejected,
-        "Outcome missing": da.other || 0,
+        "Amazon status": dsrStatusText(da),
         "History checks pending": station.board.dsrHistoryPending || 0,
       [DSR_HEADERS.dsrPct]: da.dsrPct,
     }));
@@ -880,7 +884,7 @@ export function stationBoardSheets(
         [DSR_HEADERS.failed]: tot.failed,
         [DSR_HEADERS.rejected]: tot.rejected,
         [DSR_HEADERS.dsrPct]: tot.dsrPct,
-        "Outcome missing": tot.other || 0,
+        "Amazon status": dsrStatusText(tot),
         "History checks pending": stations.reduce((n, s) => n + (s.board.dsrHistoryPending || 0), 0),
       });
     }
