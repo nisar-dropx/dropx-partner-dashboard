@@ -106,6 +106,11 @@ export async function tableReportSvg(title: string, columns: string[], rows: Arr
   const columnWidth = Math.max(Math.floor(minimumWidth/columns.length),102, Math.min(158, Math.floor(1264 / columns.length)));
   const widths = columns.map((column,index)=>{
     if(!compact)return columnWidth;
+    if(column.startsWith('Amazon: ')) {
+      const parts=column.slice(8).split(' · ');
+      const lines=parts.length>1?[`Amazon: ${parts[0]}`,parts.slice(1).join(' · ')]:['Amazon:',parts[0]];
+      return Math.max(90,Math.min(200,Math.max(...lines.map(line=>line.length))*6.3+16));
+    }
     const values=rows.map(row=>String(row[index]??''));
     const content=Math.max(0,...values.map(value=>value.length));
     const label=Math.max(...column.split(/\s+/).map(word=>word.length));
@@ -120,6 +125,10 @@ export async function tableReportSvg(title: string, columns: string[], rows: Arr
   const rowHeight = 26, titleHeight = 34, headerHeight=compact?36:rowHeight;
   const headerLines=(label:string)=>{
     if(!compact)return [label];
+    if(label.startsWith('Amazon: ')) {
+      const parts=label.slice(8).split(' · ');
+      return parts.length>1?[`Amazon: ${parts[0]}`,parts.slice(1).join(' · ')]:['Amazon:',parts[0]];
+    }
     const special:Record<string,string[]>= {'EDD at station':['EDD at','station'],'Physical at station':['Physical at','station'],'Verified total':['Assigned'],'Delivery failed':['Delivery','failed'],'Pickup failed':['Pickup','failed'],'At station':/c[ -]?return/i.test(title)?['At station','unassigned']:['At station']};
     return special[label]|| (label.length>10&&label.includes(' ')?[label.slice(0,label.lastIndexOf(' ')),label.slice(label.lastIndexOf(' ')+1)]:[label]);
   };
