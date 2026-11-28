@@ -1,5 +1,4 @@
 "use client";
-import { dsrStatusText } from '@/lib/ops-pulse/dsr-statuses';
 import { boardRefreshReasonNote, boardRefreshStatus } from "@/lib/ops-pulse/board-refresh-status";
 import { boardSourceStatus, withBoardSourceStatus } from "@/lib/ops-pulse/board-source-status";
 import { RtsReport } from "./rts-report";
@@ -237,7 +236,6 @@ function buildShareTable(
           : view === "swa" ? "SWA DSR" : zeroOnly ? "Zero deliveries"
             : "DSR";
   const pctHeader = view === "dot" || view === "premium" || view === "standard" ? "DOT%" : DSR_HEADERS.dsrPct;
-  const hasOther = stations.some((s) => daDsrForView(s.board, view).some((d) => (d.other || 0) > 0));
   const headers = [
     "Station",
     DSR_HEADERS.da,
@@ -246,7 +244,6 @@ function buildShareTable(
     DSR_HEADERS.rejected,
     DSR_HEADERS.oor,
     DSR_HEADERS.total,
-    ...(hasOther ? ["Amazon status"] : []),
     pctHeader,
   ];
   const rows: BoardShareCell[][] = [];
@@ -263,7 +260,6 @@ function buildShareTable(
         { text: String(da.rejected || 0), align: "right" },
         { text: String(da.oor || 0), color: oorTextColor(da.oor, da.total, station.fetchedAt), bold: !!oorTextColor(da.oor, da.total, station.fetchedAt), align: "right" },
         { text: String(da.total), align: "right" },
-        ...(hasOther ? [{ text: dsrStatusText(da), align: "right" as const }] : []),
         { text: da.total ? `${da.dsrPct.toFixed(2)}%` : "—", bold: true, bg: da.total ? dsrHeatColor(da.dsrPct) : undefined, color: da.total ? dsrPctTextColor(da.dsrPct) : undefined, align: "right" },
       ]);
     }
@@ -278,7 +274,6 @@ function buildShareTable(
       { text: String(tot.rejected), bold: true, align: "right", bg: "#edf2f8" },
       { text: String(tot.oor), bold: true, align: "right", bg: "#edf2f8" },
       { text: String(tot.total), bold: true, align: "right", bg: "#edf2f8" },
-      ...(hasOther ? [{ text: dsrStatusText(tot), align: "right" as const, bold: true }] : []),
       { text: `${tot.dsrPct.toFixed(2)}%`, bold: true, bg: dsrHeatColor(tot.dsrPct), color: dsrPctTextColor(tot.dsrPct), align: "right" },
     ]);
   }
@@ -1492,26 +1487,24 @@ export function StationBoardView({ initial, stationNames = {}, clusters = [], in
                     <strong>{view === "dot" ? "DOT" : view === "premium" ? "Premium DOT" : view === "standard" ? "Standard DOT" : view === "swa" ? "SWA DSR" : view === "zero" ? "Zero deliveries" : "DA DSR"} · {selected.stationCode}</strong>
                     <small>{formatOpsDate(payload.businessDate, payload.businessDate)} · DropX Logistics</small>
                   </div>
-                  <div className={s.shareColsWide} style={{ gridTemplateColumns: "minmax(88px, 1.5fr) repeat(5, minmax(46px, .85fr)) minmax(140px, 2fr) minmax(46px, .85fr)" }}>
+                  <div className={s.shareColsWide} style={{ gridTemplateColumns: "minmax(88px, 1.5fr) repeat(6, minmax(46px, .85fr))" }}>
                     <span>{DSR_HEADERS.da}</span>
                     <span>{DSR_HEADERS.total}</span>
                     <span>{DSR_HEADERS.delivered}</span>
                     <span>{DSR_HEADERS.oor}</span>
                     <span>{DSR_HEADERS.failed}</span>
                     <span>{DSR_HEADERS.rejected}</span>
-                    <span>Amazon status</span>
                     <span>{isDotView(view) ? "DOT%" : DSR_HEADERS.dsrPct}</span>
                   </div>
                   <div className={`${s.shareRows} ${s.shareRowsScroll}`}>
                     {[...daDsrForView(selected.board, view)].sort((a, b) => view === "zero" ? b.oor - a.oor : b.dsrPct - a.dsrPct).map((da) => (
-                      <div key={da.driverId} className={s.shareRowWide} style={{ gridTemplateColumns: "minmax(88px, 1.5fr) repeat(5, minmax(46px, .85fr)) minmax(140px, 2fr) minmax(46px, .85fr)" }}>
+                      <div key={da.driverId} className={s.shareRowWide} style={{ gridTemplateColumns: "minmax(88px, 1.5fr) repeat(6, minmax(46px, .85fr))" }}>
                         <span title={da.driverName || da.driverId}>{da.driverName || da.driverId}</span>
                         <strong>{da.total}</strong>
                         <strong>{da.delivered}</strong>
                         <strong title="Red: more than 50% still on road in a snapshot taken from 1 pm IST onward." style={{ color: oorTextColor(da.oor, da.total, selected.fetchedAt) }}>{da.oor || 0}</strong>
                         <strong>{da.failed || 0}</strong>
                         <strong>{da.rejected || 0}</strong>
-                        <strong>{dsrStatusText(da)}</strong>
                         <strong style={{ background: performanceColour(da.dsrPct, performanceTarget).bg, color: performanceColour(da.dsrPct, performanceTarget).color }}>{da.dsrPct.toFixed(2)}%</strong>
                       </div>
                     ))}
@@ -1522,14 +1515,13 @@ export function StationBoardView({ initial, stationNames = {}, clusters = [], in
                       }
                       const tot = sumDaDsr(das);
                       return (
-                        <div className={`${s.shareRowWide} ${s.shareTotal}`} style={{ gridTemplateColumns: "minmax(88px, 1.5fr) repeat(5, minmax(46px, .85fr)) minmax(140px, 2fr) minmax(46px, .85fr)" }}>
+                        <div className={`${s.shareRowWide} ${s.shareTotal}`} style={{ gridTemplateColumns: "minmax(88px, 1.5fr) repeat(6, minmax(46px, .85fr))" }}>
                           <span>Grand Total · {tot.daCount} DA{tot.daCount === 1 ? "" : "s"}</span>
                           <strong>{tot.total}</strong>
                           <strong>{tot.delivered}</strong>
                           <strong>{tot.oor}</strong>
                           <strong>{tot.failed}</strong>
                           <strong>{tot.rejected}</strong>
-                          <strong>{dsrStatusText(tot)}</strong>
                           <strong style={{ background: performanceColour(tot.dsrPct, performanceTarget).bg, color: performanceColour(tot.dsrPct, performanceTarget).color }}>{tot.dsrPct.toFixed(2)}%</strong>
                         </div>
                       );

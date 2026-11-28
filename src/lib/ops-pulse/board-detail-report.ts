@@ -1,4 +1,3 @@
-import { dsrStatusText } from './dsr-statuses.ts';
 import { CRETURN_DISPLAY, CRETURN_SHORT, CRETURN_PICKED_UP_BUCKET, pickupPctColor, pickupPctTextColor, sumDaDsr, dsrHeatColor, dsrPctTextColor, oorTextColor, type StationBoardStation } from './station-board.ts';
 import { STATION_DSR_PENDING_HEADER, STATION_DSR_PHYSICAL_HEADER, type StationDsrInventorySummary } from './station-dsr-summary.ts';
 import type { BoardShareCell, BoardShareTable } from './station-board-share.ts';
@@ -60,13 +59,12 @@ export function dsrStationTable(
   title = zeroOnly ? 'Zero deliveries' : 'DSR',
   dsrTarget = 94,
 ): BoardShareTable {
-  const hasOther = stations.some(s => pickDas(s.board).some(d => (d.other || 0) > 0));
   const showInventory = Boolean(inventory) && !zeroOnly;
   const inventoryHeaders = showInventory ? [STATION_DSR_PENDING_HEADER, STATION_DSR_PHYSICAL_HEADER] : [];
-  const headers = ['Station', 'Location', ...inventoryHeaders, 'Total', 'Delivered', 'Out on Road', 'Delivery Failed', 'Delivery Rejected', ...(hasOther ? ['Amazon status'] : []), 'DSR%'];
+  const headers = ['Station', 'Location', ...inventoryHeaders, 'Total', 'Delivered', 'Out on Road', 'Delivery Failed', 'Delivery Rejected', 'DSR%'];
   const all = stations.flatMap(s => pickDas(s.board)).filter(d => !zeroOnly || (d.total > 0 && d.delivered === 0));
   const inventoryCells = (summary?: StationDsrInventorySummary): BoardShareCell[] => inventoryHeaders.length ? [summary ? numberCell(summary.eddPending) : { text: '—', align: 'right' }, summary ? numberCell(summary.physicalAtStation) : { text: '—', align: 'right' }] : [];
-  const metrics = (sum: ReturnType<typeof sumDaDsr>, at?: string | null): BoardShareCell[] => [numberCell(sum.total), numberCell(sum.delivered), { ...numberCell(sum.oor), color: oorTextColor(sum.oor, sum.total, at) }, numberCell(sum.failed), numberCell(sum.rejected), ...(hasOther ? [{text:dsrStatusText(sum),align:'left' as const}] : []), { text: sum.total ? `${sum.dsrPct.toFixed(2)}%` : '—', align: 'right', bold: true, bg: sum.total ? dsrHeatColor(sum.dsrPct) : undefined, color: sum.total ? dsrPctTextColor(sum.dsrPct) : undefined }];
+  const metrics = (sum: ReturnType<typeof sumDaDsr>, at?: string | null): BoardShareCell[] => [numberCell(sum.total), numberCell(sum.delivered), { ...numberCell(sum.oor), color: oorTextColor(sum.oor, sum.total, at) }, numberCell(sum.failed), numberCell(sum.rejected), { text: sum.total ? `${sum.dsrPct.toFixed(2)}%` : '—', align: 'right', bold: true, bg: sum.total ? dsrHeatColor(sum.dsrPct) : undefined, color: sum.total ? dsrPctTextColor(sum.dsrPct) : undefined }];
   const rows: BoardShareCell[][] = stations.flatMap(s => {
     const sum = sumDaDsr(pickDas(s.board).filter(d => !zeroOnly || (d.total > 0 && d.delivered === 0)));
     if (zeroOnly && !sum.total) return [];

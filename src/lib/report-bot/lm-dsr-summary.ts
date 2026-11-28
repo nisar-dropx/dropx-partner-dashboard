@@ -24,9 +24,16 @@ export function dsrSummary(station:string,rows:DsrSourceRow[]):EodDsrRow {
   return result;
 }
 
-export function dsrColumns(rows:EodDsrRow[]):string[] {
-  const states=[...new Set(rows.flatMap(row=>Object.keys(row).filter(key=>key.startsWith('Amazon: '))))].sort();
-  return ['Station','Assigned','Delivered','Delivery failed','Rejected','On road',...states,...(rows.some(row=>row['Source retries']>0)?['Source retries']:[]),'DSR %'];
+export function dsrColumns(_rows:EodDsrRow[]):string[] {
+  return ['Station','Assigned','Delivered','Attempted','Rejected','On road','DSR %'];
+}
+/** Report columns describe delivery outcomes. Warehouse states remain drill-down evidence. */
+export function dsrReportRow(row:EodDsrRow):Record<string,string|number> {
+  return Object.fromEntries(dsrColumns([row]).map(key=>[key,key==='Attempted'?row['Delivery failed']:row[key]??0]));
+}
+export function dsrReportNote(rows:EodDsrRow[]):string {
+  const total=dsrGrandTotal(rows),remaining=total.Assigned-total.Delivered-Number(total['Delivery failed'])-total.Rejected-Number(total['On road']);
+  return ['Attempted = unsuccessful delivery attempts.',remaining>0?`${remaining.toLocaleString('en-IN')} assigned shipments have no confirmed delivery attempt; included in assigned.`:'',Number(total['Source retries'])>0?`${total['Source retries']} awaiting source verification.`:''].filter(Boolean).join(' ');
 }
 export function dsrGrandTotal(rows:EodDsrRow[]):EodDsrRow {
   const total:EodDsrRow={Station:'Grand total',Assigned:0,Delivered:0,'Delivery failed':0,Rejected:0,'On road':0,'Source retries':0,'DSR %':'—'};

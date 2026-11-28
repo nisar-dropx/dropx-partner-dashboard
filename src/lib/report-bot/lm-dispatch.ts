@@ -1,4 +1,4 @@
-import {dsrColumns,dsrGrandTotal} from './lm-dsr-summary';
+import {dsrColumns,dsrGrandTotal,dsrReportRow,dsrReportNote} from './lm-dsr-summary';
 import {deliverDispatchOutputs} from './lm-dispatch-delivery';
 import {quietScrub} from './lm-scrub-quiet';
 import {highValueOutputs} from "./lm-high-value-output";
@@ -167,16 +167,16 @@ function sumNumeric<T extends Record<string,string|number>>(rows:T[],key:string)
 
 async function eodOutputs(route:Route,digest:EodDigest,region:string,day:string,recognitionNumbers:string[],focusNumbers:string[],staticNumbers:string[]):Promise<SendOutput[]> {
   const dsrTotal=sumNumeric(digest.dsr,"Assigned"),dsrDelivered=sumNumeric(digest.dsr,"Delivered");
-  const dsr=[...digest.dsr,dsrGrandTotal(digest.dsr)];
+  const dsr=[...digest.dsr,dsrGrandTotal(digest.dsr)].map(dsrReportRow);
   const dot=[...digest.dot,eodDotTotalRow(digest.dot)];
   const creturn=[...digest.creturn,cReturnTotal(digest.creturn)];
   const dsrTitle=performanceTitle('dsr',day)+(digest.dsr.some(row=>row['Source retries']>0)?' · Provisional':'');
-  const dsrCaption=[`*${dsrTitle}*`,[...new Set([...staticNumbers,...recognitionNumbers,...focusNumbers])].map(n=>'@'+n).join(' ')].filter(Boolean).join('\n');
+  const dsrCaption=[`*${dsrTitle}*`,dsrReportNote(digest.dsr),[...new Set([...staticNumbers,...recognitionNumbers,...focusNumbers])].map(n=>'@'+n).join(' ')].filter(Boolean).join('\n');
   const dsrMentionNumbers=[...new Set([...staticNumbers,...recognitionNumbers,...focusNumbers])];
   const dsrMentions=dsrMentionNumbers.map(number=>number+"@s.whatsapp.net");
   const configuredSections=new Set<EodSection>(route.eod_sections?.length ? route.eod_sections : ["dsr","dot","creturn"]);
   const tables=[
-    {key:"01_dsr",title:dsrTitle,rows:dsr,columns:dsrColumns(dsr),percentage:"DSR %",tone:"performance" as const,caption:dsrCaption,mentions:dsrMentions},
+    {key:"01_dsr",title:dsrTitle,rows:dsr,columns:dsrColumns(digest.dsr),percentage:"DSR %",tone:"performance" as const,caption:dsrCaption,mentions:dsrMentions},
     {key:"02_dot",title:performanceTitle('dot',day),rows:dot,columns:[...EOD_DOT_VISIBLE_COLUMNS],percentage:[...EOD_DOT_PERCENTAGE_COLUMNS],tone:"performance" as const,caption:`*${performanceTitle('dot',day)}*`,mentions:[]},
     {key:"03_creturn",title:performanceTitle('creturn',day),rows:creturn,columns:CRETURN_COLUMNS.filter(column=>column!=='Other'||creturn.some(row=>row.Other>0)),percentage:"Pickup %",tone:"pickup" as const,caption:`*${performanceTitle('creturn',day)}*`,mentions:[]},
   ].filter(table=>configuredSections.has(table.key.split("_")[1] as EodSection));
@@ -216,11 +216,11 @@ export async function livePerformanceOutputs(route:Route,digest:EodDigest,scopeL
       Station:row.Station,
       "EDD at station":digest.stationInventory[row.Station]?.eddAtStation??"—",
       "Physical at station":digest.stationInventory[row.Station]?.physicalAtStation??"—",
-      ...Object.fromEntries(dsrColumns(digest.dsr).filter(key=>key!=="Station").map(key=>[key,row[key]??0])),
+      ...Object.fromEntries(Object.entries(dsrReportRow(row)).filter(([key])=>key!=="Station")),
     }));
     const inventoryValues=Object.values(digest.stationInventory);
     const eddAvailable=inventoryValues.every(row=>row.eddAtStation!==null),physicalAvailable=inventoryValues.every(row=>row.physicalAtStation!==null);
-    tableRows=[...inventoryRows,{...dsrGrandTotal(digest.dsr),"EDD at station":eddAvailable?inventoryValues.reduce((sum,row)=>sum+Number(row.eddAtStation||0),0):"—","Physical at station":physicalAvailable?inventoryValues.reduce((sum,row)=>sum+Number(row.physicalAtStation||0),0):"—"}];
+    tableRows=[...inventoryRows,{...dsrReportRow(dsrGrandTotal(digest.dsr)),"EDD at station":eddAvailable?inventoryValues.reduce((sum,row)=>sum+Number(row.eddAtStation||0),0):"—","Physical at station":physicalAvailable?inventoryValues.reduce((sum,row)=>sum+Number(row.physicalAtStation||0),0):"—"}];
     columns=["Station","EDD at station","Physical at station",...dsrColumns(digest.dsr).filter(key=>key!=="Station")];
     percentage="DSR %"; tone="performance"; title=performanceTitle('dsr',day,digest.asOf,slot)+(digest.dsr.some(row=>row['Source retries']>0)?' · Provisional':'');
   } else {
@@ -233,7 +233,7 @@ export async function livePerformanceOutputs(route:Route,digest:EodDigest,scopeL
     tableRows.push(...digest.missingStations.map(Station=>Object.fromEntries(columns.map(column=>[column,column==='Station'?Station:column===percentage?'Refresh pending':'—']))));
     if(total)tableRows.push({...total,Station:'Available total'});
   }
-  const note=partial?`\nAwaiting fresh data: ${digest.missingStations.join(', ')}. Totals cover available stations only.`:'';
+  const note=(partial?`\nAwaiting fresh data: ${digest.missingStations.join(', ')}. Totals cover available stations only.`:'')+(route.report==='dsr'?`\n${dsrReportNote(digest.dsr)}`:'');
   const values=tableRows.map(row=>columns.map(column=>row[column]));
   const pace=route.report==='dsr'?dsrPaceTarget(digest.asOf,route.dsr_pace||[]):null;
   if(formats.includes("photo")) outputs.push({key:"photo",body:{image_base64:route.report==='dsr'

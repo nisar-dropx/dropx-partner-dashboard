@@ -25,13 +25,13 @@ test('live photo, Excel and text agree on station and weighted totals without se
  assert.equal(f.images[0].title.includes('EMD'),true);
  const image=f.images[0],i=key=>image.columns.indexOf(key),grand=image.rows.at(-1);
  assert.equal(image.rows[0][i('Assigned')],659);assert.equal(image.rows[0][i('DSR %')],'80.12%');
- assert.equal(grand[i('Assigned')],669);assert.equal(grand[i('Delivered')],536);assert.equal(grand[i('DSR %')],'80.12%');assert.equal(grand[i('Amazon: Cancelled')],2);
+ assert.equal(grand[i('Assigned')],669);assert.equal(grand[i('Delivered')],536);assert.equal(grand[i('DSR %')],'80.12%');assert.equal(grand[i('Attempted')],40);assert.equal(i('Amazon: Cancelled'),-1);
  assert.equal(f.books[0][0].name,'Live DSR');assert.equal(f.books[0][0].rows[0].Assigned,659);
  assert.match(result.outputs.find(o=>o.key.startsWith('text')).body.text,/528\/659 delivered/);
 });
-test('EOD includes states found only at a later station and sums them correctly',async()=>{
+test('EOD photo and Excel stay compact while preserving every assignment in the denominator',async()=>{
  const f=fixture();await f.api.eodOutputs({formats:['photo','excel'],eod_sections:['dsr']},f.digest,'Test','2026-11-28',[],[],[]);
- const image=f.images[0],i=image.columns.indexOf('Amazon: Cancelled');assert.ok(i>=0);assert.equal(image.rows[0][i],0);assert.equal(image.rows[1][i],2);assert.equal(image.rows.at(-1)[i],2);
+ const image=f.images[0];assert.deepEqual(image.columns,['Station','Assigned','Delivered','Attempted','Rejected','On road','DSR %']);assert.deepEqual(Object.keys(f.books[0][0].rows[0]),image.columns);assert.equal(image.rows.at(-1)[1],669);assert.equal(image.rows.at(-1)[3],40);
 });
 test('partial coverage stays explicit and does not export an apparently complete workbook',async()=>{
  const f=fixture();f.digest.missingStations=['MISSING'];const result=await f.api.livePerformanceOutputs({report:'dsr',formats:['photo','excel','text']},f.digest,'Test','2026-11-28','18:00');
