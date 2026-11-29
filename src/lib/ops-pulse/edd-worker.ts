@@ -997,6 +997,8 @@ export type LoadFlashBoardPayload = {
   highValueVersion?: number;
   historyUpdatedAt?: string;
   rtsVersion?: number;
+  hfrVersion?: number;
+  hfrCount?: number;
   dotVersion?: number;
   dotMetadataPending?: number;
   dotPremium?: DotTotals;
@@ -1167,6 +1169,7 @@ function normalizeLoadFlashBoard(raw: unknown): LoadFlashBoardPayload {
     zeroDeliveriesPremium: Number(row.zeroDeliveriesPremium ?? daDsrPremium.filter((d) => d.delivered === 0).length) || 0,
     daDsrSwa: parseLoadFlashDaList(row.daDsrSwa),
     ...(Number(row.rtsVersion) === 1 ? {rtsVersion: 1} : {}),
+    ...(Number(row.hfrVersion) === 1 ? { hfrVersion: 1, hfrCount: Math.max(0, Number(row.hfrCount) || 0) } : {}),
     ...(Number(row.dotVersion) === 1 ? { dotVersion: 1, dotMetadataPending: Number(row.dotMetadataPending) || 0, dotPremium: parseDotTotals(row.dotPremium), dotStandard: parseDotTotals(row.dotStandard) } : {}),
     daDsrStandard,
     zeroDeliveriesStandard: Number(row.zeroDeliveriesStandard ?? daDsrStandard.filter((d) => d.delivered === 0).length) || 0,

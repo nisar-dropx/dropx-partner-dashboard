@@ -13,9 +13,10 @@ export const BOARD_TID = {
   OOR: "BoardOOR",
   OTHER: "BoardOther",
   AGEING: "BoardAgeing",
+  HFR: "BoardHfr",
 } as const;
 
-export type StationBoardTidKind = "edd" | "edd-today" | "creturn" | "dsr" | "dsr-station" | "zero" | "ageing" | "premium" | "standard" | "swa" | "dot" | "rts";
+export type StationBoardTidKind = "edd" | "edd-today" | "creturn" | "dsr" | "dsr-station" | "zero" | "ageing" | "premium" | "standard" | "swa" | "dot" | "rts" | "hfr";
 
 const DSR_BUCKETS = [BOARD_TID.DELIVERED, BOARD_TID.FAILED, BOARD_TID.REJECTED, BOARD_TID.OOR, BOARD_TID.OTHER, "Failed", "Rejected"];
 
@@ -31,6 +32,7 @@ export const BOARD_TID_KIND_BUCKETS: Record<StationBoardTidKind, string[]> = {
   zero: DSR_BUCKETS,
   swa: DSR_BUCKETS,
   rts: ["BoardRTS"],
+  hfr: [BOARD_TID.HFR],
   dot: DOT_BUCKETS,
   premium: DOT_BUCKETS,
   standard: DOT_BUCKETS,
@@ -222,6 +224,18 @@ export function mapBoardTidExportRows(
   kind: StationBoardTidKind,
 ): BoardTidExportRow[] {
   if (kind === "rts") return flash.filter(row => row.bucket === "BoardRTS").map(row => ({...row, status: row.rtsReason || row.state, currentState:row.state, report:"RTS pendency", sourceBucket:row.bucket}));
+  if (kind === "hfr") return flash.filter(row => row.bucket === BOARD_TID.HFR).map(row => ({
+    stationCode: row.stationCode,
+    trackingId: row.trackingId,
+    status: row.state || "Received (DS -> Customer)",
+    currentState: row.state || "",
+    edd: row.edd || "",
+    driverId: row.driverId,
+    driverName: row.driverName,
+    report: "Hold for Redelivery",
+    sourceBucket: row.bucket,
+    shipOption: row.shipOption || "",
+  }));
   if (kind === "edd-today") return mapEddToday(flash);
   if (kind === "edd") return mapEdd(flash);
   if (kind === "creturn") return mapCReturn(flash);

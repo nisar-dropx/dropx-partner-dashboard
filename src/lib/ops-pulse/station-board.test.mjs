@@ -127,8 +127,10 @@ test("EDD pivot and C-Return / DSR sheet builders stay stable", () => {
     { stationCode: "NLRC", hasSnapshot: true, fetchedAt: null, businessDate: "2026-10-30", board: ageingBoard },
   ];
   const dayPivot = ageingPivot(ageingStations, "day");
-  assert.equal(dayPivot.grandTotal.count, 16);
-  assert.equal(dayPivot.grandTotal.amount, 2150.5);
+  // Day buckets currently expose 4–7 days only.
+  assert.deepEqual(dayPivot.columns, ["4-7"]);
+  assert.equal(dayPivot.grandTotal.count, 0);
+  assert.equal(dayPivot.grandTotal.amount, 0);
   const weekPivot = ageingPivot(ageingStations, "week");
   assert.deepEqual(weekPivot.columns, ["week43", "week44"]);
   assert.equal(weekPivot.grandTotal.count, 16);

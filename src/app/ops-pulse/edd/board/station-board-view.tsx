@@ -2,6 +2,7 @@
 import { boardRefreshReasonNote, boardRefreshStatus } from "@/lib/ops-pulse/board-refresh-status";
 import { boardSourceStatus, withBoardSourceStatus } from "@/lib/ops-pulse/board-source-status";
 import { RtsReport } from "./rts-report";
+import { HfrReport } from "./hfr-report";
 import { formatAgeingPerformance, boardPerformanceTarget, performanceColour, formatBoardPerformance, type BoardTargets } from "@/lib/ops-pulse/board-report-format";
 import { dotStationTable } from "@/lib/ops-pulse/dot-report";
 import { isDotView, sumDot, stationDotTotals, matchesDotMetric, type DotTotals } from "@/lib/ops-pulse/dot-metrics";
@@ -338,12 +339,13 @@ export function StationBoardView({ initial, stationNames = {}, clusters = [], in
   const [clusterFilter, setClusterFilter] = useState<Set<string>>(() => new Set((initialClusters || "").split(",").filter(Boolean)));
   const [sorts, setSorts] = useState<Record<string, BoardReportSort>>({});
   const [eddMode, setEddMode] = useState<EddMode>(() => initialEddMode === "overall" ? "overall" : "today");
-  const [levels, setLevels] = useState<Record<string, BoardDetailLevel>>(() => initialDetail === "station" || initialDetail === "associate" ? { [asView(initialView)]: initialDetail } : {});
+  const [levels, setLevels] = useState<Record<string, BoardDetailLevel>>(() => initialDetail === "station" || initialDetail === "associate" || initialDetail === "hfr" ? { [asView(initialView)]: initialDetail } : {});
   // DSR is primarily a station operating report. Open the auditable station
   // inventory view first; associate detail remains one click away.
   const level = levels[view] ?? (view === "creturn" || view === "dsr" || view === "swa" || isDotView(view) ? "station" : "associate");
   const [groupByStation, setGroupByStation] = useState(initialLayout === "grouped");
   const hasDetailViews = view === "creturn" || isDsrFamilyView(view);
+  const showHfr = view === "dsr" && level === "hfr";
   const sortKey = `${view}-${view === "edd" ? eddMode : level}-${groupByStation}`;
   const sort = sorts[sortKey] ?? {
     header: isDotView(view) ? "DOT%" : view === "creturn" ? "Pending pickup"
@@ -564,10 +566,10 @@ export function StationBoardView({ initial, stationNames = {}, clusters = [], in
     // Station drawer Image/Excel must match the DA card on screen — not the board rollup
     // (DSR Stations view / DOT station totals) that the toolbar Image uses.
     const sourceTable = isDotView(view) && !preferDaDetail ? dotStationTable(blockStations, view as "dot" | "premium" | "standard")
-      : (isDotView(view) && preferDaDetail) || (isDsrFamilyView(view) && (preferDaDetail || level !== "station"))
+      : (isDotView(view) && preferDaDetail) || (isDsrFamilyView(view) && (preferDaDetail || level === "associate"))
         ? buildShareTable(view, blockStations, payload.businessDate, label, stationNames, ageingMode)
-      : view === "creturn" ? cReturnDetailTable(blockStations, cReturnRows, level, stationNames)
-      : isDsrFamilyView(view) && level === "station"
+      : view === "creturn" ? cReturnDetailTable(blockStations, cReturnRows, level === "hfr" ? "station" : level, stationNames)
+      : isDsrFamilyView(view) && level !== "associate"
         ? dsrStationTable(
           blockStations,
           stationNames,
@@ -1262,6 +1264,7 @@ export function StationBoardView({ initial, stationNames = {}, clusters = [], in
       {hasDetailViews ? <div className={s.segment} aria-label="Report detail">
           <button type="button" aria-pressed={level === "station"} onClick={() => setLevels(p => ({ ...p, [view]: "station" }))}>Station view</button>
           <button type="button" aria-pressed={level === "associate"} onClick={() => setLevels(p => ({ ...p, [view]: "associate" }))}>Associate detail</button>
+          {view === "dsr" ? <button type="button" aria-pressed={level === "hfr"} onClick={() => setLevels(p => ({ ...p, [view]: "hfr" }))}>Hold for Redelivery</button> : null}
         </div> : null}
         {hasDetailViews && level === "associate" ? <div className={s.segment} aria-label="Associate layout">
           <button type="button" aria-pressed={!groupByStation} onClick={() => setGroupByStation(false)}>Combined</button>
@@ -1269,6 +1272,7 @@ export function StationBoardView({ initial, stationNames = {}, clusters = [], in
         </div> : null}
       </div> : null}
 
+      {showHfr ? <HfrReport stations={stations} date={payload.businessDate} stationNames={stationNames} /> : <>
       <div className={s.kpis} aria-live="polite">
         <article className={s.kpi}><span>{view === "edd" && eddMode === "today" ? "Verified stations" : "Stations with data"}</span><strong>{view === "edd" && eddMode === "today" ? `${eddTodaySummary.verified}/${stations.length}` : isDotView(view) ? dotValues.filter(Boolean).length : `${totals.ready}/${stations.length}`}</strong></article>
         {isDotView(view) ? <>
@@ -1318,7 +1322,7 @@ export function StationBoardView({ initial, stationNames = {}, clusters = [], in
         {isDotView(view) ? <small className={s.reportMeta}>EDD equals selected date · DOT = delivered ÷ eligible. At station includes returned parcels; dispatched and at-station counts can overlap.</small> : null}
         {isDotView(view) && dotMetadataPending > 0 ? <small className={s.reportMeta} role="status">{count(dotMetadataPending)} shipments have missing or unrecognised ship option / EDD. DOT includes confirmed eligible classes only.</small> : null}
         {dotUnavailable ? <small className={s.reportMeta} role="status">Eligible DOT inventory was not captured for this date. Refresh today to start tracking; historical gaps are shown as —.</small> : null}
-        {view === "ageing" ? <small className={s.reportMeta}>Higher pending value / count = red · lower = green · compared within selected filters.</small> : null}
+        {view === "ageing" ? <small className={s.reportMeta}>Day buckets currently show 4–7 days past promised only · higher pending value / count = red · lower = green · compared within selected filters. Each station counts only its own packages.</small> : null}
         {view === "edd" && eddMode === "today" ? <small className={s.reportMeta}>
           Prior-date EDD that was never attempted is an overdue miss and remains in Overall inventory. A shipment attempted earlier is excluded from this queue and should be handled through reattempt / HFR.
         </small> : null}
@@ -1361,6 +1365,7 @@ export function StationBoardView({ initial, stationNames = {}, clusters = [], in
           {!stations.length || !report.rows.length ? <p className={s.empty}>{view === "edd" && eddMode === "today" ? "No verified today-EDD pendency for these filters." : "No matching records for these filters."}</p> : null}
         </div>}
       </section>
+      </>}
 
       </>}
       {!pivot.grandTotal && view === "edd" && eddMode === "overall" && stations.some((row) => row.hasSnapshot) ? (

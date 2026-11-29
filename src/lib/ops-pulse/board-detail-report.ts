@@ -2,7 +2,7 @@ import { CRETURN_DISPLAY, CRETURN_SHORT, CRETURN_PICKED_UP_BUCKET, pickupPctColo
 import { STATION_DSR_PENDING_HEADER, STATION_DSR_PHYSICAL_HEADER, type StationDsrInventorySummary } from './station-dsr-summary.ts';
 import type { BoardShareCell, BoardShareTable } from './station-board-share.ts';
 
-export type BoardDetailLevel = 'station' | 'associate';
+export type BoardDetailLevel = 'station' | 'associate' | 'hfr';
 export type CReturnAssociate = { stationCode: string; driverId: string; driverName: string; statuses: Record<string, number>; total: number };
 export type CReturnShipment = { stationCode: string; trackingId: string; driverId: string; driverName: string; status: string };
 
