@@ -563,15 +563,23 @@ async function addRosterApprovalPreviews(companyId: string, approvals: RosterApp
     const entries = entriesResult.data ?? [];
     const employeeIds = [...new Set(entries.filter((entry) => entry.worker_type === "employee").map((entry) => entry.worker_id))];
     const contractorIds = [...new Set(entries.filter((entry) => entry.worker_type === "contractor").map((entry) => entry.worker_id))];
-    // Workers that appear only in baseline plans (not in any current plan) may have transferred out of the station.
-    // Fetch their current primary work assignment location to decide whether to include them in the diff.
-    const currentPlanIds = new Set(approvals.map((a) => a.planId));
-    const baselineOnlyWorkerKeys = new Set(
-      entries
-        .filter((e) => !currentPlanIds.has(e.plan_id))
-        .map((e) => `${e.worker_type}:${e.worker_id}`)
-        .filter((key) => !entries.some((e) => currentPlanIds.has(e.plan_id) && `${e.worker_type}:${e.worker_id}` === key))
-    );
+    // Workers that appear only in a baseline plan (not the corresponding current plan) may have transferred out.
+    // Compute per-approval to avoid cross-station contamination when multiple approvals share entries.
+    const entriesByPlanId = new Map<string, typeof entries>();
+    for (const entry of entries) {
+      const list = entriesByPlanId.get(entry.plan_id) ?? [];
+      list.push(entry);
+      entriesByPlanId.set(entry.plan_id, list);
+    }
+    const baselineOnlyWorkerKeys = new Set<string>();
+    for (const approval of approvals) {
+      if (!approval.baselinePlanId) continue;
+      const currentWorkers = new Set((entriesByPlanId.get(approval.planId) ?? []).map((e) => `${e.worker_type}:${e.worker_id}`));
+      for (const entry of entriesByPlanId.get(approval.baselinePlanId) ?? []) {
+        const key = `${entry.worker_type}:${entry.worker_id}`;
+        if (!currentWorkers.has(key)) baselineOnlyWorkerKeys.add(key);
+      }
+    }
     const baselineOnlyContractorIds = [...baselineOnlyWorkerKeys]
       .filter((k) => k.startsWith("contractor:"))
       .map((k) => k.slice("contractor:".length));
@@ -652,6 +660,8 @@ async function addRosterApprovalPreviews(companyId: string, approvals: RosterApp
           const currentLoc = workerCurrentLocation.get(`${workerType}:${workerId}`);
           if (currentLoc !== undefined && currentLoc !== approval.locationId) return [];
         }
+        // New worker (not in baseline) with a weekly_off day — not meaningful to show, they just didn't work yet.
+        if (!before && after?.day_type === "weekly_off") return [];
         const weekday = rosterIsoWeekday(after?.roster_date ?? before!.roster_date);
         return [{ workerType, workerId, weekday, date: rosterDateForWeekday(approval.effectiveFrom, weekday), before: assignment(before), after: assignment(after) }];
       });
