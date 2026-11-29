@@ -348,6 +348,14 @@ export function OpsRosterPlanner({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [blankPeriodStart, editable, initialWeekStart, plan?.id, plan?.periodEnd, plan?.periodStart, plan?.revisionNo, plan?.rosterKind, plan?.status]);
 
+  // Auto-refresh while a roster is awaiting approval so the planner sees the decision
+  // (approved / returned / rejected) without needing to reload manually.
+  useEffect(() => {
+    if (plan?.status !== "pending_approval") return;
+    const id = setInterval(() => { router.refresh(); }, 30_000);
+    return () => clearInterval(id);
+  }, [plan?.status, router]);
+
   useEffect(() => {
     if (weekStart > maxWeekStart) setWeekStart(maxWeekStart);
   }, [maxWeekStart, weekStart]);

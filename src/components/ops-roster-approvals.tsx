@@ -103,6 +103,9 @@ export function OpsRosterApprovals({ approvals }: { approvals: OpsRosterApproval
   const [preview, setPreview] = useState<OpsRosterApprovalPreview | null>(null);
   const [previewError, setPreviewError] = useState<string | null>(null);
   const [previewLoading, setPreviewLoading] = useState(false);
+  // Fresh dates keyed by planId — populated when the preview loads, so the card shows the
+  // current period even if the page was rendered before a resubmission realigned the plan.
+  const [freshDatesById, setFreshDatesById] = useState<Record<string, { periodStart: string; periodEnd: string }>>({});
 
   function decide(approval: OpsRosterApproval, decision: "approved" | "returned" | "rejected") {
     startTransition(async () => {
@@ -124,6 +127,10 @@ export function OpsRosterApprovals({ approvals }: { approvals: OpsRosterApproval
         return;
       }
       setPreview(result.preview);
+      setFreshDatesById((current) => ({
+        ...current,
+        [planId]: { periodStart: result.preview.periodStart, periodEnd: result.preview.periodEnd }
+      }));
     }).catch(() => {
       setPreviewLoading(false);
       setPreviewError("The roster could not be loaded.");
@@ -132,10 +139,14 @@ export function OpsRosterApprovals({ approvals }: { approvals: OpsRosterApproval
 
   return <section className={styles.approvals}>
     {message ? <div className={`message-panel ${message.tone === "error" ? "error" : "success"}`} role="status">{message.text}</div> : null}
-    {approvals.map((approval) => <article key={approval.stepId}>
+    {approvals.map((approval) => {
+      const freshDates = freshDatesById[approval.planId];
+      const displayStart = freshDates?.periodStart ?? approval.periodStart;
+      const displayEnd = freshDates?.periodEnd ?? approval.periodEnd;
+      return <article key={approval.stepId}>
       <div className={styles.approvalSummary}>
         <span className={styles.approvalStation}>{approval.stationCode}</span>
-        <div><h3>{approval.stationName || "Station roster"}</h3><p>{date(approval.periodStart)} – {date(approval.periodEnd)} · version {approval.revisionNo}</p></div>
+        <div><h3>{approval.stationName || "Station roster"}</h3><p>{date(displayStart)} – {date(displayEnd)} · version {approval.revisionNo}</p></div>
         <span className={styles.stage}>Level {approval.stageNo} · {approval.stageType.replaceAll("_", " ")}</span>
       </div>
       <div className={styles.approvalFacts}>
@@ -151,7 +162,8 @@ export function OpsRosterApprovals({ approvals }: { approvals: OpsRosterApproval
         <button type="button" className="button secondary compact" disabled={isPending} onClick={() => decide(approval, "rejected")}><X size={14} /> Reject</button>
         <button type="button" className="button primary compact" disabled={isPending} onClick={() => decide(approval, "approved")}><Check size={14} /> Approve</button>
       </div>
-    </article>)}
+    </article>;
+    })}
     {!approvals.length ? <div className={styles.emptyApprovals}><Check size={22} /><strong>No roster approval needs your action.</strong><span>New submissions will appear here when the configured workflow reaches you.</span></div> : null}
     {previewPlanId ? (
       <RosterPreviewModal
