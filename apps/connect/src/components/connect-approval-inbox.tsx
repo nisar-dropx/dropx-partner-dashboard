@@ -228,6 +228,7 @@ type RosterApproval = {
   name: string;
   stationCode: string;
   stationName: string;
+  rosterKind: string;
   effectiveFrom: string;
   periodEnd: string;
   revision: number;
@@ -1743,7 +1744,7 @@ export function ConnectApprovalInbox({ account, active = true, initialSection }:
                 <dl className="dx-approval-facts">
                   <div><dt>Station</dt><dd>{approval.stationCode}{approval.stationName ? ` · ${approval.stationName}` : ""}</dd></div>
                   <div><dt>Effective week</dt><dd>{displayDate(approval.effectiveFrom)} – {displayDate(approval.periodEnd)}</dd></div>
-                  <div><dt>Pattern</dt><dd>Recurring Monday–Sunday roster change</dd></div>
+                  <div><dt>Pattern</dt><dd>{approval.rosterKind === "recurring_weekly" ? "Recurring Monday–Sunday roster" : "One-week dated roster"}</dd></div>
                 </dl>
                 <ApprovalJourneyCell journey={approval.journey} submittedAt={approval.submittedAt} submittedBy={approval.journey?.submittedBy || "Roster owner"} currentStep={rosterStageLabel(approval.stageType)} />
                 <RosterApprovalPreview approval={approval} />

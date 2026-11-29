@@ -47,6 +47,7 @@ type RosterApprovalRow = {
   revision: number;
   rowCount: number;
   locationId: string;
+  rosterKind: string;
   baselinePlanId: string | null;
   submittedAt: string | null;
   submittedById: string | null;
@@ -656,7 +657,7 @@ async function addRosterApprovalPreviews(companyId: string, approvals: RosterApp
         if (sameAssignment(before, after)) return [];
         const [workerType, workerId] = key.split(":");
         // Worker only in baseline (shows as "Not rostered") — skip if they've transferred to another station.
-        if (before && !after) {
+        if (before && !after && approval.locationId) {
           const currentLoc = workerCurrentLocation.get(`${workerType}:${workerId}`);
           if (currentLoc !== undefined && currentLoc !== approval.locationId) return [];
         }
@@ -737,6 +738,7 @@ export async function listConnectRosterApprovals(account: ConnectAccount) {
       stationCode: station?.station_code ?? "—",
       stationName: station?.station_name ?? "",
       locationId: plan.location_id,
+      rosterKind: plan.roster_kind ?? "dated",
       effectiveFrom: plan.effective_from ?? plan.period_start,
       periodEnd: plan.period_end,
       revision: plan.revision_no ?? 1,
@@ -754,7 +756,7 @@ export async function listConnectRosterApprovals(account: ConnectAccount) {
   const approvals: RosterApprovalRow[] = [...rows, ...(legacyResult.data ?? []).flatMap((plan) => {
     if (stagedPlanIds.has(plan.id)) return [];
     const station = one(plan.stations);
-    return [{ id: `legacy:${plan.id}`, planId: plan.id, stepId: null, stageType: "level_1", stageNumber: 1, name: plan.name, stationCode: station?.station_code ?? "—", stationName: station?.station_name ?? "", locationId: plan.location_id, effectiveFrom: plan.effective_from ?? plan.period_start, periodEnd: plan.period_end, revision: plan.revision_no ?? 1, rowCount: plan.hr_roster_entries?.length ?? 0, baselinePlanId: plan.supersedes_plan_id ?? null, submittedAt: plan.submitted_at ?? null, submittedById: plan.submitted_by ?? null }];
+    return [{ id: `legacy:${plan.id}`, planId: plan.id, stepId: null, stageType: "level_1", stageNumber: 1, name: plan.name, stationCode: station?.station_code ?? "—", stationName: station?.station_name ?? "", locationId: plan.location_id, rosterKind: plan.roster_kind ?? "dated", effectiveFrom: plan.effective_from ?? plan.period_start, periodEnd: plan.period_end, revision: plan.revision_no ?? 1, rowCount: plan.hr_roster_entries?.length ?? 0, baselinePlanId: plan.supersedes_plan_id ?? null, submittedAt: plan.submitted_at ?? null, submittedById: plan.submitted_by ?? null }];
   })];
   const [previewed, journeySteps, submittersResult] = await Promise.all([
     addRosterApprovalPreviews(account.companyId, approvals),
