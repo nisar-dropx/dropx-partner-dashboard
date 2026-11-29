@@ -24,6 +24,7 @@ import { userFacingError } from "./user-facing-error";
 import { approvalJourneySummary, loadApprovalJourneySteps } from "./connect-approval-journey";
 import { isHrHeadDesignation } from "./approval-designation-labels";
 import { connectApprovalLocationFromJoin, loadConnectApprovalLocations } from "./connect-approval-location";
+import { loadRosterApprovalChainForLocation } from "../../../../src/lib/ops-pulse/roster-approval-route";
 
 type Decision = "approved" | "returned" | "rejected";
 
@@ -784,14 +785,14 @@ export async function listConnectRosterApprovals(account: ConnectAccount) {
       return ids.length ? db().from("profiles").select("id,full_name,email").eq("company_id", account.companyId).in("id", ids) : Promise.resolve({ data: [], error: null });
     })(),
     db().from("hr_roster_approval_steps")
-      .select("id,plan_id,approver_user_id")
+      .select("id,plan_id,stage_no,approver_user_id")
       .eq("company_id", account.companyId)
       .in("plan_id", planIds)
       .eq("status", "pending")
       .not("approver_user_id", "is", null)
   ]);
   if (submittersResult.error) throw new Error(submittersResult.error.message);
-  // For pending steps, blank actorName if the assigned approver's person record is offboarded.
+  // For pending steps, re-route to the current approver if the assigned approver has left.
   const stepUserIds = [...new Set((pendingStepsResult.data ?? []).map((s) => s.approver_user_id).filter((id): id is string => Boolean(id)))];
   const inactiveApproverUserIds = new Set<string>();
   if (stepUserIds.length) {
@@ -807,14 +808,62 @@ export async function listConnectRosterApprovals(account: ConnectAccount) {
       }
     }
   }
-  // Build a map of step row id → approver_user_id for pending steps.
-  const stepIdToUserId = new Map((pendingStepsResult.data ?? []).map((s) => [s.id, s.approver_user_id ?? null]));
+  const stepIdToRaw = new Map((pendingStepsResult.data ?? []).map((s) => [s.id, s]));
   if (inactiveApproverUserIds.size) {
-    for (const steps of journeySteps.values()) {
-      for (const step of steps) {
-        const userId = stepIdToUserId.get(step.id);
-        if (step.status === "pending" && userId && inactiveApproverUserIds.has(userId)) {
-          step.actorName = null;
+    // Re-resolve the routing chain per affected location to find the current approver.
+    // locationId → fresh chain (cached per location); use max stage_no of pending steps as requiredLevels
+    const freshChainByLocation = new Map<string, { userId: string; name: string }[]>();
+    const planLocationMap = new Map(approvals.map((a) => [a.planId, a.locationId]));
+    // Determine required levels per location: use max stage_no seen in pending steps for that location.
+    const maxStageByLocation = new Map<string, number>();
+    for (const step of pendingStepsResult.data ?? []) {
+      const locationId = planLocationMap.get(step.plan_id);
+      if (!locationId) continue;
+      const current = maxStageByLocation.get(locationId) ?? 0;
+      if ((step.stage_no ?? 1) > current) maxStageByLocation.set(locationId, step.stage_no ?? 1);
+    }
+    async function getFreshChain(locationId: string) {
+      if (freshChainByLocation.has(locationId)) return freshChainByLocation.get(locationId)!;
+      const requiredLevels = maxStageByLocation.get(locationId) ?? 2;
+      const resolved = await loadRosterApprovalChainForLocation(db(), account.companyId, locationId, requiredLevels);
+      freshChainByLocation.set(locationId, resolved.chain);
+      return resolved.chain;
+    }
+    // Collect replacements: step id → { newUserId, newName }
+    const replacements = new Map<string, { newUserId: string; newName: string }>();
+    for (const step of pendingStepsResult.data ?? []) {
+      if (!step.approver_user_id || !inactiveApproverUserIds.has(step.approver_user_id)) continue;
+      const locationId = planLocationMap.get(step.plan_id);
+      if (!locationId) continue;
+      const chain = await getFreshChain(locationId);
+      const stageIndex = (step.stage_no ?? 1) - 1;
+      const replacement = chain[stageIndex];
+      if (replacement) replacements.set(step.id, { newUserId: replacement.userId, newName: replacement.name });
+    }
+    // Update DB for re-routed steps and patch journey step names.
+    if (replacements.size) {
+      const newUserIds = [...new Set([...replacements.values()].map((r) => r.newUserId))];
+      const newProfilesResult = await db().from("profiles").select("id,full_name,email").eq("company_id", account.companyId).in("id", newUserIds);
+      const newProfileNames = new Map((newProfilesResult.data ?? []).map((p) => [p.id, p.full_name || p.email || "Approver"]));
+      await Promise.all([...replacements.entries()].map(([stepId, { newUserId }]) =>
+        db().from("hr_roster_approval_steps").update({ approver_user_id: newUserId, updated_at: new Date().toISOString() }).eq("company_id", account.companyId).eq("id", stepId).eq("status", "pending")
+      ));
+      for (const steps of journeySteps.values()) {
+        for (const step of steps) {
+          const replacement = replacements.get(step.id);
+          if (step.status === "pending" && replacement) {
+            step.actorName = newProfileNames.get(replacement.newUserId) ?? replacement.newName;
+          }
+        }
+      }
+    } else {
+      // No replacement found — blank the departed approver's name.
+      for (const steps of journeySteps.values()) {
+        for (const step of steps) {
+          const raw = stepIdToRaw.get(step.id);
+          if (step.status === "pending" && raw?.approver_user_id && inactiveApproverUserIds.has(raw.approver_user_id)) {
+            step.actorName = null;
+          }
         }
       }
     }

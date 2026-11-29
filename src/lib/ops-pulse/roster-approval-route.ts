@@ -7,9 +7,11 @@
  *   If no City Manager is mapped, Store Manager may start the chain.
  * Missing / unlinked / out-of-scope people are skipped; the walk continues.
  */
+import type { SupabaseClient } from "@supabase/supabase-js";
 import {
   darkStoreReviewRole,
   darkStoreReviewTier,
+  isDarkStoreStationRow,
   resolvePeopleReviewRoute,
   type PeopleReviewGraph,
   type ReviewPerson
@@ -190,4 +192,97 @@ export function resolveRosterManagerChain(
       ?? "No Cluster Manager (or next reporting manager) with an active OpsPulse login is mapped for this station in People.",
     darkStore
   };
+}
+
+/**
+ * Loads the people-review graph using the given Supabase client (no @/ alias),
+ * then resolves the current roster approval chain for a location.
+ * Used by Connect to re-route pending steps whose assigned approver has left.
+ */
+export async function loadRosterApprovalChainForLocation(
+  db: SupabaseClient,
+  companyId: string,
+  locationId: string,
+  requiredLevels: number
+): Promise<{ chain: { userId: string; name: string }[]; error: string | null }> {
+  const today = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" }).format(new Date());
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const effective = (q: any) => q.lte("effective_from", today).or(`effective_to.is.null,effective_to.gte.${today}`);
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  async function all(query: any): Promise<Array<Record<string, unknown>>> {
+    const rows: Array<Record<string, unknown>> = [];
+    for (let offset = 0; ; offset += 1000) {
+      const result = await query.range(offset, offset + 999);
+      if (result.error) throw new Error(`People routing unavailable: ${result.error.message}`);
+      rows.push(...(result.data ?? []));
+      if ((result.data ?? []).length < 1000) return rows;
+    }
+  }
+
+  const [assignments, engagements, people, designations, mappings, relationships, links, profiles, memberships, oversight, stations, managedScopes] = await Promise.all([
+    all(effective(db.from("hr_work_assignments").select("id,engagement_id,location_id,designation_id,position_title").eq("company_id", companyId).eq("is_primary", true))),
+    all(db.from("hr_engagements").select("id,person_id").eq("company_id", companyId).eq("status", "active").lte("start_date", today).or(`end_date.is.null,end_date.gte.${today}`)),
+    all(db.from("hr_people").select("id,display_name").eq("company_id", companyId).eq("status", "active")),
+    all(db.from("designations").select("id,code,name").eq("company_id", companyId).eq("is_active", true)),
+    all(db.from("hr_designation_mappings").select("designation_id,can_be_reporting_manager").eq("company_id", companyId)),
+    all(effective(db.from("hr_reporting_relationships").select("id,subject_assignment_id,manager_assignment_id").eq("company_id", companyId).eq("is_primary", true).eq("relationship_type", "solid_line"))),
+    all(db.from("hr_user_person_links").select("id,person_id,user_id").eq("company_id", companyId).eq("status", "active")),
+    all(db.from("profiles").select("id").eq("company_id", companyId).eq("is_active", true)),
+    all(db.from("company_product_memberships").select("id,user_id,has_all_location_access,location_scope_ids").eq("company_id", companyId).eq("product_code", "operations").eq("is_active", true)),
+    all(db.from("ops_performance_review_oversight_roles").select("id,match_text").eq("company_id", companyId).eq("is_active", true).eq("tier", "full")),
+    all(db.from("stations").select("id,parent_station_id,station_code,station_name,providers!stations_provider_id_fkey(code,name),location_models(code,name)").eq("company_id", companyId)),
+    all(db.from("people_person_access_scopes").select("person_id,location_scope_ids").eq("company_id", companyId))
+  ]);
+
+  const managedScopeByPerson = new Map(managedScopes.map((r) => [String(r.person_id), (r.location_scope_ids as string[]) ?? []]));
+  const engagementById = new Map(engagements.map((r) => [String(r.id), r]));
+  const personById = new Map(people.map((r) => [String(r.id), r]));
+  const designationById = new Map(designations.map((r) => [String(r.id), r]));
+  const managerIds = new Set(mappings.filter((r) => r.can_be_reporting_manager).map((r) => String(r.designation_id)));
+  const activeUsers = new Set(profiles.map((r) => String(r.id)));
+  const normalized = (value: string) => ` ${String(value).toUpperCase().replace(/[^A-Z0-9]+/g, " ").trim()} `;
+
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const graph: PeopleReviewGraph = {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    people: (assignments as any[]).flatMap((a: any) => {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const engagement: any = engagementById.get(String(a.engagement_id));
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const person: any = engagement && personById.get(String(engagement.person_id));
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const designation: any = designationById.get(String(a.designation_id));
+      if (!person || !designation) return [];
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const personLinks = (links as any[]).filter((l: any) => String(l.person_id) === String(person.id) && activeUsers.has(String(l.user_id)));
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const access = (memberships as any[]).filter((m: any) => personLinks.some((l: any) => String(l.user_id) === String(m.user_id)));
+      const label = normalized(`${designation.code} ${designation.name}`);
+      return [{
+        id: String(a.id), personId: String(person.id), name: String(person.display_name),
+        designationId: String(designation.id),
+        code: String(designation.code ?? ""), role: String(designation.name || a.position_title || "Reporting manager"),
+        locationId: a.location_id ? String(a.location_id) : null,
+        managedScopeIds: managedScopeByPerson.get(String(person.id)) ?? [],
+        canManage: managerIds.has(String(designation.id)),
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        oversight: (oversight as any[]).some((o: any) => o.match_text && String(o.match_text).trim() && label.includes(normalized(String(o.match_text)))),
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        userIds: [...new Set(personLinks.filter((l: any) => access.some((m: any) => String(m.user_id) === String(l.user_id))).map((l: any) => String(l.user_id)))],
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        scopeIds: [...new Set((access as any[]).flatMap((m: any) => (m.location_scope_ids ?? []) as string[]))],
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        allLocations: (access as any[]).some((m: any) => m.has_all_location_access)
+      } as ReviewPerson];
+    }),
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    relationships: (relationships as any[]).map((r: any) => ({ subjectId: String(r.subject_assignment_id), managerId: String(r.manager_assignment_id) })),
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    parentStationById: new Map((stations as any[]).filter((r: any) => r.parent_station_id).map((r: any) => [String(r.id), String(r.parent_station_id)])),
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    darkStoreStationIds: new Set((stations as any[]).filter((r: any) => isDarkStoreStationRow(r)).map((r: any) => String(r.id)))
+  };
+
+  const resolved = resolveRosterManagerChain(graph, locationId, requiredLevels);
+  return { chain: resolved.chain.map((s) => ({ userId: s.userId, name: s.name })), error: resolved.error };
 }
