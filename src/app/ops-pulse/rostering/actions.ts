@@ -290,8 +290,15 @@ async function realignOpsDatedDraft(
     };
   }
 
+  // Derive a fresh name from the existing name's station-code prefix so the
+  // DB column stays in sync after realignment (plan.name is set at creation
+  // and never updated otherwise, leaving stale dates in the Connect inbox).
+  const namePrefix = plan.name?.split(" roster · ")[0] ?? "";
+  const freshName = namePrefix ? `${namePrefix} roster · ${periodStart} → ${periodEnd}` : undefined;
+
   const updated = await db().from("hr_roster_plans")
     .update({
+      ...(freshName ? { name: freshName } : {}),
       period_start: periodStart,
       period_end: periodEnd,
       effective_from: periodStart,

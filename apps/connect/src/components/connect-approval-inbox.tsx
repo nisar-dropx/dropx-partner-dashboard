@@ -1680,7 +1680,7 @@ export function ConnectApprovalInbox({ account, active = true, initialSection }:
               eyebrow={`${approval.stationCode} · ${rosterStageLabel(approval.stageType)}`}
               key={approval.id}
               meta={approval.preview?.status === "ready" ? `${approval.preview.changedCells} changed day${approval.preview.changedCells === 1 ? "" : "s"} · ${approval.preview.affectedPeople} ${approval.preview.affectedPeople === 1 ? "person" : "people"} · Step ${approval.stageNumber}` : `${approval.rowCount} roster cell${approval.rowCount === 1 ? "" : "s"} · Step ${approval.stageNumber}`}
-              name={approval.name || `${approval.stationName || approval.stationCode} weekly roster`}
+              name={`${approval.stationCode} roster · ${displayDate(approval.effectiveFrom)} – ${displayDate(approval.periodEnd)}`}
               onReview={() => setActiveKey(`roster:${approval.id}`)}
               saving={saving}
             />
@@ -1733,12 +1733,12 @@ export function ConnectApprovalInbox({ account, active = true, initialSection }:
             const approval = rosterId ? rosterApprovals.find((item) => item.id === rosterId) : undefined;
             if (!approval) return null;
             return (
-              <ApprovalModal onClose={closeModal} title={approval.name || `${approval.stationName || approval.stationCode} weekly roster`} wide>
+              <ApprovalModal onClose={closeModal} title={`${approval.stationCode} roster · ${displayDate(approval.effectiveFrom)} – ${displayDate(approval.periodEnd)}`} wide>
                 <ApprovalHead
                   badge={<span className="dx-approval-badge">Rev {approval.revision}</span>}
                   eyebrow={`${approval.stationCode} · ${rosterStageLabel(approval.stageType)}`}
                   meta={`${approval.rowCount} roster cell${approval.rowCount === 1 ? "" : "s"} · Step ${approval.stageNumber}`}
-                  name={approval.name || `${approval.stationName || approval.stationCode} weekly roster`}
+                  name={`${approval.stationCode} roster · ${displayDate(approval.effectiveFrom)} – ${displayDate(approval.periodEnd)}`}
                 />
                 <dl className="dx-approval-facts">
                   <div><dt>Station</dt><dd>{approval.stationCode}{approval.stationName ? ` · ${approval.stationName}` : ""}</dd></div>
