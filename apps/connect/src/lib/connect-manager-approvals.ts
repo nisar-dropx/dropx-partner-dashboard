@@ -632,7 +632,7 @@ async function addRosterApprovalPreviews(companyId: string, approvals: RosterApp
     const queryError = employeesResult.error || contractorsResult.error || baselinePlansResult.error;
     if (queryError) throw new Error(queryError.message);
     function isActive(row: { is_active: boolean | null; people_lifecycle_status: string | null }) {
-      return row.is_active && row.people_lifecycle_status !== "offboarding" && row.people_lifecycle_status !== "offboarded";
+      return row.is_active && row.people_lifecycle_status !== "offboarded";
     }
     const people = new Map<string, { name: string; code: string }>();
     const activeWorkerKeys = new Set<string>();
@@ -772,18 +772,53 @@ export async function listConnectRosterApprovals(account: ConnectAccount) {
     const station = one(plan.stations);
     return [{ id: `legacy:${plan.id}`, planId: plan.id, stepId: null, stageType: "level_1", stageNumber: 1, name: plan.name, stationCode: station?.station_code ?? "—", stationName: station?.station_name ?? "", locationId: plan.location_id, rosterKind: plan.roster_kind ?? "dated", effectiveFrom: plan.effective_from ?? plan.period_start, periodEnd: plan.period_end, revision: plan.revision_no ?? 1, rowCount: plan.hr_roster_entries?.length ?? 0, baselinePlanId: plan.supersedes_plan_id ?? null, submittedAt: plan.submitted_at ?? null, submittedById: plan.submitted_by ?? null }];
   })];
-  const [previewed, journeySteps, submittersResult] = await Promise.all([
+  const planIds = approvals.map((approval) => approval.planId);
+  const [previewed, journeySteps, submittersResult, pendingStepsResult] = await Promise.all([
     addRosterApprovalPreviews(account.companyId, approvals),
-    loadApprovalJourneySteps(account.companyId, approvals.map((approval) => approval.planId), {
+    loadApprovalJourneySteps(account.companyId, planIds, {
       table: "hr_roster_approval_steps", parentColumn: "plan_id", orderColumn: "stage_no", labelColumn: "stage_type",
       actorColumns: ["decided_by", "approver_user_id"], actedAtColumn: "decided_at", noteColumn: "decision_note"
     }),
     (() => {
       const ids = [...new Set(approvals.map((approval) => approval.submittedById).filter((id): id is string => Boolean(id)))];
       return ids.length ? db().from("profiles").select("id,full_name,email").eq("company_id", account.companyId).in("id", ids) : Promise.resolve({ data: [], error: null });
-    })()
+    })(),
+    db().from("hr_roster_approval_steps")
+      .select("id,plan_id,approver_user_id")
+      .eq("company_id", account.companyId)
+      .in("plan_id", planIds)
+      .eq("status", "pending")
+      .not("approver_user_id", "is", null)
   ]);
   if (submittersResult.error) throw new Error(submittersResult.error.message);
+  // For pending steps, blank actorName if the assigned approver's person record is offboarded.
+  const stepUserIds = [...new Set((pendingStepsResult.data ?? []).map((s) => s.approver_user_id).filter((id): id is string => Boolean(id)))];
+  const inactiveApproverUserIds = new Set<string>();
+  if (stepUserIds.length) {
+    const linksResult = await db().from("hr_user_person_links")
+      .select("user_id,employees!hr_user_person_links_person_id_fkey(is_active,people_lifecycle_status),contractors!hr_user_person_links_person_id_fkey(is_active,people_lifecycle_status)")
+      .eq("company_id", account.companyId).in("user_id", stepUserIds).eq("status", "active");
+    for (const link of linksResult.data ?? []) {
+      const emp = one(link.employees);
+      const con = one(link.contractors);
+      const person = emp ?? con;
+      if (person && (!person.is_active || person.people_lifecycle_status === "offboarded")) {
+        if (link.user_id) inactiveApproverUserIds.add(link.user_id);
+      }
+    }
+  }
+  // Build a map of step row id → approver_user_id for pending steps.
+  const stepIdToUserId = new Map((pendingStepsResult.data ?? []).map((s) => [s.id, s.approver_user_id ?? null]));
+  if (inactiveApproverUserIds.size) {
+    for (const steps of journeySteps.values()) {
+      for (const step of steps) {
+        const userId = stepIdToUserId.get(step.id);
+        if (step.status === "pending" && userId && inactiveApproverUserIds.has(userId)) {
+          step.actorName = null;
+        }
+      }
+    }
+  }
   const submitters = new Map((submittersResult.data ?? []).map((profile) => [profile.id, profile.full_name || profile.email || "Roster planner"]));
   return previewed.map((approval) => ({
     ...approval,
@@ -1674,10 +1709,10 @@ export async function loadConnectRosterFullPreview(account: ConnectAccount, plan
     const contractorIds = [...new Set(entries.filter((e) => e.worker_type === "contractor").map((e) => e.worker_id))];
     const [empResult, conResult] = await Promise.all([
       employeeIds.length
-        ? db().from("employees").select("id,full_name,employee_code,is_active,people_lifecycle_status").eq("company_id", companyId).in("id", employeeIds).eq("is_active", true).not("people_lifecycle_status", "in", '("offboarding","offboarded")')
+        ? db().from("employees").select("id,full_name,employee_code").eq("company_id", companyId).in("id", employeeIds).eq("is_active", true).not("people_lifecycle_status", "in", '("offboarded")')
         : Promise.resolve({ data: [], error: null }),
       contractorIds.length
-        ? db().from("contractors").select("id,full_name,dropx_id,is_active,people_lifecycle_status").eq("company_id", companyId).in("id", contractorIds).eq("is_active", true).not("people_lifecycle_status", "in", '("offboarding","offboarded")')
+        ? db().from("contractors").select("id,full_name,dropx_id").eq("company_id", companyId).in("id", contractorIds).eq("is_active", true).not("people_lifecycle_status", "in", '("offboarded")')
         : Promise.resolve({ data: [], error: null })
     ]);
     const names = new Map<string, { name: string; code: string }>();
