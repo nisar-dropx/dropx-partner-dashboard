@@ -46,6 +46,7 @@ type RosterApprovalRow = {
   periodEnd: string;
   revision: number;
   rowCount: number;
+  locationId: string;
   baselinePlanId: string | null;
   submittedAt: string | null;
   submittedById: string | null;
@@ -562,6 +563,58 @@ async function addRosterApprovalPreviews(companyId: string, approvals: RosterApp
     const entries = entriesResult.data ?? [];
     const employeeIds = [...new Set(entries.filter((entry) => entry.worker_type === "employee").map((entry) => entry.worker_id))];
     const contractorIds = [...new Set(entries.filter((entry) => entry.worker_type === "contractor").map((entry) => entry.worker_id))];
+    // Workers that appear only in baseline plans (not in any current plan) may have transferred out of the station.
+    // Fetch their current primary work assignment location to decide whether to include them in the diff.
+    const currentPlanIds = new Set(approvals.map((a) => a.planId));
+    const baselineOnlyWorkerKeys = new Set(
+      entries
+        .filter((e) => !currentPlanIds.has(e.plan_id))
+        .map((e) => `${e.worker_type}:${e.worker_id}`)
+        .filter((key) => !entries.some((e) => currentPlanIds.has(e.plan_id) && `${e.worker_type}:${e.worker_id}` === key))
+    );
+    const baselineOnlyContractorIds = [...baselineOnlyWorkerKeys]
+      .filter((k) => k.startsWith("contractor:"))
+      .map((k) => k.slice("contractor:".length));
+    const baselineOnlyEmployeeIds = [...baselineOnlyWorkerKeys]
+      .filter((k) => k.startsWith("employee:"))
+      .map((k) => k.slice("employee:".length));
+    const today = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" }).format(new Date());
+    // Map contractor_id/employee_id → current location_id
+    const workerCurrentLocation = new Map<string, string | null>();
+    const locationFetches: Promise<void>[] = [];
+    if (baselineOnlyContractorIds.length) {
+      locationFetches.push(
+        Promise.resolve(
+          db().from("hr_work_assignments")
+            .select("location_id,hr_engagements!inner(contractor_id)")
+            .eq("company_id", companyId).eq("is_primary", true)
+            .in("hr_engagements.contractor_id", baselineOnlyContractorIds)
+            .lte("effective_from", today).or(`effective_to.is.null,effective_to.gte.${today}`)
+        ).then((r) => {
+          for (const row of r.data ?? []) {
+            const eng = Array.isArray(row.hr_engagements) ? row.hr_engagements[0] : row.hr_engagements;
+            if (eng?.contractor_id) workerCurrentLocation.set(`contractor:${eng.contractor_id}`, row.location_id ?? null);
+          }
+        })
+      );
+    }
+    if (baselineOnlyEmployeeIds.length) {
+      locationFetches.push(
+        Promise.resolve(
+          db().from("hr_work_assignments")
+            .select("location_id,hr_engagements!inner(employee_id)")
+            .eq("company_id", companyId).eq("is_primary", true)
+            .in("hr_engagements.employee_id", baselineOnlyEmployeeIds)
+            .lte("effective_from", today).or(`effective_to.is.null,effective_to.gte.${today}`)
+        ).then((r) => {
+          for (const row of r.data ?? []) {
+            const eng = Array.isArray(row.hr_engagements) ? row.hr_engagements[0] : row.hr_engagements;
+            if (eng?.employee_id) workerCurrentLocation.set(`employee:${eng.employee_id}`, row.location_id ?? null);
+          }
+        })
+      );
+    }
+    await Promise.all(locationFetches);
     const [employeesResult, contractorsResult, baselinePlansResult] = await Promise.all([
       employeeIds.length ? db().from("employees").select("id,full_name,employee_code").eq("company_id", companyId).in("id", employeeIds) : Promise.resolve({ data: [], error: null }),
       contractorIds.length ? db().from("contractors").select("id,full_name,dropx_id").eq("company_id", companyId).in("id", contractorIds) : Promise.resolve({ data: [], error: null }),
@@ -594,6 +647,11 @@ async function addRosterApprovalPreviews(companyId: string, approvals: RosterApp
         const before = baselineByKey.get(key), after = currentByKey.get(key);
         if (sameAssignment(before, after)) return [];
         const [workerType, workerId] = key.split(":");
+        // Worker only in baseline (shows as "Not rostered") — skip if they've transferred to another station.
+        if (before && !after) {
+          const currentLoc = workerCurrentLocation.get(`${workerType}:${workerId}`);
+          if (currentLoc !== undefined && currentLoc !== approval.locationId) return [];
+        }
         const weekday = rosterIsoWeekday(after?.roster_date ?? before!.roster_date);
         return [{ workerType, workerId, weekday, date: rosterDateForWeekday(approval.effectiveFrom, weekday), before: assignment(before), after: assignment(after) }];
       });
@@ -668,6 +726,7 @@ export async function listConnectRosterApprovals(account: ConnectAccount) {
       name: plan.name,
       stationCode: station?.station_code ?? "—",
       stationName: station?.station_name ?? "",
+      locationId: plan.location_id,
       effectiveFrom: plan.effective_from ?? plan.period_start,
       periodEnd: plan.period_end,
       revision: plan.revision_no ?? 1,
@@ -685,7 +744,7 @@ export async function listConnectRosterApprovals(account: ConnectAccount) {
   const approvals: RosterApprovalRow[] = [...rows, ...(legacyResult.data ?? []).flatMap((plan) => {
     if (stagedPlanIds.has(plan.id)) return [];
     const station = one(plan.stations);
-    return [{ id: `legacy:${plan.id}`, planId: plan.id, stepId: null, stageType: "level_1", stageNumber: 1, name: plan.name, stationCode: station?.station_code ?? "—", stationName: station?.station_name ?? "", effectiveFrom: plan.effective_from ?? plan.period_start, periodEnd: plan.period_end, revision: plan.revision_no ?? 1, rowCount: plan.hr_roster_entries?.length ?? 0, baselinePlanId: plan.supersedes_plan_id ?? null, submittedAt: plan.submitted_at ?? null, submittedById: plan.submitted_by ?? null }];
+    return [{ id: `legacy:${plan.id}`, planId: plan.id, stepId: null, stageType: "level_1", stageNumber: 1, name: plan.name, stationCode: station?.station_code ?? "—", stationName: station?.station_name ?? "", locationId: plan.location_id, effectiveFrom: plan.effective_from ?? plan.period_start, periodEnd: plan.period_end, revision: plan.revision_no ?? 1, rowCount: plan.hr_roster_entries?.length ?? 0, baselinePlanId: plan.supersedes_plan_id ?? null, submittedAt: plan.submitted_at ?? null, submittedById: plan.submitted_by ?? null }];
   })];
   const [previewed, journeySteps, submittersResult] = await Promise.all([
     addRosterApprovalPreviews(account.companyId, approvals),
