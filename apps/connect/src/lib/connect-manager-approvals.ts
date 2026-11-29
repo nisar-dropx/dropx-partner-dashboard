@@ -625,15 +625,24 @@ async function addRosterApprovalPreviews(companyId: string, approvals: RosterApp
     }
     await Promise.all(locationFetches);
     const [employeesResult, contractorsResult, baselinePlansResult] = await Promise.all([
-      employeeIds.length ? db().from("employees").select("id,full_name,employee_code").eq("company_id", companyId).in("id", employeeIds) : Promise.resolve({ data: [], error: null }),
-      contractorIds.length ? db().from("contractors").select("id,full_name,dropx_id").eq("company_id", companyId).in("id", contractorIds) : Promise.resolve({ data: [], error: null }),
+      employeeIds.length ? db().from("employees").select("id,full_name,employee_code,is_active,people_lifecycle_status").eq("company_id", companyId).in("id", employeeIds) : Promise.resolve({ data: [], error: null }),
+      contractorIds.length ? db().from("contractors").select("id,full_name,dropx_id,is_active,people_lifecycle_status").eq("company_id", companyId).in("id", contractorIds) : Promise.resolve({ data: [], error: null }),
       baselineIds.length ? db().from("hr_roster_plans").select("id,revision_no").eq("company_id", companyId).in("id", baselineIds) : Promise.resolve({ data: [], error: null })
     ]);
     const queryError = employeesResult.error || contractorsResult.error || baselinePlansResult.error;
     if (queryError) throw new Error(queryError.message);
+    function isOffboarded(row: { is_active: boolean | null; people_lifecycle_status: string | null }) {
+      return !row.is_active || row.people_lifecycle_status === "offboarding" || row.people_lifecycle_status === "offboarded";
+    }
     const people = new Map<string, { name: string; code: string }>();
-    for (const person of employeesResult.data ?? []) people.set(`employee:${person.id}`, { name: person.full_name, code: person.employee_code ?? "" });
-    for (const person of contractorsResult.data ?? []) people.set(`contractor:${person.id}`, { name: person.full_name, code: person.dropx_id ?? "" });
+    for (const person of employeesResult.data ?? []) {
+      const label = isOffboarded(person) ? `${person.full_name} (left)` : person.full_name;
+      people.set(`employee:${person.id}`, { name: label, code: person.employee_code ?? "" });
+    }
+    for (const person of contractorsResult.data ?? []) {
+      const label = isOffboarded(person) ? `${person.full_name} (left)` : person.full_name;
+      people.set(`contractor:${person.id}`, { name: label, code: person.dropx_id ?? "" });
+    }
     const baselineRevisions = new Map((baselinePlansResult.data ?? []).map((plan) => [plan.id, plan.revision_no ?? null]));
     const assignment = (entry: typeof entries[number] | undefined): RosterPreviewAssignment => {
       if (!entry) return { kind: "not_rostered", label: "Not rostered", shiftCode: null };
@@ -1659,8 +1668,12 @@ export async function loadConnectRosterFullPreview(account: ConnectAccount, plan
     const employeeIds = [...new Set(entries.filter((e) => e.worker_type === "employee").map((e) => e.worker_id))];
     const contractorIds = [...new Set(entries.filter((e) => e.worker_type === "contractor").map((e) => e.worker_id))];
     const [empResult, conResult] = await Promise.all([
-      employeeIds.length ? db().from("employees").select("id,full_name,employee_code").eq("company_id", companyId).in("id", employeeIds) : Promise.resolve({ data: [], error: null }),
-      contractorIds.length ? db().from("contractors").select("id,full_name,dropx_id").eq("company_id", companyId).in("id", contractorIds) : Promise.resolve({ data: [], error: null })
+      employeeIds.length
+        ? db().from("employees").select("id,full_name,employee_code,is_active,people_lifecycle_status").eq("company_id", companyId).in("id", employeeIds).eq("is_active", true).not("people_lifecycle_status", "in", '("offboarding","offboarded")')
+        : Promise.resolve({ data: [], error: null }),
+      contractorIds.length
+        ? db().from("contractors").select("id,full_name,dropx_id,is_active,people_lifecycle_status").eq("company_id", companyId).in("id", contractorIds).eq("is_active", true).not("people_lifecycle_status", "in", '("offboarding","offboarded")')
+        : Promise.resolve({ data: [], error: null })
     ]);
     const names = new Map<string, { name: string; code: string }>();
     for (const p of empResult.data ?? []) names.set(`employee:${p.id}`, { name: p.full_name, code: p.employee_code ?? "" });
@@ -1677,7 +1690,8 @@ export async function loadConnectRosterFullPreview(account: ConnectAccount, plan
       const key = `${entry.worker_type}:${entry.worker_id}`;
       byPerson.set(key, [...(byPerson.get(key) ?? []), entry]);
     }
-    const peopleKeys = [...new Set([...names.keys(), ...byPerson.keys()])];
+    // Only show workers who are currently active — departed workers are excluded from the full grid.
+    const peopleKeys = [...names.keys()].filter((k) => byPerson.has(k));
     const people: RosterFullPreviewPerson[] = peopleKeys.map((key) => {
       const [workerType, workerId] = key.split(":") as ["employee" | "contractor", string];
       const person = names.get(key);
