@@ -1,7 +1,8 @@
+import { lossCorrespondence, type LossCorrespondence } from './loss-correspondence.ts';
 /** Shared, salary-safe history representation for the tracking timeline and Excel export. */
 export type PidEvent = {
   id: string; month: string; case_key: string; source: string; action: string;
-  actor: string; at: string; note: string; changes: { field: string; before: string; after: string }[];
+  actor: string; at: string; note: string; correspondence?: LossCorrespondence[]; ticket?: {reference:string;stationReference:string;status:string;url:string}; changes: { field: string; before: string; after: string }[];
 };
 const privateKeys = new Set(['salary_payable','salary_gross','salary_source','recovery_limit','override_limit','reserved']);
 // Import bookkeeping is not a business change. In particular, every refresh briefly
@@ -41,7 +42,9 @@ export function pidEvent(source: string, row: Record<string, any>): PidEvent {
   return {id:`${source}:${row.id}`, month:row.month, case_key:row.case_key, source,
     action:row.action || (after.is_deleted ? 'Plan removed' : after.outcome_label ? `Recovery · ${after.outcome_label}` : 'Recovery updated'),
     actor, at:row.created_at,
-    note:row.note || after.remarks || '', changes:historyChanges(before,after)};
+    note:row.note || after.remarks || '', changes:historyChanges(before,after),
+    ...(source === 'Redispute' ? { ticket: {reference:String(after.tt_reference || ''),stationReference:String(after.response_details?.tt_reference || ''),status:String(after.workflow_status || ''),url:String(after.tt_url || '')} } : {}),
+    ...(source === 'Source' ? { correspondence: [lossCorrespondence(after.details?.extra), lossCorrespondence(before.details?.extra)] } : {})};
 }
 export const sortPidEvents = (events: PidEvent[]) => events.sort((a,b) => b.at.localeCompare(a.at) || a.id.localeCompare(b.id));
 /** Hide migration baselines, transient refresh toggles and exact duplicated audit rows. */

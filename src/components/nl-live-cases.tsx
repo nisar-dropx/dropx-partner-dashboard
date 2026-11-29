@@ -1,4 +1,5 @@
 "use client";
+import { lossResponseState, responseLabel, RESPONSE_STATES } from '@/lib/ops-pulse/loss-correspondence';
 import { LossCaseRow, LossCaseColumns } from "./loss-case-row";
 import { useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
@@ -110,6 +111,7 @@ export function NlLiveCases({
   showRedisputeBreakdown?: boolean;
 }) {
   const [historyOpen, setHistoryOpen] = useState<string | null>(null);
+  const [responseFilter, setResponseFilter] = useState('');
   const [sort, setSort] = useState("value_desc");
   const [tracking, setTracking] = useState<{ id: string; station: string } | null>(null);
   const [filter, setFilter] = useState(
@@ -135,7 +137,7 @@ export function NlLiveCases({
         : lossStatusMatches(key,c.recoverable,phase);
   const hasRedisputes = showRedisputeBreakdown && cases.some(redisputeOf);
   const counts = (key: string) => withPhase.filter(x => matchesStatus(key, x.c, x.phase.key)).length;
-  const shown = useMemo(() => {
+  const responseBase = useMemo(() => {
     const phases = FILTERS.find((f) => f.key === filter)?.phases ?? null;
     const q = query.trim().toLowerCase();
     return withPhase.filter(
@@ -147,7 +149,8 @@ export function NlLiveCases({
             c.details.category,
             c.details.sub_category,
             c.details.extra?.shipment_type,
-            c.request?.reason,
+            c.request?.reason, c.request?.remarks, c.request?.updated_by_name,
+            c.details.extra?.partner_remarks, c.details.extra?.nl_remarks, c.details.extra?.nl_res, c.details.extra?.disputed_by, c.details.extra?.nl_remarks_by,
             c.redispute?.tt_reference,
           ]
             .join(" ")
@@ -155,6 +158,8 @@ export function NlLiveCases({
             .includes(q)),
     );
   }, [withPhase, filter, query]);
+  const responseOptions = useMemo(() => new Set(responseBase.map(({c}) => lossResponseState(c))), [responseBase]);
+  const shown = useMemo(() => responseBase.filter(({c}) => !responseFilter || lossResponseState(c)===responseFilter), [responseBase,responseFilter]);
   const pages = Math.ceil(shown.length / 15);
   const sorted = sortLossRows(shown.map(x => x.c), sort).map(c => ({ c, phase: phaseOf(c) }));
   const current = sorted.slice(page * 15, page * 15 + 15);
@@ -164,7 +169,7 @@ export function NlLiveCases({
       "Cloak status", "Cloak stage", "Amazon decision", "Dispute filed in Cloak",
       "Cloak dispute reason", "Our remarks in Cloak", "Amazon remarks",
       "OpsPulse request", "Request decision", "Request reason", "Request remarks",
-      "CCTV link", "Updated by", "Updated at",
+      "CCTV link", "Updated by", "Updated at", "Response status", "Amazon responder", "Amazon response time",
     ];
     const rows = sorted.map(({ c }) => {
       const x = c.details.extra ?? {};
@@ -174,7 +179,7 @@ export function NlLiveCases({
         x.dispute_selected, x.dispute_reason, x.partner_remarks, x.nl_remarks,
         c.request ? REQUEST_STATUS[c.request.status].label : "",
         c.request?.decision, c.request?.reason, c.request?.remarks, c.request?.cctv_url,
-        c.request?.updated_by_name, c.request?.updated_at,
+        c.request?.updated_by_name, c.request?.updated_at, responseLabel(c), x.nl_remarks_by, x.nl_remarks_time_ist,
       ];
     });
     const url = URL.createObjectURL(
@@ -201,10 +206,11 @@ export function NlLiveCases({
           </p>
         </div>
         <div className={styles.toolbar}>
+          <select aria-label="Amazon response status" value={responseFilter} onChange={e=>{setResponseFilter(e.target.value);setPage(0);}}><option value="">All responses</option>{RESPONSE_STATES.filter(o=>responseOptions.has(o.value)||responseFilter===o.value).map(o=><option key={o.value} value={o.value}>{o.label}</option>)}</select>
           <select aria-label="Sort live cases" value={sort} onChange={e=>{setSort(e.target.value);setPage(0);}}>{LOSS_SORTS.filter(o=>o.value!=="cases_desc").map(o=><option key={o.value} value={o.value}>{o.label}</option>)}</select>
           <input
             aria-label="Search live cases"
-            placeholder="Search Shipment ID or reason"
+            placeholder="Search TID, ticket, reply or person"
             value={query}
             onChange={(e) => {
               setQuery(e.target.value);

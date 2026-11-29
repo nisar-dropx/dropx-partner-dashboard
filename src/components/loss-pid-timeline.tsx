@@ -3,10 +3,10 @@ import {useEffect,useState} from 'react';
 import type {PidEvent} from '@/lib/ops-pulse/loss-pid-history';
 import {historyColumns,historyRows} from '@/lib/ops-pulse/loss-pid-history';
 import styles from './nl-loss.module.css';
-export function LossPidTimeline({month,caseKey,revision=0,initiallyOpen=false,embedded=false,title='Tracking ID history'}:{month:string;caseKey:string;revision?:number|string;initiallyOpen?:boolean;embedded?:boolean;title?:string}) {
-  const [open,setOpen]=useState(initiallyOpen),[events,setEvents]=useState<PidEvent[]>([]),[error,setError]=useState(''),[loading,setLoading]=useState(false),[retry,setRetry]=useState(0),[shown,setShown]=useState(10),[tid,setTid]=useState(caseKey);
+export function LossPidTimeline({month,caseKey,revision=0,initiallyOpen=false,embedded=false,title='Tracking ID history',loaded}:{month:string;caseKey:string;revision?:number|string;initiallyOpen?:boolean;embedded?:boolean;title?:string;loaded?:{events:PidEvent[];tid:string}}) {
+  const [open,setOpen]=useState(initiallyOpen),[events,setEvents]=useState<PidEvent[]>(loaded?.events || []),[error,setError]=useState(''),[loading,setLoading]=useState(false),[retry,setRetry]=useState(0),[shown,setShown]=useState(10),[tid,setTid]=useState(loaded?.tid || caseKey);
   useEffect(()=>{
-    if(!open)return;
+    if(!open || loaded)return;
     const controller=new AbortController();setLoading(true);setError('');
     fetch(`/api/ops-pulse/losses/history?${new URLSearchParams({month,case:caseKey})}`,{cache:'no-store',signal:controller.signal})
       .then(async r=>{const j=await r.json();if(!r.ok)throw Error(j.error);return j;})
@@ -14,7 +14,7 @@ export function LossPidTimeline({month,caseKey,revision=0,initiallyOpen=false,em
       .catch(e=>{if(!controller.signal.aborted)setError(e.message);})
       .finally(()=>{if(!controller.signal.aborted)setLoading(false);});
     return ()=>controller.abort();
-  },[open,month,caseKey,revision,retry]);
+  },[open,month,caseKey,revision,retry,loaded]);
   async function download(){try{const XLSX=await import('xlsx');const book=XLSX.utils.book_new();XLSX.utils.book_append_sheet(book,XLSX.utils.aoa_to_sheet([historyColumns,...historyRows(events,new Map(events.map(e=>[`${e.month}|${e.case_key}`,tid])))]),'Tracking history');XLSX.writeFile(book,'tracking-id-history.xlsx');}catch{setError('History export failed. Retry.');}}
   const contents=loading?<small role="status">Loading timeline…</small>:error?<p role="alert">{error} <button className={styles.button} onClick={()=>setRetry(n=>n+1)}>Retry</button></p>:<>
       {!embedded?<div className={styles.timelineTools}><small>Recorded changes · times in IST</small><button className={styles.button} onClick={()=>void download()} disabled={!events.length}>Export history</button></div>:null}

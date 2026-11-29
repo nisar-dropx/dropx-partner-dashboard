@@ -1,0 +1,15 @@
+.detail { padding:14px; background:#f8fafc; }
+.head, .head>div, .context {display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.status {color:#214e80;background:#e6f0ff;border-radius:6px;padding:5px 9px;font-size:12px;font-weight:600}
+.tabs {display:flex;gap:5px;flex-wrap:wrap;margin:12px 0;border-bottom:1px solid #dce4ef;padding-bottom:7px}
+.tabs button {border:1px solid #dce4ef;background:white;border-radius:6px;padding:7px 12px;font:inherit;font-size:13px;cursor:pointer}
+.tabs button[aria-selected=true] {color:#b63712;border-color:#ffb79f;background:#fff1e9;font-weight:700}
+.context, .note, .detail small {font-size:12px;color:#64748b}
+.context {margin-bottom:10px}
+.round, .ticket, .request {padding:12px;border:1px solid #dce4ef;background:white;border-radius:8px;margin-top:8px;overflow-wrap:anywhere}
+.messages {display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-top:8px}
+.messages>div+div {border-left:2px solid #dbeafe;padding-left:14px}
+.messages h4 {font-size:12px;color:#475569;margin:0 0 7px}
+.detail p {white-space:pre-wrap;margin:6px 0;font-size:13px;line-height:1.5}
+.detail summary {cursor:pointer;font-size:13px;font-weight:600}
+@media(max-width:700px){.messages{grid-template-columns:1fr}.messages>div+div{border-left:0;border-top:1px solid #dbeafe;padding:10px 0 0}}

@@ -1,3 +1,19 @@
+## Loss TID tracking, tickets and replies — 29 November 2026
+
+Clicking a TID or History opens a read-only inline view with Tickets & replies,
+SCC tracking and Change history. Details load only when expanded; SCC loads only
+on its own tab and cancels a dismissed lookup. The saved Amazon submission and
+reply include author, timestamp and round; repeated imported snapshots are merged
+for display. Earlier ticket updates remain in history. Missing reply text is never
+presented as a received response, and a desk submission is not proof of filing.
+The compact response filter uses the currently scoped case data, including search
+and other status filters. Shared station accounts retain the existing restriction
+on management redispute/ticket breakdowns. No approval, payroll or source data is
+changed. History queries now include month to use their existing company/month/case
+indexes; query failures no longer incorrectly blame a missing migration. No database
+migration is needed. Tests: loss-correspondence, loss-pid-history and its scoped API/
+workbook regression script.
+
 ## Recovery table column alignment — 29 November 2026
 
 Shared report tables now preserve full React fragment key paths when flattening

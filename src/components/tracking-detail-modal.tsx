@@ -28,9 +28,11 @@ export function TrackingDetailModal({
   stationHint,
   businessDate,
   onClose,
-  onLookupComplete
+  onLookupComplete,
+  inline = false,
 }: {
   trackingId: string | null;
+  inline?: boolean;
   stationHint?: string;
   businessDate?: string;
   onClose: () => void;
@@ -44,13 +46,14 @@ export function TrackingDetailModal({
   useEffect(() => {
     if (!trackingId) return;
     let cancelled = false;
+    const controller = new AbortController();
     setLoading(true);
     setResult(null);
     const url = new URL("/api/ops-pulse/tracking-lookup", window.location.origin);
     url.searchParams.set("trackingId", trackingId);
     if (stationHint) url.searchParams.set("stationCode", stationHint);
     if (businessDate) url.searchParams.set("date", businessDate);
-    fetch(url.toString(), { headers: { Accept: "application/json" }, cache: "no-store" })
+    fetch(url.toString(), { headers: { Accept: "application/json" }, cache: "no-store", signal: controller.signal })
       .then(async (response) => {
         const payload = await response.json().catch(() => ({}));
         if (cancelled) return;
@@ -69,34 +72,36 @@ export function TrackingDetailModal({
       });
     return () => {
       cancelled = true;
+      controller.abort();
     };
   }, [trackingId, stationHint, businessDate]);
 
   useEffect(() => {
     if (!trackingId) return;
+    if (inline) return;
     function handleKeyDown(event: KeyboardEvent) {
       if (event.key === "Escape") onClose();
     }
     document.addEventListener("keydown", handleKeyDown);
     return () => document.removeEventListener("keydown", handleKeyDown);
-  }, [trackingId, onClose]);
+  }, [trackingId, onClose, inline]);
 
   if (!trackingId) return null;
 
   return (
-    <div className="tracking-search-overlay" role="presentation" onClick={onClose}>
+    <div className={inline ? undefined : "tracking-search-overlay"} role="presentation" onClick={inline ? undefined : onClose}>
       <div
-        className="tracking-search-modal"
-        role="dialog"
-        aria-modal="true"
+        className={inline ? undefined : "tracking-search-modal"}
+        role={inline ? "region" : "dialog"}
+        aria-modal={inline ? undefined : true}
         aria-label="Shipment details"
         onClick={(event) => event.stopPropagation()}
       >
         <div className="tracking-search-modal-head">
           <h2>Shipment details · {trackingId}</h2>
-          <button type="button" className="tracking-search-modal-close" aria-label="Close" onClick={onClose}>
+          {!inline ? <button type="button" className="tracking-search-modal-close" aria-label="Close" onClick={onClose}>
             <X size={16} />
-          </button>
+          </button> : null}
         </div>
 
         {loading ? (
