@@ -350,9 +350,15 @@ export function OpsRosterPlanner({
 
   // Auto-refresh while a roster is awaiting approval so the planner sees the decision
   // (approved / returned / rejected) without needing to reload manually.
+  // Skip the tick when a local action (recall/prepare) is already in flight — the action
+  // calls router.refresh() itself on completion, and a concurrent refresh mid-prepare
+  // would fire the reconciliation effect before expectedPlanShapeRef is set, causing it
+  // to treat the in-progress prepare as an external change and reset local state.
   useEffect(() => {
     if (plan?.status !== "pending_approval") return;
-    const id = setInterval(() => { router.refresh(); }, 30_000);
+    const id = setInterval(() => {
+      if (!preparingRef.current) router.refresh();
+    }, 30_000);
     return () => clearInterval(id);
   }, [plan?.status, router]);
 
