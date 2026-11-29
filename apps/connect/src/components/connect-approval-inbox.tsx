@@ -696,8 +696,38 @@ function RosterAssignment({ value, side }: {
   );
 }
 
-function RosterApprovalPreview({ approval }: { approval: RosterApproval }) {
+type RosterFullPreviewCell = { date: string; dayType: "working" | "weekly_off" | "blank"; shiftCode: string | null; shiftLabel: string | null };
+type RosterFullPreview = { planId: string; dates: string[]; people: Array<{ workerType: string; workerId: string; name: string; code: string; days: RosterFullPreviewCell[] }> };
+
+function dayLabel(date: string) {
+  return new Intl.DateTimeFormat("en-IN", { weekday: "short", timeZone: "UTC" }).format(new Date(`${date}T00:00:00Z`));
+}
+function dateLabel(date: string) {
+  return new Intl.DateTimeFormat("en-IN", { day: "2-digit", month: "short", timeZone: "UTC" }).format(new Date(`${date}T00:00:00Z`));
+}
+
+function RosterApprovalPreview({ approval, account }: { approval: RosterApproval; account: AppAccount }) {
   const preview = approval.preview;
+  const [tab, setTab] = useState<"changes" | "full">("changes");
+  const [fullPreview, setFullPreview] = useState<RosterFullPreview | null>(null);
+  const [fullLoading, setFullLoading] = useState(false);
+  const [fullError, setFullError] = useState<string | null>(null);
+
+  function loadFull() {
+    if (fullPreview || fullLoading) return;
+    setFullLoading(true);
+    setFullError(null);
+    const params = new URLSearchParams({ planId: approval.planId, accountId: account.id, profileType: account.profileType });
+    fetch(`/api/connect/approvals/roster-preview?${params}`, { cache: "no-store" })
+      .then((r) => r.json())
+      .then((data: RosterFullPreview & { error?: string }) => {
+        setFullLoading(false);
+        if (data.error) { setFullError(data.error); return; }
+        setFullPreview(data);
+      })
+      .catch(() => { setFullLoading(false); setFullError("Could not load the full roster."); });
+  }
+
   if (!preview || preview.status !== "ready") {
     return (
       <div className="dx-roster-preview-unavailable" role="alert">
@@ -715,38 +745,79 @@ function RosterApprovalPreview({ approval }: { approval: RosterApproval }) {
         </div>
         <span>{preview.baselineRevision ? `Compared with Rev ${preview.baselineRevision}` : "New roster"}</span>
       </header>
-      <div className="dx-roster-coverage" aria-label="Proposed daily staffing">
-        {preview.days.map((day) => (
-          <div key={day.weekday}>
-            <strong>{rosterDayLabels[day.weekday - 1]}</strong>
-            <span>{day.working} working</span>
-            <small>{day.weeklyOff} off</small>
-          </div>
-        ))}
+      <div className="dx-roster-tabs" role="tablist">
+        <button role="tab" aria-selected={tab === "changes"} className={tab === "changes" ? "active" : ""} onClick={() => setTab("changes")}>Changes</button>
+        <button role="tab" aria-selected={tab === "full"} className={tab === "full" ? "active" : ""} onClick={() => { setTab("full"); loadFull(); }}>Full roster</button>
       </div>
-      {preview.people.length ? (
-        <div className="dx-roster-change-list">
-          {preview.people.map((person) => (
-            <article key={`${person.workerType}:${person.workerId}`}>
-              <header>
-                <div><strong>{person.name}</strong><small>{person.code}</small></div>
-                <span>{person.changes.length} change{person.changes.length === 1 ? "" : "s"}</span>
-              </header>
-              <div className="dx-roster-person-changes">
-                {person.changes.map((change) => (
-                  <div key={change.weekday}>
-                    <time dateTime={change.date}><strong>{rosterDayLabels[change.weekday - 1]}</strong><small>{displayDate(change.date).slice(0, 5)}</small></time>
-                    <RosterAssignment side="before" value={change.before} />
-                    <span className="dx-roster-change-arrow" aria-label="changed to">→</span>
-                    <RosterAssignment side="after" value={change.after} />
-                  </div>
-                ))}
+      {tab === "changes" ? (
+        <>
+          <div className="dx-roster-coverage" aria-label="Proposed daily staffing">
+            {preview.days.map((day) => (
+              <div key={day.weekday}>
+                <strong>{rosterDayLabels[day.weekday - 1]}</strong>
+                <span>{day.working} working</span>
+                <small>{day.weeklyOff} off</small>
               </div>
-            </article>
-          ))}
-        </div>
+            ))}
+          </div>
+          {preview.people.length ? (
+            <div className="dx-roster-change-list">
+              {preview.people.map((person) => (
+                <article key={`${person.workerType}:${person.workerId}`}>
+                  <header>
+                    <div><strong>{person.name}</strong><small>{person.code}</small></div>
+                    <span>{person.changes.length} change{person.changes.length === 1 ? "" : "s"}</span>
+                  </header>
+                  <div className="dx-roster-person-changes">
+                    {person.changes.map((change) => (
+                      <div key={change.weekday}>
+                        <time dateTime={change.date}><strong>{rosterDayLabels[change.weekday - 1]}</strong><small>{displayDate(change.date).slice(0, 5)}</small></time>
+                        <RosterAssignment side="before" value={change.before} />
+                        <span className="dx-roster-change-arrow" aria-label="changed to">→</span>
+                        <RosterAssignment side="after" value={change.after} />
+                      </div>
+                    ))}
+                  </div>
+                </article>
+              ))}
+            </div>
+          ) : (
+            <div className="dx-roster-no-changes"><Check /><span><strong>No assignment differences</strong><small>The submitted pattern matches the previous approved revision.</small></span></div>
+          )}
+        </>
       ) : (
-        <div className="dx-roster-no-changes"><Check /><span><strong>No assignment differences</strong><small>The submitted pattern matches the previous approved revision.</small></span></div>
+        <div className="dx-roster-full-grid-wrap">
+          {fullLoading ? <p className="dx-roster-full-status">Loading full roster…</p> : null}
+          {fullError ? <p className="dx-roster-full-status" role="alert">{fullError}</p> : null}
+          {fullPreview ? (
+            <table className="dx-roster-full-grid">
+              <thead>
+                <tr>
+                  <th>Person</th>
+                  {fullPreview.dates.map((d) => (
+                    <th key={d}><span>{dayLabel(d)}</span><strong>{dateLabel(d)}</strong></th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {fullPreview.people.length ? fullPreview.people.map((person) => (
+                  <tr key={`${person.workerType}:${person.workerId}`}>
+                    <th><strong>{person.name}</strong><small>{person.code}</small></th>
+                    {person.days.map((cell) => (
+                      <td key={cell.date} className={cell.dayType === "weekly_off" ? "dx-roster-cell-off" : cell.dayType === "working" ? "dx-roster-cell-working" : "dx-roster-cell-blank"}>
+                        {cell.dayType === "weekly_off" ? <><strong>Week Off</strong><small>Rest day</small></> : null}
+                        {cell.dayType === "working" ? <><strong>{cell.shiftCode ?? "Shift"}</strong><small>{cell.shiftLabel}</small></> : null}
+                        {cell.dayType === "blank" ? <small>—</small> : null}
+                      </td>
+                    ))}
+                  </tr>
+                )) : (
+                  <tr><td colSpan={fullPreview.dates.length + 1}>No assignments on this roster.</td></tr>
+                )}
+              </tbody>
+            </table>
+          ) : null}
+        </div>
       )}
     </section>
   );
@@ -1747,7 +1818,7 @@ export function ConnectApprovalInbox({ account, active = true, initialSection }:
                   <div><dt>Pattern</dt><dd>{approval.rosterKind === "recurring_weekly" ? "Recurring Monday–Sunday roster" : "One-week dated roster"}</dd></div>
                 </dl>
                 <ApprovalJourneyCell journey={approval.journey} submittedAt={approval.submittedAt} submittedBy={approval.journey?.submittedBy || "Roster owner"} currentStep={rosterStageLabel(approval.stageType)} />
-                <RosterApprovalPreview approval={approval} />
+                <RosterApprovalPreview approval={approval} account={account} />
                 <ApprovalNote
                   id={approval.id}
                   notes={notes}

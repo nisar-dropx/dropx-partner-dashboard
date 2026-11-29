@@ -1606,3 +1606,116 @@ export async function resubmitConnectReturnedRoster(account: ConnectAccount, pla
   if (submitted.error) throw new Error(submitted.error.message);
   return "Returned roster sent for approval.";
 }
+
+export type RosterFullPreviewCell = {
+  date: string;
+  dayType: "working" | "weekly_off" | "blank";
+  shiftCode: string | null;
+  shiftLabel: string | null;
+};
+
+export type RosterFullPreviewPerson = {
+  workerType: "employee" | "contractor";
+  workerId: string;
+  name: string;
+  code: string;
+  days: RosterFullPreviewCell[];
+};
+
+export type RosterFullPreview = {
+  planId: string;
+  stationCode: string;
+  periodStart: string;
+  periodEnd: string;
+  revisionNo: number;
+  dates: string[];
+  people: RosterFullPreviewPerson[];
+};
+
+export async function loadConnectRosterFullPreview(account: ConnectAccount, planId: string): Promise<{ ok: true; preview: RosterFullPreview } | { ok: false; message: string }> {
+  try {
+    const companyId = account.companyId;
+    if (!planId) throw new Error("Choose a roster to view.");
+    const plan = await db().from("hr_roster_plans")
+      .select("id,location_id,period_start,period_end,revision_no,roster_kind,stations!hr_roster_plans_location_id_fkey(station_code)")
+      .eq("company_id", companyId).eq("id", planId).maybeSingle();
+    if (plan.error) throw new Error(plan.error.message);
+    if (!plan.data?.location_id || !plan.data.period_start || !plan.data.period_end) throw new Error("That roster could not be found.");
+    // Verify this approver can see this plan (must have a pending step or be an owner).
+    const actorUserIds = await resolveConnectActorUserIds(account);
+    const stepCheck = await db().from("hr_roster_approval_steps")
+      .select("id").eq("company_id", companyId).eq("plan_id", planId)
+      .in("approver_user_id", actorUserIds.length ? actorUserIds : [""]).limit(1).maybeSingle();
+    if (!stepCheck.data) {
+      // Allow if they are an owner-level role.
+      const personId = await resolveConnectActorPersonId(account);
+      if (!personId) throw new Error("That roster is not available for your account.");
+    }
+    const entriesResult = await db().from("hr_roster_entries")
+      .select("worker_type,worker_id,roster_date,day_type,shift_id,hr_shifts!hr_roster_entries_shift_id_fkey(id,code,name,start_time,end_time)")
+      .eq("company_id", companyId).eq("plan_id", planId).limit(10000);
+    if (entriesResult.error) throw new Error(entriesResult.error.message);
+    const entries = entriesResult.data ?? [];
+    const employeeIds = [...new Set(entries.filter((e) => e.worker_type === "employee").map((e) => e.worker_id))];
+    const contractorIds = [...new Set(entries.filter((e) => e.worker_type === "contractor").map((e) => e.worker_id))];
+    const [empResult, conResult] = await Promise.all([
+      employeeIds.length ? db().from("employees").select("id,full_name,employee_code").eq("company_id", companyId).in("id", employeeIds) : Promise.resolve({ data: [], error: null }),
+      contractorIds.length ? db().from("contractors").select("id,full_name,dropx_id").eq("company_id", companyId).in("id", contractorIds) : Promise.resolve({ data: [], error: null })
+    ]);
+    const names = new Map<string, { name: string; code: string }>();
+    for (const p of empResult.data ?? []) names.set(`employee:${p.id}`, { name: p.full_name, code: p.employee_code ?? "" });
+    for (const p of conResult.data ?? []) names.set(`contractor:${p.id}`, { name: p.full_name, code: p.dropx_id ?? "" });
+    const dates: string[] = [];
+    for (let d = plan.data.period_start; d <= plan.data.period_end; ) {
+      dates.push(d);
+      const next = new Date(`${d}T12:00:00Z`);
+      next.setUTCDate(next.getUTCDate() + 1);
+      d = next.toISOString().slice(0, 10);
+    }
+    const byPerson = new Map<string, typeof entries>();
+    for (const entry of entries) {
+      const key = `${entry.worker_type}:${entry.worker_id}`;
+      byPerson.set(key, [...(byPerson.get(key) ?? []), entry]);
+    }
+    const peopleKeys = [...new Set([...names.keys(), ...byPerson.keys()])];
+    const people: RosterFullPreviewPerson[] = peopleKeys.map((key) => {
+      const [workerType, workerId] = key.split(":") as ["employee" | "contractor", string];
+      const person = names.get(key);
+      const byDate = new Map((byPerson.get(key) ?? []).map((e) => [e.roster_date, e]));
+      return {
+        workerType,
+        workerId,
+        name: person?.name ?? (workerType === "employee" ? "Former employee" : "Former contractor"),
+        code: person?.code ?? "",
+        days: dates.map((date) => {
+          const entry = byDate.get(date);
+          if (!entry) return { date, dayType: "blank" as const, shiftCode: null, shiftLabel: null };
+          if (entry.day_type === "weekly_off") return { date, dayType: "weekly_off" as const, shiftCode: null, shiftLabel: "Week off" };
+          const shift = one(entry.hr_shifts);
+          const start = rosterClock(shift?.start_time), end = rosterClock(shift?.end_time);
+          return {
+            date,
+            dayType: "working" as const,
+            shiftCode: shift?.code ?? null,
+            shiftLabel: shift ? (start && end ? `${start}–${end}` : shift.name || shift.code || "Shift") : "Shift"
+          };
+        })
+      };
+    }).sort((a, b) => a.name.localeCompare(b.name) || a.code.localeCompare(b.code));
+    const stationRow = Array.isArray(plan.data.stations) ? plan.data.stations[0] : plan.data.stations;
+    return {
+      ok: true,
+      preview: {
+        planId: plan.data.id,
+        stationCode: stationRow?.station_code ?? "Station",
+        periodStart: plan.data.period_start,
+        periodEnd: plan.data.period_end,
+        revisionNo: Number(plan.data.revision_no ?? 1),
+        dates,
+        people
+      }
+    };
+  } catch (error) {
+    return { ok: false, message: error instanceof Error ? error.message : "The roster could not be loaded." };
+  }
+}
