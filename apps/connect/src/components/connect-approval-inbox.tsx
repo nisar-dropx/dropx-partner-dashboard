@@ -670,7 +670,7 @@ function ApprovalJourneyCell({
                 <i>{step.status === "approved" ? <Check /> : step.status === "rejected" ? <X /> : <Clock3 />}</i>
                 <span>
                   <strong>{statusLabel(step.label)}</strong>
-                  <small>{step.actorName || (step.label === "hr" ? "Any HR approver" : step.status === "pending" ? "Awaiting assigned approver" : "No approver assigned")}{step.note ? ` · ${step.note}` : ""}</small>
+                  <small>{step.actorName || (step.label === "hr" ? "Any workforce approver" : step.status === "pending" ? "Awaiting assigned approver" : "No approver assigned")}{step.note ? ` · ${step.note}` : ""}</small>
                 </span>
                 <time><b>{journeyStatus(step.status, isCurrent)}</b>{step.actedAt ? dateTime(step.actedAt) : ""}</time>
               </div>
