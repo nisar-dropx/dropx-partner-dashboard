@@ -1,6 +1,6 @@
 import "server-only";
 
-import { isManagingPartnerDesignation } from "./approval-designation-labels";
+import { isManagingPartnerDesignation, isTeamLeadDesignation } from "./approval-designation-labels";
 import { resolveConfiguredApprovalWorkflow } from "./configured-approval-routing";
 import { supabaseAdmin } from "./supabase-admin";
 import { canUseAvailableManagerChain } from "./leave-approval-chain";
@@ -249,10 +249,17 @@ export async function resolveWorkforceLeaveApproval({ companyId, workerId, worke
       throw new Error(`Reporting manager level ${level} is not configured for your profile.`);
     }
     const managerAssignment = await db().from("hr_work_assignments")
-      .select("id,engagement_id,position_title,effective_from,effective_to")
+      .select("id,engagement_id,position_title,designation_id,designations(name,code),effective_from,effective_to")
       .eq("company_id", companyId).eq("id", relationshipResult.data.manager_assignment_id).maybeSingle();
     if (managerAssignment.error || !managerAssignment.data || managerAssignment.data.effective_from > today || (managerAssignment.data.effective_to && managerAssignment.data.effective_to < today)) {
       throw new Error(`Reporting manager level ${level} does not have an active assignment.`);
+    }
+    // Shift Incharges and Team Leads are floor supervisors — leave approvals belong
+    // to the Store/Station Manager above them. Skip their seat and walk further up.
+    const mgrDesig = Array.isArray(managerAssignment.data.designations) ? managerAssignment.data.designations[0] : managerAssignment.data.designations;
+    if (isTeamLeadDesignation(mgrDesig ? { name: String(mgrDesig.name ?? ""), code: mgrDesig.code as string | null } : null)) {
+      subjectAssignmentId = managerAssignment.data.id;
+      continue;
     }
     const managerEngagement = await db().from("hr_engagements").select("person_id,status")
       .eq("company_id", companyId).eq("id", managerAssignment.data.engagement_id).maybeSingle();

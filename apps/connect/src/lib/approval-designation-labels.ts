@@ -9,8 +9,14 @@ export function isTeamLeadDesignation(designation: DesignationLabel | null | und
     || code === "TEAM_LEAD"
     || code === "ASST_TEAM_LEAD"
     || code === "ASSISTANT_TEAM_LEAD"
+    // Shift Incharge is a floor supervisor role; leave approvals belong to the
+    // Store Manager above them, not to this seat.
+    || code === "SIC"
+    || code === "SHIFT_INCHARGE"
+    || code === "SHIFT_IC"
     || name.includes("team lead")
-    || name.includes("team-lead");
+    || name.includes("team-lead")
+    || name.includes("shift incharge");
 }
 
 export function isStationOrStoreManagerDesignation(designation: DesignationLabel | null | undefined) {
