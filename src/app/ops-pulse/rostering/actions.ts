@@ -268,7 +268,7 @@ async function seedOpsDatedDraftEntries(
 async function realignOpsDatedDraft(
   companyId: string,
   authorization: AuthorizationContext,
-  plan: { id: string; period_start: string; period_end?: string | null; roster_kind?: string | null; location_id?: string | null },
+  plan: { id: string; name?: string | null; period_start: string; period_end?: string | null; roster_kind?: string | null; location_id?: string | null },
   periodStart: string,
   periodEnd: string,
   reseeds = true
