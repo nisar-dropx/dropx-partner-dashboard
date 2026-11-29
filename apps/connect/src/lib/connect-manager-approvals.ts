@@ -631,17 +631,20 @@ async function addRosterApprovalPreviews(companyId: string, approvals: RosterApp
     ]);
     const queryError = employeesResult.error || contractorsResult.error || baselinePlansResult.error;
     if (queryError) throw new Error(queryError.message);
-    function isOffboarded(row: { is_active: boolean | null; people_lifecycle_status: string | null }) {
-      return !row.is_active || row.people_lifecycle_status === "offboarding" || row.people_lifecycle_status === "offboarded";
+    function isActive(row: { is_active: boolean | null; people_lifecycle_status: string | null }) {
+      return row.is_active && row.people_lifecycle_status !== "offboarding" && row.people_lifecycle_status !== "offboarded";
     }
     const people = new Map<string, { name: string; code: string }>();
+    const activeWorkerKeys = new Set<string>();
     for (const person of employeesResult.data ?? []) {
-      const label = isOffboarded(person) ? `${person.full_name} (left)` : person.full_name;
-      people.set(`employee:${person.id}`, { name: label, code: person.employee_code ?? "" });
+      if (!isActive(person)) continue;
+      people.set(`employee:${person.id}`, { name: person.full_name, code: person.employee_code ?? "" });
+      activeWorkerKeys.add(`employee:${person.id}`);
     }
     for (const person of contractorsResult.data ?? []) {
-      const label = isOffboarded(person) ? `${person.full_name} (left)` : person.full_name;
-      people.set(`contractor:${person.id}`, { name: label, code: person.dropx_id ?? "" });
+      if (!isActive(person)) continue;
+      people.set(`contractor:${person.id}`, { name: person.full_name, code: person.dropx_id ?? "" });
+      activeWorkerKeys.add(`contractor:${person.id}`);
     }
     const baselineRevisions = new Map((baselinePlansResult.data ?? []).map((plan) => [plan.id, plan.revision_no ?? null]));
     const assignment = (entry: typeof entries[number] | undefined): RosterPreviewAssignment => {
@@ -665,6 +668,8 @@ async function addRosterApprovalPreviews(companyId: string, approvals: RosterApp
         const before = baselineByKey.get(key), after = currentByKey.get(key);
         if (sameAssignment(before, after)) return [];
         const [workerType, workerId] = key.split(":");
+        // Skip departed workers — only show currently active staff.
+        if (!activeWorkerKeys.has(`${workerType}:${workerId}`)) return [];
         // Worker only in baseline (shows as "Not rostered") — skip if they've transferred to another station.
         if (before && !after && approval.locationId) {
           const currentLoc = workerCurrentLocation.get(`${workerType}:${workerId}`);
