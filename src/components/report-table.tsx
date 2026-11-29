@@ -8,21 +8,30 @@ import styles from "./report-table.module.css";
 
 type Element = ReactElement<Record<string, unknown> & { children?: ReactNode }>;
 const element = (node: ReactNode): node is Element => isValidElement(node);
-function nodes(children: ReactNode): ReactNode[] {
-  return Children.toArray(children).flatMap(child => element(child) && child.type === Fragment ? nodes(child.props.children) : [child]);
+/** Preserve the complete fragment path: local keys repeat inside sibling fragments.
+ * Dropping that path lets React retain duplicate headers after filters change.
+ */
+export function flattenReportNodes(children: ReactNode, parentKeys: string[] = []): ReactNode[] {
+  return Children.toArray(children).flatMap(child => {
+    if (!element(child)) return [child];
+    const keys = [...parentKeys, String(child.key)];
+    return child.type === Fragment
+      ? flattenReportNodes(child.props.children, keys)
+      : [cloneElement(child, { key: JSON.stringify(keys) })];
+  });
 }
 function text(node: ReactNode): string {
   if (typeof node === "string" || typeof node === "number") return String(node);
   if (!element(node)) return Array.isArray(node) ? node.map(text).join(" ").trim() : "";
   if (node.props["aria-hidden"] || node.props.hidden || ["svg", "input", "select", "textarea"].includes(String(node.type))) return "";
-  return nodes(node.props.children).map(text).filter(Boolean).join(" ").trim();
+  return flattenReportNodes(node.props.children).map(text).filter(Boolean).join(" ").trim();
 }
 function primary(node: ReactNode): Element | undefined {
   if (!element(node)) return;
   if (node.type === "tr") return node;
-  if (node.type === Fragment) return nodes(node.props.children).find(n => element(n) && n.type === "tr") as Element | undefined;
+  if (node.type === Fragment) return flattenReportNodes(node.props.children).find(n => element(n) && n.type === "tr") as Element | undefined;
 }
-function cells(row: Element) { return nodes(row.props.children).filter(n => element(n) && (n.type === "td" || n.type === "th")) as Element[]; }
+function cells(row: Element) { return flattenReportNodes(row.props.children).filter(n => element(n) && (n.type === "td" || n.type === "th")) as Element[]; }
 function value(row: Element, column: number): string {
   let index = 0;
   for (const cell of cells(row)) {
@@ -33,7 +42,7 @@ function value(row: Element, column: number): string {
   return "";
 }
 function hasControl(node: ReactNode): boolean {
-  return nodes(node).some(child => element(child) && (["button", "a", "input", "select"].includes(String(child.type)) || typeof child.type !== "string" || hasControl(child.props.children)));
+  return flattenReportNodes(node).some(child => element(child) && (["button", "a", "input", "select"].includes(String(child.type)) || typeof child.type !== "string" || hasControl(child.props.children)));
 }
 const actionColumn = (label: string) => !label || /^(?:actions?|select|edit|manage)$/i.test(label.trim());
 
@@ -67,7 +76,7 @@ export function sortReportBody(children: ReactNode, sort: ReportSort | null, ren
     if (node.type === 'tr') return cloneElement(node, { 'data-report-row': key });
     if (node.type === Fragment) {
       let marked = false;
-      return cloneElement(node, {}, nodes(node.props.children).map(child => {
+      return cloneElement(node, {}, flattenReportNodes(node.props.children).map(child => {
         if (!marked && element(child) && child.type === 'tr') { marked = true; return mark(child, key); }
         return child;
       }));
@@ -185,11 +194,11 @@ export function ReportTable({ children, reportTitle, reportExport, reportCanExpo
 
   function header(head: Element): Element {
     const occupied: number[] = [];
-    const rows = nodes(head.props.children);
+    const rows = flattenReportNodes(head.props.children);
     return cloneElement(head, {}, rows.map((row, rowIndex) => {
       if (!element(row) || row.type !== "tr") return row;
       let column = 0;
-      return cloneElement(row, {}, nodes(row.props.children).map(cell => {
+      return cloneElement(row, {}, flattenReportNodes(row.props.children).map(cell => {
         if (!element(cell) || cell.type !== "th") return cell;
         while ((occupied[column] || 0) > rowIndex) column++;
         const index = column, span = Number(cell.props.colSpan || 1);
@@ -209,7 +218,7 @@ export function ReportTable({ children, reportTitle, reportExport, reportCanExpo
       }));
     }));
   }
-  const parts = nodes(children);
+  const parts = flattenReportNodes(children);
   if (reportHeaders?.length && !parts.some(n => element(n) && n.type === "thead")) {
     const body = parts.findIndex(n => element(n) && n.type === "tbody");
     parts.splice(body < 0 ? 0 : body, 0, <thead key="report-head"><tr>{reportHeaders.map((label, index) => <th key={index}>{label}</th>)}</tr></thead>);

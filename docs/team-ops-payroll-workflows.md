@@ -1,3 +1,13 @@
+## Recovery table column alignment — 29 November 2026
+
+Shared report tables now preserve full React fragment key paths when flattening
+headers and row groups. Repeated local keys previously left duplicate headings
+after a column/filter change, displaying non-recoverable amounts under Write-off.
+This is a presentation correction only: no recovery, waiver or payroll records
+are changed. Regression coverage checks stable unique column identities; DOM
+verification covers Initial/Final, compact/full, redispute visibility, filtering,
+sorting, totals and Excel header/value alignment.
+
 ## NL / SLP / Challan bank deposit and forward payroll month — 26 November 2026
 
 Recovery action **Bank deposit** restores outcome `already_recovered` for Cluster Manager
