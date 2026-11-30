@@ -8,7 +8,7 @@ export function redisputeStage(w:RedisputeState) {
 }
 export function redisputeStatus(w:RedisputeState) {
   const state=w.workflow_status||w.followup_status;
-  const labels:Record<string,string>={awaiting_station:'Awaiting station evidence',awaiting_review:'Awaiting review',returned:'Station correction needed',approved:'Approved · ticket to file',with_vendor:'Pending with Amazon',filed:'Ticket filed',won:'Non-recoverable · recovery stopped',lost:'Recoverable · recovery resumed',cancelled:'Disabled',closed:'Closed',preparing:'Preparing evidence',legacy:'Earlier follow-up'};
+  const labels:Record<string,string>={awaiting_station:'Awaiting station evidence',awaiting_review:'Awaiting review',returned:'Station correction needed',approved:'Approved · ticket to file',with_vendor:'Pending with Amazon',filed:'Ticket filed',won:'Non-recoverable · recovery stopped',lost:'Recoverable · schedule / balance to check',cancelled:'Disabled',closed:'Closed',preparing:'Preparing evidence',legacy:'Earlier follow-up'};
   return !w.enabled&&!['won','lost','closed'].includes(state)?'Disabled':labels[state]||state.replaceAll('_',' ');
 }
 

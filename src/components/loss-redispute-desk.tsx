@@ -1,5 +1,7 @@
 "use client";
 import { useMemo, useRef, useState } from "react";
+import {useSearchParams} from "next/navigation";
+import { LossFinalOutcomeBatch } from "./loss-final-outcome-batch";
 import { LossCaseResponse } from "./loss-case-response";
 import { LossLscTicketBatch } from "./loss-lsc-ticket-batch";
 import type { LscTicketDetails } from "@/lib/ops-pulse/loss-lsc-ticket";
@@ -21,6 +23,8 @@ export type RedisputeWindow = {
   version: number;
   workflow_status?: string;
   recovery_month?: string;
+  final_note?: string;
+  outcome_on?: string;
   month: string;
   case_key: string;
   enabled: boolean;
@@ -46,8 +50,9 @@ export function LossRedisputeDesk({rows,windows,canActivate,stations=[],clusterO
   const mayExport=useOpsReportExport();
   const [busy,setBusy]=useState(false),[message,setMessage]=useState('');
   const [errors,setErrors]=useState<string[]>([]);
-  const [query,setQuery]=useState('');
-  const defaultFilters=()=>({...emptyQueueFilters(),status:queue==='lsc'?['approved','with_vendor','filed']:['awaiting_station','returned','legacy','awaiting_review','preparing']});
+  const params=useSearchParams();
+  const [query,setQuery]=useState(params.get('q')||'');
+  const defaultFilters=()=>({...emptyQueueFilters(),status:params.get('q')?[]:queue==='lsc'?['approved','with_vendor','filed']:['awaiting_station','returned','legacy','awaiting_review','preparing']});
   const [filters,setFilters]=useState(defaultFilters);
   const title=queue==='lsc'?'LSC follow-up':'Redispute review';
   const [sorting,setSorting]=useState<{key:SortKey;direction:'asc'|'desc'}>({key:'updated',direction:'desc'});
@@ -140,6 +145,7 @@ export function LossRedisputeDesk({rows,windows,canActivate,stations=[],clusterO
       <label className={cards.sort}>Sort<select aria-label="Sort redisputes" value={sorting.key} onChange={e=>setSorting(s=>({...s,key:e.target.value as SortKey}))}>{[['updated','Last updated'],['station','Station'],['cluster','Cluster / AOM'],['region','Region'],['due','Follow-up date'],['value','Value'],['shipment','Shipment ID'],['status','Status'],['evidence','Station reason'],['ticket','LSC ticket ID']].map(([value,label])=><option key={value} value={value}>{label}</option>)}</select></label>
       <button type="button" className={styles.button} aria-label={sorting.direction==='desc'?'Sort ascending':'Sort descending'} onClick={()=>setSorting(s=>({...s,direction:s.direction==='desc'?'asc':'desc'}))}>{sorting.direction==='desc'?'↓ Descending':'↑ Ascending'}</button>
     </div>
+    {canActivate&&queue==='lsc'?<LossFinalOutcomeBatch selected={chosen} windows={current} rows={rows} onSaved={saved=>{setOverrides(prev=>({...prev,...Object.fromEntries(saved.map(w=>[keyOf(w),w]))}));setSelected(prev=>prev.filter(k=>!saved.some(w=>keyOf(w)===k)));}}/>:null}
     {ticketEntry&&chosen.length?<LossLscTicketBatch count={chosen.length} busy={busy} onSave={details=>void saveTickets(details)} onCancel={()=>setTicketEntry(false)}/>:null}
     {confirm&&chosen.length?<div className={styles.redisputeRemove}><strong>Disable {chosen.length} redisputes?</strong><select aria-label="Disable reason" value={note} disabled={busy} onChange={e=>setNote(e.target.value)}>{['No longer required','Enabled by mistake','Continue with recovery','Duplicate redispute'].map(n=><option key={n}>{n}</option>)}</select><button type="button" className={styles.primary} disabled={busy} onClick={()=>void disable()}>{busy?'Disabling…':'Confirm disable'}</button><button type="button" className={styles.button} disabled={busy} onClick={()=>setConfirm(false)}>Cancel</button><small>Station submissions close and eligible recovery resumes. Evidence and history remain available.</small></div>:null}
     {message?<div role="status" className={ui.result}>{message}{errors.length?<ul>{errors.map((e,i)=><li key={i}>{e}</li>)}</ul>:null}</div>:null}
@@ -151,7 +157,7 @@ export function LossRedisputeDesk({rows,windows,canActivate,stations=[],clusterO
         <strong className={cards.amount}>₹{(row?.amount||0).toLocaleString('en-IN',{minimumFractionDigits:2,maximumFractionDigits:2})}</strong>
         <div className={cards.cardActions}><button type="button" className={styles.button} onClick={()=>isOpen?setActive(null):open(w)} aria-expanded={isOpen} aria-controls={id}>{isOpen?'Close ↑':redisputeStage(w)==='review'?'Review ↓':redisputeStage(w)==='ticket'?'Update ↓':'Details ↓'}</button><button type="button" className={styles.button} onClick={()=>open(w,'history')}>History</button></div>
       </div>
-      <div className={cards.meta}>{isLscFollowup(w)?<strong>LSC: {w.tt_reference||'Not recorded'}</strong>:null}{w.recovery_month?<span>Recovery payroll: {w.recovery_month}</span>:null}<span className={cards.reason} title={response?.reason}>{response?.reason||'Station evidence pending'}</span>{w.followup_on?<span>Follow-up {w.followup_on}</span>:null}<span>{w.updated_by_name||'Updated'} · {new Date(w.updated_at).toLocaleString('en-IN',{timeZone:'Asia/Kolkata',dateStyle:'medium',timeStyle:'short'})} IST</span></div>
+      <div className={cards.meta}>{isLscFollowup(w)?<strong>LSC: {w.tt_reference||'Not recorded'}</strong>:null}{w.recovery_month?<span>Recovery payroll: {w.recovery_month}</span>:null}{w.final_note?<span title={w.final_note}>Final response · {w.outcome_on}: {w.final_note}</span>:null}<span className={cards.reason} title={response?.reason}>{response?.reason||'Station evidence pending'}</span>{w.followup_on?<span>Follow-up {w.followup_on}</span>:null}<span>{w.updated_by_name||'Updated'} · {new Date(w.updated_at).toLocaleString('en-IN',{timeZone:'Asia/Kolkata',dateStyle:'medium',timeStyle:'short'})} IST</span></div>
       {isOpen?<div id={id} className={cards.expanded}>
         <div className={cards.files}>{isLscFollowup(w)&&w.tt_url&&/^https:\/\//i.test(w.tt_url)?<a href={w.tt_url} target="_blank" rel="noopener noreferrer">LSC ticket {w.tt_reference} ↗</a>:isLscFollowup(w)&&w.tt_reference?<small>LSC ticket {w.tt_reference}</small>:null}</div>
         <LossCaseResponse key={w.version} month={w.month} caseKey={w.case_key} inline allowTicketEntry={queue==='lsc'} initialView={active.view} viewRequest={active.request} initialAction={active.action} onSaved={saved=>{setOverrides(prev=>({...prev,[keyOf(w)]:saved}));setMessage(`${row?.details.tid||w.case_key}: ${queue==='review'&&isLscFollowup(saved)?'approved. Available in LSC follow-up; no ticket ID needed now.':'update saved.'}`);}}/>

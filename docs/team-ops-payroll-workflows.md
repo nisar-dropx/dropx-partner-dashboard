@@ -1,3 +1,38 @@
+## Redispute final outcomes and recovery follow-up — 30 November 2026
+
+Recovery → All-month follow-up and Monthly / YTD summary are available to scoped
+Losses users except LOCATION accounts. Rows retain the original loss month, show
+an earlier-month badge, loss reason, final Amazon response/date, original payroll
+and effective recovery month. The summary groups current balances by original
+loss-month cohorts; it is not a historical cash-flow statement. Paused and draft
+balances are subsets of outstanding. Source-cleared/won amounts, write-offs and
+confirmed payroll/bank collections remain separate. Data refreshes on demand and
+every two minutes while the page is visible. Filters cascade over the full scoped
+set, preserve selected zero matches, and exports use the same filtered set.
+
+LSC follow-up supports selected-row final updates and Excel upload (100 TIDs per
+batch). Preview validates the recorded ticket, original month, final response,
+response date, outcome and chosen current/future payroll. Every row uses scope,
+role, source, ticket-state and optimistic-version checks; partial results are
+explicit and payroll refresh runs once per company. Unchanged source Recoverable
+status never counts as an Amazon redispute rejection. Final updates remain limited
+to SLP Manager, National Head, Finance Manager and Managing Partner.
+
+Migration 20261130045938 preserves recovery keys, original plans and all deductions.
+The effective due month includes the final redispute recovery month, so an older
+open payroll cannot strand the resumed line. Only unapplied keys resume, retaining
+instalment rules and payable caps. Known closed/processing/no-pay payroll targets
+are rejected for unpaid allocations. No allocation is fabricated: such cases show
+Allocation required. Late ticket tracking and final outcomes can be recorded on
+already approved tickets after loss-period closure; ordinary plan edits and closed
+payroll history remain protected. Closed-period cases needing a new allocation
+still require a controlled period review; this migration does not reopen periods.
+
+Validation: test-redispute-recovery-followup.mjs exercises the real pre-change due
+function and migration with both People and Workforce partial deductions;
+test-loss-followup-view.cjs covers cohort totals, facets, deduplication and Excel
+validation; test-lsc-bulk-api.cjs covers permissions, stale rows and partial results.
+
 ## Loss TID tracking, tickets and replies — 29 November 2026
 
 Clicking a TID or History opens a read-only inline view with Tickets & replies,

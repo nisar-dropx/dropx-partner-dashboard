@@ -1,3 +1,4 @@
+import { finalOutcomeError } from "@/lib/ops-pulse/loss-final-outcome";
 import { refreshLossPayroll } from "@/lib/ops-pulse/loss-payroll-refresh";
 import { readAllRows } from "@/lib/supabase-pagination";
 import { getAuthorization, hasPermission } from "@/lib/authorization";
@@ -55,7 +56,7 @@ export async function GET(request: Request) {
       row: row.data,
       canActivate: mayActivateRedispute(ctx.auth),
       readOnly:
-        ctx.periodClosed || ctx.auth.readOnly || !hasPermission(ctx.auth, "ops_losses", "edit"),
+        (ctx.periodClosed && !(mayActivateRedispute(ctx.auth) && window.data?.enabled && ["approved","with_vendor"].includes(window.data?.workflow_status))) || ctx.auth.readOnly || !hasPermission(ctx.auth, "ops_losses", "edit"),
     });
   } catch (e) {
     return reply(
@@ -72,7 +73,8 @@ async function transition(b: Record<string, any>) {
     String(b.case_key || ""),
     true,
     b.action !== "activate",
-    b.action === "revoke",
+    ["revoke","won"].includes(b.action),
+    ["tracking","won","lost"].includes(b.action),
   );
   if (
     ![
@@ -105,7 +107,12 @@ async function transition(b: Record<string, any>) {
     tt_url: String(b.tt_url || "").trim(),
     followup_on: b.followup_on || null,
     recovery_month: b.recovery_month || null,
+    outcome_on: b.outcome_on || new Date().toLocaleDateString("en-CA",{timeZone:"Asia/Kolkata"}),
   };
+  if (["won","lost"].includes(b.action)) {
+    const error=finalOutcomeError({...details,action:b.action,recovery_month:String(details.recovery_month||"")});
+    if(error)throw Error(error);
+  }
   if (b.action === "response") {
     const validationError = stationEvidenceError(details);
     if (validationError) throw Error(validationError);
@@ -152,7 +159,7 @@ export async function POST(request: Request) {
     const b = await request.json();
     if (!b || typeof b !== "object" || Array.isArray(b))
       return reply({ error: "Invalid request." }, 400);
-    if (b.action === "bulk_activate" || b.action === "bulk_update" || b.action === "bulk_tracking") {
+    if (b.action === "bulk_activate" || b.action === "bulk_update" || b.action === "bulk_tracking" || b.action === "bulk_outcome") {
       const auth = await getAuthorization();
       if (
         !auth || auth.readOnly ||
@@ -199,8 +206,12 @@ export async function POST(request: Request) {
             400,
           );
         const action = b.action === 'bulk_tracking' ? 'tracking' : b.action === "bulk_activate" ? "activate" : row.action;
-        if (!(b.action === 'bulk_tracking' ? ['tracking'] : ["activate","revoke"]).includes(action)) return reply({error:"Choose Enable or Disable for each shipment."},400);
+        if (!(b.action === 'bulk_outcome' ? ['won','lost'] : b.action === 'bulk_tracking' ? ['tracking'] : ["activate","revoke"]).includes(action)) return reply({error:b.action === 'bulk_outcome'?"Choose Recoverable or Non-recoverable for each shipment.":"Choose Enable or Disable for each shipment."},400);
         if (action === "revoke" && (typeof row.note !== "string" || row.note.trim().length < 10 || row.note.length > 4000)) return reply({error:"Disabling requires a reason (10–4000 characters)."},400);
+        if(b.action === "bulk_outcome") {
+          const error=finalOutcomeError({action:row.action,note:String(row.note||""),tt_reference:String(row.tt_reference||""),outcome_on:String(row.outcome_on||""),recovery_month:String(row.recovery_month||"")});
+          if(error)return reply({error},400);
+        }
         const key = `${row.month}|${row.case_key}`;
         if (seen.has(key))
           return reply(

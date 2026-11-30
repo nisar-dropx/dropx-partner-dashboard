@@ -1,3 +1,6 @@
+import {LossRecoveryFollowup} from '@/components/loss-recovery-followup';
+import {recoveryFollowup} from '@/lib/ops-pulse/loss-recovery-followup';
+import {indiaMonth} from '@/lib/ops-pulse/loss-recovery-queue-policy';
 import Link from 'next/link';
 import { monthLabel } from '@/lib/ops-pulse/nl-loss-policy';
 import { LossSummary } from "@/components/loss-station-table";
@@ -91,6 +94,16 @@ export default async function LossesSectionPage({
   const auth = await requirePagePermission("ops_losses", "access");
   const restricted = mayViewLossApprovals(auth);
   const tabs = primaryTabs.filter(t => t.key !== "exceptions" || restricted);
+  if (["recovery-followup","recovery-summary"].includes(params.section)) {
+    if (!mayViewRedisputeBreakdown(auth)) notFound();
+    const [view, scope] = await Promise.all([loadRecoveryWorkspace(auth, false, true), lossClusterScope(auth)]);
+    const summary = params.section === 'recovery-summary', nowMonth=indiaMonth();
+    return <main className={styles.workspace}>
+      <LossHeader title={summary?'Loss recovery summary':'Recovery follow-up'} intro="Original loss month, final redispute response and unpaid recovery in one view." tabs={tabs} active="recovery"/>
+      <nav className={styles.toolbar} style={{justifyContent:'flex-start'}} aria-label="Recovery views"><Link className={styles.button} href="/team-ops/losses/recovery">Saved recovery updates</Link><Link className={summary?styles.button:styles.primary} href="/team-ops/losses/recovery-followup">All-month follow-up</Link><Link className={summary?styles.primary:styles.button} href="/team-ops/losses/recovery-summary">Monthly / YTD summary</Link></nav>
+      <LossRecoveryFollowup rows={recoveryFollowup(view.rows,view.lines,nowMonth)} stations={scope.stations.map(s=>({station:s.source_code,region:String(s.region||'Unmapped'),clusterKeys:s.clusterKeys}))} clusters={scope.clusterOptions} summary={summary} nowMonth={nowMonth} updatedAt={new Date().toISOString()} canReview={restricted}/>
+    </main>;
+  }
   if (params.section === "recovery") {
     const earlier = searchParams.view === "earlier" || searchParams.view === "earlier-payroll";
     const payroll = searchParams.view === "payroll" || searchParams.view === "earlier-payroll";
@@ -104,6 +117,7 @@ export default async function LossesSectionPage({
         <a className={!payroll && !earlier ? styles.primary : styles.button} aria-current={!payroll && !earlier ? "page" : undefined} href="/team-ops/losses/recovery">Saved recovery updates</a>
         <a className={payroll && !earlier ? styles.primary : styles.button} aria-current={payroll && !earlier ? "page" : undefined} href="/team-ops/losses/recovery?view=payroll">Payroll deductions</a>
         <a className={earlier ? styles.primary : `${styles.button} ${styles.earlierSalary}`} aria-current={earlier ? "page" : undefined} href="/team-ops/losses/recovery?view=earlier">Earlier balance recovery</a>
+        {mayViewRedisputeBreakdown(auth)?<><Link className={styles.button} href="/team-ops/losses/recovery-followup">All-month follow-up</Link><Link className={styles.button} href="/team-ops/losses/recovery-summary">Monthly / YTD summary</Link></>:null}
       </nav>
       {earlier ? <section className={styles.panel}><div className={styles.panelHead}><div><h2>Earlier salary / payout balance recovery</h2><small>{payroll ? `Actual payroll / payout posted before ${monthLabel(currentPayrollMonth)}` : `Saved recovery against held balances from before ${monthLabel(currentPayrollMonth)}`} · loss month shown separately</small></div><nav className={styles.toolbar} aria-label="Earlier salary recovery views"><a className={!payroll ? styles.primary : styles.button} href="/team-ops/losses/recovery?view=earlier">Saved assignments</a><a className={payroll ? styles.primary : styles.button} href="/team-ops/losses/recovery?view=earlier-payroll">Actual deductions</a></nav></div></section> : null}
       {payroll ? <LossDebitReview earlierOnly={earlier} nowMonth={currentPayrollMonth} rows={await loadLossDebits(auth)}/> : view ? <LossRecoveryUpdates earlierOnly={earlier} nowMonth={currentPayrollMonth} rows={recoveryUpdates(view.rows, view.lines, view.settings?.recoverable_statuses || [], currentPayrollMonth)}/> : null}

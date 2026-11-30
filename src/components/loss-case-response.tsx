@@ -17,6 +17,8 @@ type Data = {
     tt_reference?: string;
     tt_url?: string;
     recovery_month?: string;
+    final_note?: string;
+    outcome_on?: string;
     response_details?: Partial<StationEvidence>;
   };
   events: {
@@ -44,7 +46,7 @@ const labels: Record<string, string> = {
   approved: "Approved · LSC ticket to file",
   with_vendor: "Pending with Amazon",
   won: "Non-recoverable · recovery stopped",
-  lost: "Recoverable · recovery resumed",
+  lost: "Recoverable · recovery follow-up",
   cancelled: "Cancelled",
   legacy: "Earlier follow-up",
 };
@@ -74,7 +76,7 @@ export function LossCaseResponse({
   const paneId = useId();
   const istNow = new Date(Date.now() + 330 * 60_000);
   const payrollMonth = (offset: number) => new Date(Date.UTC(istNow.getUTCFullYear(), istNow.getUTCMonth() + offset, 1)).toISOString().slice(0, 7);
-  const nextPayrollMonth = payrollMonth(1), lastPayrollMonth = payrollMonth(12);
+  const nextPayrollMonth = payrollMonth(0), lastPayrollMonth = payrollMonth(12);
   const [data, setData] = useState<Data | null>(null),
     [error, setError] = useState(""),
     [success, setSuccess] = useState(""),
@@ -90,6 +92,7 @@ export function LossCaseResponse({
     [ticket, setTicket] = useState(""),
     [ticketUrl, setTicketUrl] = useState(""),
     [due, setDue] = useState(""),
+    [outcomeOn,setOutcomeOn]=useState(new Date().toLocaleDateString("en-CA",{timeZone:"Asia/Kolkata"})),
     [payMonth, setPayMonth] = useState("");
   useEffect(()=>setAction(initialAction),[initialAction]);
   useEffect(() => {
@@ -147,6 +150,7 @@ export function LossCaseResponse({
           tt_url: ticketUrl,
           followup_on: due,
           recovery_month: payMonth,
+          outcome_on: outcomeOn,
         }),
       });
       const j = await r.json();
@@ -247,9 +251,11 @@ export function LossCaseResponse({
                 <EvidenceLinks details={data.window.response_details} />
               </details>
             ) : null}
+            {data.window.final_note?<p className={styles.notice}><strong>Final Amazon response · {data.window.outcome_on}</strong><br/>{data.window.final_note}</p>:null}
+            {["won","lost"].includes(state)&&data.canActivate?<a className={styles.button} href={`/team-ops/losses/recovery-followup?tid=${encodeURIComponent(caseKey)}`}>Open recovery follow-up →</a>:null}
             {data.window.recovery_month ? (
               <p className={styles.hint}>
-                Recovery resumes from {data.window.recovery_month}. Earlier
+                Recovery scheduled from {data.window.recovery_month}, subject to an approved plan and available payroll. Earlier
                 deductions remain unchanged.
               </p>
             ) : null}
@@ -360,6 +366,7 @@ export function LossCaseResponse({
                           />
                         </label>
                       ) : null}
+                      {["won","lost"].includes(selectedAction)?<label>Amazon final response date<input type="date" required max={new Date().toLocaleDateString("en-CA",{timeZone:"Asia/Kolkata"})} value={outcomeOn} onChange={e=>setOutcomeOn(e.target.value)}/></label>:null}
                       {selectedAction === "lost" ? (
                         <label>
                           Recovery payroll month
@@ -372,7 +379,7 @@ export function LossCaseResponse({
                             onChange={(e) => setPayMonth(e.target.value)}
                           />
                           <small>
-                            Recovery resumes in the selected upcoming payroll.
+                            Only the unpaid balance is scheduled. Closed or paid payrolls are not eligible.
                           </small>
                         </label>
                       ) : null}

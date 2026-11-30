@@ -42,7 +42,8 @@ export function recoveryUpdates(rows: NlCase[], lines: LedgerLine[], accepted: s
         sourceBalanceMonth: person.salary_month || null,
       })),
       recurring: plan.recovery_mode === 'installments',
-      status: state.status, payrollMonth: plan.deduction_month || state.nextDue || ledger.at(0)?.first_salary_month || null, outcome: plan.outcome_label,
+      status: state.status, payrollMonth: state.nextDue || plan.deduction_month || ledger.at(0)?.first_salary_month || null, outcome: plan.outcome_label,
+      finalNote: row.redispute?.final_note || "", outcomeOn: row.redispute?.outcome_on || "", originalPayrollMonth: plan.deduction_month,
       updatedAt: plan.updated_at || '', updatedBy: plan.updated_by_name || '',
     }];
   }).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || a.key.localeCompare(b.key));
