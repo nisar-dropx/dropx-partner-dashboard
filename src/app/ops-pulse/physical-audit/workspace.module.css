@@ -5,6 +5,11 @@
   color: #1c293e;
   font-size: 13px;
 }
+.preference { display:flex; align-items:center; gap:8px; margin:12px 0; font-size:12px; }
+.custody { margin-top:12px; }
+.custodyRow { border-bottom:1px solid #e6ebf2; padding:10px 0; }
+.custodyRow summary { display:flex; gap:12px; flex-wrap:wrap; cursor:pointer; }
+.custodyRow summary span { color:#90600b; font-size:12px; }
 .header,
 .panelHead,
 .toolbar,

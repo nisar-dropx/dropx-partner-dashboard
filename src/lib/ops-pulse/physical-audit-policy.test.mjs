@@ -5,7 +5,46 @@ import {
   stockChanges,
   validScannerBurst,
   validateStockCapture,
+  auditOversight, maskAuditTid, shipmentAge, auditFinding,
 } from "./physical-audit-policy.ts";
+import {auditViewResponse,auditScanResponse,auditToken} from "./physical-audit-privacy.ts";
+test("station scope does not grant oversight; single-station cluster manager does",()=>{
+ assert.equal(auditOversight({roleCode:"OPERATIONS_LOCATION",hasAllLocationAccess:true}),false);
+ assert.equal(auditOversight({roleCode:"OPERATIONS_STM",hasAllLocationAccess:true}),false);
+ assert.equal(auditOversight({roleCode:"OPERATIONS_CLM",hasAllLocationAccess:false}),true);
+ assert.equal(auditOversight({roleCode:"OPERATIONS_MANAGING_PARTNER"}),true);
+ assert.equal(maskAuditTid("372233445566"),"XXXXXXXXX566");
+});
+test("blind responses remove TIDs from nested captures, checks, completion and scan acknowledgements; cancellation cannot unlock",()=>{
+ process.env.SUPABASE_SERVICE_ROLE_KEY="unit-test-only-key";
+ const tid="372233445566",r={tid,state:"RECEIVED",kind:"expected",value:10,updatedAt:null,driverId:null};
+ const access={auth:{roleCode:"OPERATIONS_LOCATION"}},check={arrived:[r],moved:[r],openRoutes:[{...r,kind:"route"}],review:[]};
+ const v={audit:{id:"audit-1",status:"scanning",baseline:{rows:[r]},completion:{summary:{missing:[r]},remarks:"Closed"}},items:[r],canEdit:true,events:[{id:"a",kind:"scan",tracking_id:tid,data:{}},{id:"b",kind:"check",data:{capture:{rows:[r]},changes:check}}]};
+ const out=auditViewResponse(v,access);
+ assert.equal(JSON.stringify(out).includes(tid),false);
+ assert.equal(out.items[0].tid,out.events[0].tracking_id);
+ assert.equal(out.items[0].displayTid,"XXXXXXXXX566");
+ assert.equal(out.canExport,false);
+ assert.equal(auditViewResponse({...v,audit:{...v.audit,status:"cancelled"}},access).canExport,false);
+ assert.equal(auditViewResponse({...v,audit:{...v.audit,status:"completed"}},access).items[0].tid,tid);
+ assert.equal(auditViewResponse(v,{auth:{roleCode:"OPERATIONS_CLM"}}).items[0].tid,tid);
+ assert.equal(JSON.stringify(auditScanResponse(v.events[0],"audit-1",access.auth)).includes(tid),false);
+ assert.notEqual(auditToken("audit-1",tid),auditToken("audit-2",tid));
+});
+test("ageing needs explicit local receipt; arbitrary updates and later departures never establish dwell",()=>{
+ const cutoff="2026-11-30T12:00:00Z";
+ assert.equal(shipmentAge([{state:"DELIVERY_FAILED",time:"2026-11-25T12:00:00Z",source:"GDRD"}],"GDRD",cutoff).ageDays,null);
+ const history=[{state:"RECEIVED",time:"2026-11-27T12:00:00Z",destination:"GDRD"}];
+ assert.equal(shipmentAge(history,"GDRD",cutoff).ageDays,3);
+ assert.equal(shipmentAge(history,"TLPB",cutoff).ageDays,null);
+ assert.equal(shipmentAge([...history,{state:"OUT_FOR_DELIVERY",time:"2026-11-28T12:00:00Z",source:"GDRD"}],"GDRD",cutoff).ageDays,null);
+ assert.equal(shipmentAge([...history,{state:"RECEIVED",time:"2026-12-01T12:00:00Z",destination:"GDRD"}],"GDRD",cutoff).ageDays,3);
+});
+test("outstanding custody and post-cutoff movement prevent a false clean audit",()=>{
+ const s=stockSummary([],[]),c={arrived:[],moved:[],openRoutes:[],review:[]};
+ assert.equal(auditFinding(s,0,c),"matched");
+ for(const key of ["moved","openRoutes","review"]) assert.equal(auditFinding(s,0,{...c,[key]:[{}]}),"discrepancies");
+});
 const item = (tid, value = 100) => ({
   tid,
   state: "Received (DS -> Customer)",

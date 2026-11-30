@@ -1,9 +1,12 @@
 import "server-only";
+export { auditViewResponse, auditScanResponse } from "./physical-audit-privacy";
 import { getAuthorization, hasPermission } from "@/lib/authorization";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { loadEddStations } from "./edd-stations";
 import {
   validateStockCapture,
+  auditOversight,
+  maskAuditTid,
   type StockCapture,
   type StockItem,
 } from "./physical-audit-policy";
@@ -102,14 +105,27 @@ export async function getPhysicalAudit(
     if (start >= 100000) throw Error("Audit event limit exceeded.");
   }
   const expected = new Map<string, StockItem>(
-    (audit.baseline as StockCapture).rows.map((r) => [r.tid, r]),
+    (audit.baseline as StockCapture).rows
+      .filter((r) => r.kind === "expected")
+      .map((r) => [r.tid, r]),
   );
   for (const event of events.filter((e) => e.kind === "check"))
     for (const item of (event.data.capture?.rows || []) as StockItem[])
       if (item.kind === "expected" && !expected.has(item.tid))
         expected.set(item.tid, item);
+  const mail =
+    audit.status === "completed"
+      ? await db
+          .from("ops_physical_audit_mail")
+          .select("status,error,sent_at,recipients,started_at")
+          .eq("audit_id", id)
+          .eq("company_id", auth.companyId!)
+          .maybeSingle()
+      : null;
+  if (mail?.error) throw Error("Audit notification status unavailable.");
   return {
     audit,
+    mail: mail?.data || null,
     events,
     items: [...expected.values()],
     canEdit:
@@ -118,6 +134,7 @@ export async function getPhysicalAudit(
       audit.status === "scanning",
   };
 }
+
 export async function recordPhysicalEvent(
   access: Awaited<ReturnType<typeof physicalAuditAccess>>,
   id: string,

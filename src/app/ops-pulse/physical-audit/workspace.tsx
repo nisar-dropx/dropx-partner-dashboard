@@ -14,6 +14,7 @@ import {
 import {
   stockSummary,
   validScannerBurst,
+  custodyLabel,
   type StockItem,
   type StockCapture,
 } from "@/lib/ops-pulse/physical-audit-policy";
@@ -24,6 +25,10 @@ type AuditView = {
   events: any[];
   items: StockItem[];
   canEdit: boolean;
+  blind: boolean;
+  canExport: boolean;
+  custody: StockItem[];
+  mail?: any;
 };
 type Queued = {
   id: string;
@@ -95,6 +100,13 @@ export function PhysicalAuditWorkspace({
     [photo, setPhoto] = useState<File | null>(null),
     [photoNote, setPhotoNote] = useState(""),
     [remarks, setRemarks] = useState("");
+  const [notify, setNotify] = useState(false),
+    [acknowledgeCustody, setAcknowledgeCustody] = useState(false),
+    [detailed, setDetailed] = useState(false),
+    [exporting, setExporting] = useState(""),
+    [facts, setFacts] = useState<Record<string, any>>({}),
+    [ages, setAges] = useState<string[]>([]);
+  const exportAbort = useRef<AbortController | null>(null);
   const queue = useRef<Queued[]>([]),
     pumping = useRef(false),
     live = useRef(view),
@@ -205,7 +217,27 @@ export function PhysicalAuditWorkspace({
       );
     }
     void loadHistory().catch((e) => setError(e.message));
+    const requested = new URLSearchParams(window.location.search).get("audit");
+    if (requested) void openAudit(requested);
+    return () => exportAbort.current?.abort();
   }, []);
+  useEffect(() => {
+    setFacts({});
+    setAges([]);
+    setAcknowledgeCustody(false);
+    setNotify(false);
+    if (!view) return;
+    const controller = new AbortController();
+    fetch(`${endpoint}/evidence?id=${view.audit.id}`, {
+      signal: controller.signal,
+    })
+      .then((r) => r.json())
+      .then((d) => {
+        if (d.facts) setFacts(d.facts);
+      })
+      .catch(() => {});
+    return () => controller.abort();
+  }, [view?.audit.id, view?.canExport]);
   useEffect(() => {
     const online = () => void pump();
     window.addEventListener("online", online);
@@ -290,6 +322,7 @@ export function PhysicalAuditWorkspace({
       })),
       ...summary.extra.map((tid) => ({
         tid,
+        displayTid: scanned.get(tid)?.displayTid,
         state: "Outside starting shipment list",
         kind: "review" as const,
         value: null,
@@ -300,11 +333,31 @@ export function PhysicalAuditWorkspace({
     ];
   }, [view]);
   const searched = rows.filter((r) =>
-    `${r.tid} ${r.state}`.toLowerCase().includes(query.toLowerCase()),
+    `${r.displayTid || r.tid} ${r.state}`
+      .toLowerCase()
+      .includes(query.toLowerCase()),
   );
-  const choices = [...new Set(searched.map((r) => r.status).concat(statuses))];
+  const ageOf = (r: StockItem) => facts[r.tid]?.ageBucket || "Unverified";
+  const choices = [
+    ...new Set(
+      searched
+        .filter((r) => !ages.length || ages.includes(ageOf(r)))
+        .map((r) => r.status)
+        .concat(statuses),
+    ),
+  ];
+  const ageChoices = [
+    ...new Set(
+      searched
+        .filter((r) => !statuses.length || statuses.includes(r.status))
+        .map(ageOf)
+        .concat(ages),
+    ),
+  ];
   const filtered = searched.filter(
-    (r) => !statuses.length || statuses.includes(r.status),
+    (r) =>
+      (!statuses.length || statuses.includes(r.status)) &&
+      (!ages.length || ages.includes(ageOf(r))),
   );
   useEffect(() => {
     setPage((previous) =>
@@ -314,16 +367,20 @@ export function PhysicalAuditWorkspace({
   const visible = filtered.slice((page - 1) * 50, page * 50),
     labels = view?.events.filter((e) => e.kind === "label") || [],
     lastCheck = view?.events.filter((e) => e.kind === "check").at(-1);
-  async function start() {
+  async function start(inspect = false) {
     setBusy("Checking expected shipments");
     setError("");
     setPreflight(null);
     try {
       const d = await api({
-        action: "start",
+        action: inspect ? "inspect" : "start",
         station,
         id: crypto.randomUUID(),
       });
+      if (inspect) {
+        setPreflight(d.preflight);
+        return;
+      }
       setView(d);
       live.current = d;
       try {
@@ -353,7 +410,15 @@ export function PhysicalAuditWorkspace({
     );
     setError("");
     try {
-      setView(await api({ action: name, id: view.audit.id, remarks }));
+      setView(
+        await api({
+          action: name,
+          id: view.audit.id,
+          remarks,
+          notify,
+          acknowledgeCustody,
+        }),
+      );
       setShowClose(false);
       await loadHistory();
     } catch (e) {
@@ -384,45 +449,56 @@ export function PhysicalAuditWorkspace({
       setBusy("");
     }
   }
-  function download() {
-    if (!view) return;
-    const cell = (v: unknown) =>
-      '"' +
-      String(v ?? "")
-        .replace(/^[=+@-]/, "'")
-        .replaceAll('"', '""') +
-      '"';
-    const lines = [
-      [
-        "Tracking ID",
-        "Result",
-        "Starting state",
-        "Value INR",
-        "Last source update",
-        "Scanned at IST",
-        "Scanned by",
-      ],
-      ...rows.map((r) => [
-        r.tid,
-        r.status,
-        r.state,
-        r.value ?? "Unknown",
-        r.updatedAt || "Unknown",
-        scanned.get(r.tid) ? when(scanned.get(r.tid).created_at) : "",
-        scanned.get(r.tid)?.actor_name || "",
-      ]),
-    ];
-    const url = URL.createObjectURL(
-      new Blob(
-        ["\uFEFF" + lines.map((r) => r.map(cell).join(",")).join("\r\n")],
-        { type: "text/csv;charset=utf-8" },
-      ),
-    );
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `shipment-audit-${view.audit.station_code}-${view.audit.id.slice(0, 8)}.csv`;
-    a.click();
-    URL.revokeObjectURL(url);
+  async function download(format: "xlsx" | "pdf" | "age") {
+    if (!view || (!view.canExport && format !== "age") || exporting) return;
+    const controller = new AbortController();
+    exportAbort.current = controller;
+    setExporting("Preparing report");
+    setError("");
+    try {
+      if (detailed || format === "age") {
+        let offset = 0,
+          done = false;
+        while (!done) {
+          const r = await fetch(`${endpoint}/evidence`, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ id: view.audit.id, offset }),
+            signal: controller.signal,
+          });
+          const d = await r.json();
+          if (!r.ok) throw Error(d.error);
+          offset = d.next;
+          done = d.done;
+          setExporting(`Checking shipment details ${offset}/${d.total}`);
+        }
+        if (format === "age") return;
+        const r = await fetch(`${endpoint}/evidence?id=${view.audit.id}`, {
+          signal: controller.signal,
+        });
+        const d = await r.json();
+        if (d.facts) setFacts(d.facts);
+      }
+      const r = await fetch(
+        `${endpoint}/export?id=${view.audit.id}&format=${format}&detailed=${detailed}`,
+        { signal: controller.signal },
+      );
+      if (!r.ok) {
+        const d = await r.json();
+        throw Error(d.error);
+      }
+      const url = URL.createObjectURL(await r.blob()),
+        a = document.createElement("a");
+      a.href = url;
+      a.download = `shipment-audit-${view.audit.station_code}-${view.audit.id.slice(0, 8)}.${format}`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (e) {
+      if ((e as Error).name !== "AbortError") setError((e as Error).message);
+    } finally {
+      setExporting("");
+      exportAbort.current = null;
+    }
   }
   return (
     <main className={styles.page}>
@@ -482,17 +558,23 @@ export function PhysicalAuditWorkspace({
       {!view ? (
         <section className={styles.start}>
           <Barcode size={32} />
-          <h2>Start at a controlled cut-off</h2>
+          <h2>
+            1 · Check custody &nbsp; 2 · Scan parcels &nbsp; 3 · Close & export
+          </h2>
           <p>
-            Close delivery routes and receive returned parcels first. Keep
-            shipment movement paused while counting.
+            Check what is at the station and still with associates. Pause
+            shipment movement while counting.
           </p>
           <div className={styles.toolbar}>
             <label>
               Station
               <select
                 value={station}
-                onChange={(e) => setStation(e.target.value)}
+                disabled={Boolean(busy)}
+                onChange={(e) => {
+                  setStation(e.target.value);
+                  setPreflight(null);
+                }}
               >
                 {stations.map((s) => (
                   <option value={s.code} key={s.code}>
@@ -503,10 +585,10 @@ export function PhysicalAuditWorkspace({
             </label>
             <button
               className={styles.primary}
-              onClick={() => void start()}
+              onClick={() => void start(true)}
               disabled={readOnly || Boolean(busy) || !station}
             >
-              {busy || "Check shipments & start"}
+              {busy || "Check station readiness"}
             </button>
           </div>
           <small>
@@ -515,7 +597,7 @@ export function PhysicalAuditWorkspace({
           </small>
           {preflight && (
             <div className={styles.preflight}>
-              <h3>Resolve before scanning</h3>
+              <h3>Custody before counting</h3>
               <p>
                 {preflight.rows.filter((r) => r.kind === "expected").length}{" "}
                 station shipments ·{" "}
@@ -524,24 +606,20 @@ export function PhysicalAuditWorkspace({
                 {preflight.rows.filter((r) => r.kind === "review").length}{" "}
                 source conflicts
               </p>
-              {preflight.rows
-                .filter((r) => r.kind !== "expected")
-                .slice(0, 50)
-                .map((r) => (
-                  <details key={r.tid}>
-                    <summary>
-                      {r.tid} <span>{r.state}</span>
-                    </summary>
-                    <PackageDetail tid={r.tid} station={station} />
-                  </details>
-                ))}
-              {preflight.rows.filter((r) => r.kind !== "expected").length >
-                50 && (
-                <small>
-                  Showing the first 50 exceptions. Resolve routes and check
-                  shipments again.
-                </small>
-              )}
+              <CustodyList
+                rows={preflight.rows.filter((r) => r.kind !== "expected")}
+              />
+              <p>
+                Unreturned parcels stay separate. They cannot produce a clean
+                audit until their custody is resolved.
+              </p>
+              <button
+                className={styles.primary}
+                disabled={readOnly || Boolean(busy)}
+                onClick={() => void start()}
+              >
+                <Barcode size={18} /> Start scanning station shipments
+              </button>
             </div>
           )}
         </section>
@@ -560,9 +638,34 @@ export function PhysicalAuditWorkspace({
                 </small>
               </div>
               <div className={styles.toolbar}>
-                <button onClick={download}>
-                  <Download size={15} /> Export CSV
-                </button>
+                {view.canExport ? (
+                  <>
+                    <label>
+                      <input
+                        type="checkbox"
+                        checked={detailed}
+                        onChange={(e) => setDetailed(e.target.checked)}
+                      />{" "}
+                      Include shipment history & details
+                    </label>
+                    <button
+                      disabled={Boolean(exporting)}
+                      onClick={() => void download("xlsx")}
+                    >
+                      <Download size={15} /> Excel
+                    </button>
+                    <button
+                      disabled={Boolean(exporting)}
+                      onClick={() => void download("pdf")}
+                    >
+                      <Download size={15} /> PDF
+                    </button>
+                  </>
+                ) : (
+                  <span className={styles.chip}>
+                    Blind audit · downloads unlock after completion
+                  </span>
+                )}
                 {view.audit.status !== "scanning" && (
                   <button
                     onClick={() => {
@@ -575,6 +678,14 @@ export function PhysicalAuditWorkspace({
                 )}
               </div>
             </div>
+            {exporting && (
+              <div className={styles.warning}>
+                {exporting}{" "}
+                <button onClick={() => exportAbort.current?.abort()}>
+                  Stop
+                </button>
+              </div>
+            )}
             <div className={styles.stats}>
               {[
                 ["Expected", summary.expected],
@@ -607,7 +718,9 @@ export function PhysicalAuditWorkspace({
                 <Barcode size={26} />
                 <div>
                   <strong>
-                    {scanReady ? "Ready for scanner" : "Scanner paused"}
+                    {scanReady
+                      ? "Click here & scan a shipment"
+                      : "Scanner paused"}
                   </strong>
                   <small>
                     USB / Bluetooth · Enter suffix · no typing or paste
@@ -666,6 +779,15 @@ export function PhysicalAuditWorkspace({
             )}
           </section>
           <section className={styles.panel}>
+            <details open={view.custody.length > 0}>
+              <summary>
+                <strong>With associates / RTS & source checks</strong> ·{" "}
+                {view.custody.length}
+              </summary>
+              <CustodyList rows={view.custody} />
+            </details>
+          </section>
+          <section className={styles.panel}>
             <div className={styles.toolbar}>
               <input
                 aria-label="Search shipments"
@@ -696,6 +818,38 @@ export function PhysicalAuditWorkspace({
                 ))}
               </div>
               <span>{filtered.length} shipments</span>
+              <details>
+                <summary>Station ageing</summary>
+                <div className={styles.filters}>
+                  {ageChoices.map((age) => (
+                    <label key={age}>
+                      <input
+                        type="checkbox"
+                        checked={ages.includes(age)}
+                        onChange={() => {
+                          setAges(
+                            ages.includes(age)
+                              ? ages.filter((a) => a !== age)
+                              : [...ages, age],
+                          );
+                          setPage(1);
+                        }}
+                      />
+                      {age}
+                    </label>
+                  ))}
+                </div>
+                <small>
+                  Based on verified receipt history. Unloaded history stays
+                  unverified.
+                </small>
+                <button
+                  disabled={Boolean(exporting)}
+                  onClick={() => void download("age")}
+                >
+                  Verify ageing
+                </button>
+              </details>
             </div>
             <div className={styles.parcels}>
               {visible.map((row) => (
@@ -709,10 +863,11 @@ export function PhysicalAuditWorkspace({
                     <span
                       className={`${styles.dot} ${row.status === "Matched" ? styles.green : row.status === "Extra" ? styles.red : styles.amber}`}
                     />
-                    <strong>{row.tid}</strong>
+                    <strong>{row.displayTid || row.tid}</strong>
                     <span className={styles.state}>{row.state}</span>
                     <span>{money(row.value)}</span>
                     <span className={styles.chip}>{row.status}</span>
+                    <span className={styles.chip}>{ageOf(row)}</span>
                     <ChevronDown size={16} />
                   </button>
                   {expanded === row.tid && (
@@ -723,10 +878,18 @@ export function PhysicalAuditWorkspace({
                           ? `Scanned by ${scanned.get(row.tid).actor_name} at ${when(scanned.get(row.tid).created_at)} IST`
                           : "Not scanned"}
                       </small>
-                      <PackageDetail
-                        tid={row.tid}
-                        station={view.audit.station_code}
-                      />
+                      {!view.blind ? (
+                        <PackageDetail
+                          tid={row.tid}
+                          station={view.audit.station_code}
+                          auditId={view.audit.id}
+                        />
+                      ) : (
+                        <p>
+                          Expected shipment identity and details unlock after
+                          completion.
+                        </p>
+                      )}
                     </div>
                   )}
                 </article>
@@ -803,7 +966,7 @@ export function PhysicalAuditWorkspace({
                 <summary>View movement exceptions</summary>
                 {lastCheck.data.changes.moved.map((r: StockItem) => (
                   <p key={r.tid}>
-                    {r.tid} ·{" "}
+                    {r.displayTid || r.tid} ·{" "}
                     {scanned.has(r.tid)
                       ? "Physically scanned"
                       : "Still unscanned — retained in discrepancy list"}
@@ -843,6 +1006,29 @@ export function PhysicalAuditWorkspace({
                       value={remarks}
                       onChange={(e) => setRemarks(e.target.value)}
                     />
+                    <label className={styles.preference}>
+                      <input
+                        type="checkbox"
+                        role="switch"
+                        checked={notify}
+                        onChange={(e) => setNotify(e.target.checked)}
+                      />{" "}
+                      Email discrepancies to station & cluster manager · same
+                      station chain
+                    </label>
+                    {view.custody.length > 0 && (
+                      <label className={styles.preference}>
+                        <input
+                          type="checkbox"
+                          checked={acknowledgeCustody}
+                          onChange={(e) =>
+                            setAcknowledgeCustody(e.target.checked)
+                          }
+                        />{" "}
+                        Record {view.custody.length} unresolved custody / source
+                        records as exceptions
+                      </label>
+                    )}
                     <div className={styles.toolbar}>
                       <button
                         className={styles.primary}
@@ -850,6 +1036,7 @@ export function PhysicalAuditWorkspace({
                           !remarks.trim() ||
                           Boolean(busy) ||
                           !lastCheck ||
+                          (view.custody.length > 0 && !acknowledgeCustody) ||
                           queueCount > 0
                         }
                         onClick={() => void action("complete")}
@@ -878,6 +1065,21 @@ export function PhysicalAuditWorkspace({
                 </strong>
                 <p>{view.audit.completion.remarks}</p>
                 <small>Closed {when(view.audit.completed_at)} IST</small>
+                <p>
+                  {view.mail
+                    ? `Email: ${view.mail.status}${view.mail.error ? " · " + view.mail.error : ""}`
+                    : "No email sent — notifications off or no discrepancies."}
+                </p>
+                {view.mail &&
+                  ["blocked", "pending"].includes(view.mail.status) &&
+                  !readOnly && (
+                    <button
+                      disabled={Boolean(busy)}
+                      onClick={() => void action("retry-mail")}
+                    >
+                      Retry notification
+                    </button>
+                  )}
               </div>
             )}
             <details className={styles.timeline}>
@@ -896,7 +1098,7 @@ export function PhysicalAuditWorkspace({
                           : "Scanned"
                         : e.kind}
                     </strong>{" "}
-                    {e.tracking_id || ""}
+                    {e.displayTid || e.tracking_id || ""}
                     <span>
                       {e.actor_name} · {when(e.created_at)} IST
                     </span>
@@ -920,20 +1122,119 @@ export function PhysicalAuditWorkspace({
     </main>
   );
 }
-function PackageDetail({ tid, station }: { tid: string; station: string }) {
+function CustodyList({ rows }: { rows: StockItem[] }) {
+  const [search, setSearch] = useState(""),
+    [page, setPage] = useState(1),
+    [selected, setSelected] = useState<string[]>([]);
+  const searched = rows.filter((r) =>
+    `${r.displayTid || r.tid} ${r.driverName || r.driverId || "Unassigned"} ${r.state} ${r.shipmentType || ""}`
+      .toLowerCase()
+      .includes(search.toLowerCase()),
+  );
+  const choices = [...new Set([...searched.map(custodyLabel), ...selected])],
+    filtered = searched.filter(
+      (r) => !selected.length || selected.includes(custodyLabel(r)),
+    );
+  useEffect(
+    () =>
+      setPage((p) => Math.min(p, Math.max(1, Math.ceil(filtered.length / 15)))),
+    [filtered.length],
+  );
+  if (!rows.length)
+    return <p>No unresolved route or source records in this capture.</p>;
+  return (
+    <div className={styles.custody}>
+      <div className={styles.toolbar}>
+        <input
+          placeholder="Find associate, shipment or state"
+          value={search}
+          onChange={(e) => {
+            setSearch(e.target.value);
+            setPage(1);
+          }}
+        />
+        <details>
+          <summary>Custody filters</summary>
+          {choices.map((c) => (
+            <label className={styles.preference} key={c}>
+              <input
+                type="checkbox"
+                checked={selected.includes(c)}
+                onChange={() => {
+                  setSelected(
+                    selected.includes(c)
+                      ? selected.filter((s) => s !== c)
+                      : [...selected, c],
+                  );
+                  setPage(1);
+                }}
+              />
+              {c}
+            </label>
+          ))}
+        </details>
+        <span>{filtered.length} records</span>
+      </div>
+      {filtered.slice((page - 1) * 15, page * 15).map((r) => (
+        <details key={r.tid} className={styles.custodyRow}>
+          <summary>
+            <strong>
+              {r.driverName || r.driverId || "Associate not supplied"}
+            </strong>
+            <span>{custodyLabel(r)}</span>
+            <span>{r.displayTid || r.tid}</span>
+          </summary>
+          <div className={styles.inline}>
+            {r.state} · {r.shipmentType || "Shipment type not supplied"}
+            <p>Last source update: {when(r.updatedAt || "")} IST</p>
+            <small>
+              A failed / rejected scan is not proof of an RTS receipt. Receive
+              the parcel at the station and recheck.
+            </small>
+          </div>
+        </details>
+      ))}
+      <div className={styles.pagination}>
+        <button disabled={page <= 1} onClick={() => setPage(page - 1)}>
+          Previous
+        </button>
+        <span>
+          {page} / {Math.max(1, Math.ceil(filtered.length / 15))}
+        </span>
+        <button
+          disabled={page * 15 >= filtered.length}
+          onClick={() => setPage(page + 1)}
+        >
+          Next
+        </button>
+      </div>
+    </div>
+  );
+}
+function PackageDetail({
+  tid,
+  station,
+  auditId,
+}: {
+  tid: string;
+  station: string;
+  auditId: string;
+}) {
   const [data, setData] = useState<any>(null),
     [error, setError] = useState("");
   useEffect(() => {
     const controller = new AbortController();
-    fetch(
-      `/api/ops-pulse/tracking-lookup?trackingId=${encodeURIComponent(tid)}&stationCode=${encodeURIComponent(station)}`,
-      { signal: controller.signal, cache: "no-store" },
-    )
+    fetch(`${endpoint}/evidence?id=${auditId}&tid=${encodeURIComponent(tid)}`, {
+      signal: controller.signal,
+      cache: "no-store",
+    })
       .then(async (r) => {
         const d = await r.json();
         if (!r.ok || d.status !== "found")
           throw Error(
-            d.error || "Live details unavailable. The scan remains saved.",
+            d.error ||
+              d.message ||
+              "Live details unavailable. Census and scan records are retained.",
           );
         setData(d);
       })
@@ -941,7 +1242,7 @@ function PackageDetail({ tid, station }: { tid: string; station: string }) {
         if (e.name !== "AbortError") setError(e.message);
       });
     return () => controller.abort();
-  }, [tid, station]);
+  }, [tid, station, auditId]);
   if (error) return <p className={styles.warning}>{error}</p>;
   if (!data) return <p>Loading shipment details…</p>;
   return (
@@ -960,6 +1261,14 @@ function PackageDetail({ tid, station }: { tid: string; station: string }) {
             data.lastUpdatedTime ? when(data.lastUpdatedTime) : null,
           ],
           ["Associate", data.driverName],
+          ["Inducted", data.inductedAt ? when(data.inductedAt) : "Unverified"],
+          [
+            "Station receipt",
+            data.stationReceivedAt
+              ? when(data.stationReceivedAt)
+              : "Unverified",
+          ],
+          ["Station ageing", data.ageBucket],
         ].map(([k, v]) => (
           <div key={k}>
             <dt>{k}</dt>

@@ -1,0 +1,88 @@
+import {
+  physicalAuditAccess,
+  getPhysicalAudit,
+} from "@/lib/ops-pulse/physical-audit-server";
+import { auditOversight } from "@/lib/ops-pulse/physical-audit-policy";
+import { auditToken } from "@/lib/ops-pulse/physical-audit-privacy";
+import {
+  auditShipments,
+  readAuditEvidence,
+  captureAuditEvidence,
+} from "@/lib/ops-pulse/physical-audit-evidence";
+export const dynamic = "force-dynamic";
+export const maxDuration = 180;
+async function handle(request: Request, write: boolean) {
+  try {
+    const url = new URL(request.url),
+      input = write
+        ? await request.json()
+        : Object.fromEntries(url.searchParams);
+    const access = await physicalAuditAccess(false),
+      view = await getPhysicalAudit(String(input.id || ""), access);
+    const full =
+      auditOversight(access.auth) || view.audit.status === "completed";
+    const items = auditShipments(view),
+      evidence = await readAuditEvidence(view, access);
+    if (input.tid) {
+      if (!full)
+        return Response.json(
+          {
+            error: "Detailed expected shipments unlock after audit completion.",
+          },
+          { status: 403 },
+        );
+      if (!items.some((r) => r.tid === input.tid))
+        throw Error("Shipment outside this audit.");
+      const saved = evidence.find((e) => e.tracking_id === input.tid);
+      return Response.json(
+        saved?.data || (await captureAuditEvidence(view, access, input.tid)),
+        { headers: { "cache-control": "no-store" } },
+      );
+    }
+    if (write) {
+      const offset = Number(input.offset);
+      if (!Number.isInteger(offset) || offset < 0)
+        throw Error("Invalid evidence page.");
+      // Two concurrent lookups; resumable pages avoid long exports blocking scanning or OpsPulse.
+      const batch = items.slice(offset, offset + 2);
+      await Promise.all(
+        batch.map((r) =>
+          evidence.some((e) => e.tracking_id === r.tid)
+            ? Promise.resolve()
+            : captureAuditEvidence(view, access, r.tid),
+        ),
+      );
+      return Response.json({
+        next: offset + batch.length,
+        total: items.length,
+        done: offset + batch.length >= items.length,
+      });
+    }
+    return Response.json(
+      {
+        total: items.length,
+        loaded: evidence.length,
+        facts: Object.fromEntries(
+          evidence.map((e) => [
+            full ? e.tracking_id : auditToken(view.audit.id, e.tracking_id),
+            {
+              ageBucket: e.data.ageBucket,
+              ageDays: e.data.ageDays,
+              inductedAt: e.data.inductedAt,
+              stationReceivedAt: e.data.stationReceivedAt,
+              status: e.data.status,
+            },
+          ]),
+        ),
+      },
+      { headers: { "cache-control": "no-store" } },
+    );
+  } catch (e) {
+    return Response.json(
+      { error: e instanceof Error ? e.message : "Evidence unavailable." },
+      { status: 400 },
+    );
+  }
+}
+export const GET = (r: Request) => handle(r, false);
+export const POST = (r: Request) => handle(r, true);

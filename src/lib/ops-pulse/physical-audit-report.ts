@@ -1,0 +1,256 @@
+import "regenerator-runtime/runtime.js";
+import * as XLSX from "xlsx";
+import { PDFDocument, rgb, type PDFFont } from "pdf-lib";
+import fontkit from "@pdf-lib/fontkit";
+import { readFile } from "node:fs/promises";
+import path from "node:path";
+import { stockSummary, custodyLabel } from "./physical-audit-policy.ts";
+import type { AuditData } from "./physical-audit-evidence";
+import { auditShipments } from "./physical-audit-policy.ts";
+const date = (v: unknown) =>
+  v
+    ? new Date(String(v)).toLocaleString("en-IN", {
+        timeZone: "Asia/Kolkata",
+      }) + " IST"
+    : "Not verified";
+export function physicalAuditWorkbook(
+  view: AuditData,
+  evidence: any[],
+  detailed: boolean,
+) {
+  const events = view.events.filter((e) => e.kind === "scan"),
+    scanned = new Map<string, any>();
+  for (const e of events)
+    if (!scanned.has(e.tracking_id)) scanned.set(e.tracking_id, e);
+  const summary = stockSummary(view.items, events),
+    facts = new Map(evidence.map((e) => [e.tracking_id, e.data]));
+  const expected = new Set(view.items.map((r) => r.tid)),
+    extra = new Set(summary.extra);
+  const rows = auditShipments(view).map((r) => {
+    const e = scanned.get(r.tid),
+      f = facts.get(r.tid);
+    return {
+      "Tracking ID": r.tid,
+      Result: expected.has(r.tid)
+        ? e
+          ? "Matched"
+          : "Unscanned"
+        : extra.has(r.tid)
+          ? "Extra"
+          : custodyLabel(r),
+      "Source status": r.state,
+      "Shipment type": r.shipmentType || f?.shipOption || "Not supplied",
+      "Value INR": r.value ?? "Unknown",
+      "Inducted at": date(f?.inductedAt),
+      "Station receipt": date(f?.stationReceivedAt),
+      "Station age days": f?.ageDays ?? "Unverified",
+      Ageing: f?.ageBucket || "Unverified",
+      "Last source update": date(r.updatedAt),
+      "Source associate":
+        f?.driverName || r.driverName || r.driverId || "Not supplied",
+      "Last scan by": r.lastScanBy || "Not supplied",
+      "Physical scan at": e ? date(e.created_at) : "Not scanned",
+      "Physical scanned by": e?.actor_name || "",
+      ...(detailed
+        ? {
+            Customer: f?.customerName || "Not supplied",
+            Contents: f?.itemDescription || "Not supplied",
+            "Current source status": f?.packageStatus || "Not supplied",
+            "Details observed at": date(f?.observedAt),
+            "History completeness":
+              f?.status !== "found"
+                ? "Unavailable"
+                : f?.historyComplete === true
+                  ? "Complete"
+                  : "Not confirmed complete",
+          }
+        : {}),
+    };
+  });
+  const book = XLSX.utils.book_new();
+  const append = (name: string, data: any[]) => {
+    const sheet = XLSX.utils.json_to_sheet(data);
+    sheet["!autofilter"] = { ref: sheet["!ref"] || "A1" };
+    sheet["!cols"] = Object.keys(data[0] || {}).map((k) => ({
+      wch: k === "Tracking ID" ? 19 : 24,
+    }));
+    XLSX.utils.book_append_sheet(book, sheet, name);
+  };
+  append("Summary", [
+    {
+      Station: view.audit.station_code,
+      Audit: view.audit.id,
+      Status: view.audit.status,
+      Auditor: view.audit.created_by_name,
+      Cutoff: date(view.audit.source_at),
+      Completed: date(view.audit.completed_at),
+      Expected: summary.expected,
+      Matched: summary.matched,
+      Unscanned: summary.missing.length,
+      Extra: summary.extra.length,
+      "Known unscanned value INR": summary.missingValue,
+      "Unknown values": summary.unknownValues,
+      "Label issues": view.events.filter((e) => e.kind === "label").length,
+      Findings: view.audit.completion?.remarks || "Audit in progress",
+      "Evidence loaded": evidence.length,
+      "Ageing basis":
+        "Verified station receipt / induction; unknown history stays unverified",
+    },
+  ]);
+  append("Shipments", rows);
+  append(
+    "Scan trail",
+    events.map((e) => ({
+      "Tracking ID": e.tracking_id,
+      Time: date(e.created_at),
+      Auditor: e.actor_name,
+      Duplicate: e.duplicate ? "Yes" : "No",
+      Device: e.data.device || "",
+      Event: e.id,
+    })),
+  );
+  append(
+    "Exceptions",
+    view.events
+      .filter((e) => e.kind === "label")
+      .map((e) => ({
+        Time: date(e.created_at),
+        Auditor: e.actor_name,
+        Note: e.data.note,
+        Event: e.id,
+      })),
+  );
+  if (detailed)
+    append(
+      "Source history",
+      evidence.flatMap((e) =>
+        (e.data.history || []).map((h: any) => ({
+          "Tracking ID": e.tracking_id,
+          Time: date(h.time),
+          State: h.state,
+          Reason: h.reasonCode || "",
+          Source: h.source || "",
+          Destination: h.destination || "",
+          "Scan by": h.scanBy || "",
+        })),
+      ),
+    );
+  return book;
+}
+export async function physicalAuditPdf(book: XLSX.WorkBook, detailed: boolean) {
+  const doc = await PDFDocument.create();
+  doc.registerFontkit(fontkit);
+  doc.setTitle("Physical shipment audit");
+  const fonts = new Map<string, PDFFont>();
+  const script = (s: string) =>
+    /[\u0D00-\u0D7F]/.test(s)
+      ? "NotoSansMalayalam"
+      : /[\u0C00-\u0C7F]/.test(s)
+        ? "NotoSansTelugu"
+        : /[\u0900-\u097F]/.test(s)
+          ? "NotoSansDevanagari"
+          : /[\u0B80-\u0BFF]/.test(s)
+            ? "NotoSansTamil"
+            : /[\u0C80-\u0CFF]/.test(s)
+              ? "NotoSansKannada"
+              : "NotoSans";
+  const sheets = [
+    "Summary",
+    "Shipments",
+    ...(detailed ? ["Scan trail", "Exceptions", "Source history"] : []),
+  ];
+  const all = sheets.map((s) =>
+    XLSX.utils.sheet_to_json<Record<string, unknown>>(book.Sheets[s]),
+  );
+  for (const n of new Set([
+    "NotoSans",
+    ...Array.from(JSON.stringify(all)).map(script),
+  ]))
+    fonts.set(
+      n,
+      await doc.embedFont(
+        await readFile(
+          path.join(process.cwd(), "assets/report-fonts", n + "-Regular.ttf"),
+        ),
+        { subset: true },
+      ),
+    );
+  let page = doc.addPage([842, 595]),
+    y = 550,
+    num = 1;
+  const header = () => {
+    page.drawText("OpsPulse / Physical Shipment Audit", {
+      x: 30,
+      y: 570,
+      size: 13,
+      font: fonts.get("NotoSans"),
+      color: rgb(0.1, 0.18, 0.29),
+    });
+    page.drawText(String(num), {
+      x: 800,
+      y: 18,
+      size: 8,
+      font: fonts.get("NotoSans"),
+    });
+  };
+  header();
+  const line = (value: string, size = 9) => {
+    const segments: { text: string; font: PDFFont }[] = [];
+    for (const c of value.replace(/[\u0000-\u001f]/g, " ")) {
+      const f = fonts.get(script(c))!;
+      if (segments.at(-1)?.font === f) segments[segments.length - 1].text += c;
+      else segments.push({ text: c, font: f });
+    }
+    let x = 30;
+    for (const segment of segments)
+      for (const word of segment.text.split(/(\s+)/)) {
+        const wordWidth = segment.font.widthOfTextAtSize(word, size);
+        if (x > 30 && x + wordWidth > 812) {
+          y -= 14;
+          x = 30;
+        }
+        for (const c of word) {
+          const w = segment.font.widthOfTextAtSize(c, size);
+          if (x + w > 812) {
+            y -= 14;
+            x = 30;
+          }
+          if (y < 40) {
+            page = doc.addPage([842, 595]);
+            y = 540;
+            num++;
+            header();
+          }
+          page.drawText(c, {
+            x,
+            y,
+            size,
+            font: segment.font,
+            color: rgb(0.12, 0.18, 0.28),
+          });
+          x += w;
+        }
+      }
+    y -= 16;
+  };
+  all.forEach((rows, section) => {
+    line(sheets[section], 12);
+    rows.forEach((r, index) => {
+      if (sheets[section] === "Shipments" && !detailed) {
+        line(
+          `${r["Tracking ID"]} | ${r.Result} | ${r["Source status"]} | INR ${r["Value INR"]} | ${r.Ageing}`,
+        );
+      } else {
+        line(
+          `${index + 1}. ` +
+            Object.entries(r)
+              .map(([k, v]) => `${k}: ${String(v ?? "")}`)
+              .join("  |  "),
+        );
+        y -= 5;
+      }
+    });
+    y -= 10;
+  });
+  return doc.save();
+}

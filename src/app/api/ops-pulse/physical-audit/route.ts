@@ -5,11 +5,16 @@ import {
   capturePhysicalStock,
   getPhysicalAudit,
   recordPhysicalEvent,
+  auditViewResponse,
+  auditScanResponse,
 } from "@/lib/ops-pulse/physical-audit-server";
 import {
   stockChanges,
   stockSummary,
   validScannerBurst,
+  auditFinding,
+  auditOversight,
+  maskAuditTid,
   type StockCapture,
 } from "@/lib/ops-pulse/physical-audit-policy";
 export const dynamic = "force-dynamic";
@@ -25,9 +30,12 @@ export async function GET(request: Request) {
       id = url.searchParams.get("id");
     if (id) {
       if (!uuid(id)) throw Error("Invalid audit.");
-      return Response.json(await getPhysicalAudit(id, access), {
-        headers: { "cache-control": "no-store" },
-      });
+      return Response.json(
+        auditViewResponse(await getPhysicalAudit(id, access), access),
+        {
+          headers: { "cache-control": "no-store" },
+        },
+      );
     }
     const allowed = access.stations.map((s) => s.locationId);
     if (!allowed.length) return Response.json({ audits: [] });
@@ -53,10 +61,29 @@ export async function POST(request: Request) {
   try {
     const input = await request.json();
     const access = await physicalAuditAccess(true, input.action !== "scan");
-    if (input.action === "start") {
+    if (input.action === "inspect" || input.action === "start") {
       const station = access.stations.find((s) => s.code === input.station);
       if (!station) throw Error("Station outside your access.");
       if (!uuid(input.id)) throw Error("Invalid audit request.");
+      if (input.action === "inspect") {
+        const capture = await capturePhysicalStock(station.code);
+        const full = auditOversight(access.auth);
+        return Response.json({
+          preflight: {
+            ...capture,
+            rows: capture.rows.map((r, index) =>
+              full
+                ? r
+                : {
+                    ...r,
+                    tid: `preflight-${index}`,
+                    displayTid: maskAuditTid(r.tid),
+                  },
+            ),
+          },
+          blind: !full,
+        });
+      }
       const prior = await access.db
         .from("ops_physical_audits")
         .select("id")
@@ -66,38 +93,32 @@ export async function POST(request: Request) {
         .maybeSingle();
       if (prior.error) throw Error(prior.error.message);
       if (prior.data)
-        return Response.json(await getPhysicalAudit(prior.data.id, access));
-      const capture = await capturePhysicalStock(station.code);
-      const blockers = capture.rows.filter((r) => r.kind !== "expected");
-      if (blockers.length)
         return Response.json(
-          {
-            error:
-              "Close route returns and resolve source conflicts before starting this physical audit.",
-            preflight: capture,
-          },
-          { status: 409 },
+          auditViewResponse(
+            await getPhysicalAudit(prior.data.id, access),
+            access,
+          ),
         );
-      const saved = await access.db
-        .from("ops_physical_audits")
-        .insert({
-          id: input.id,
-          company_id: access.auth.companyId,
-          location_id: station.locationId,
-          station_code: station.code,
-          created_by: access.auth.userId,
-          created_by_name:
-            access.auth.fullName || access.auth.email || "Auditor",
-          source_at: capture.capturedAt,
-          baseline: capture,
-        });
+      const capture = await capturePhysicalStock(station.code);
+      const saved = await access.db.from("ops_physical_audits").insert({
+        id: input.id,
+        company_id: access.auth.companyId,
+        location_id: station.locationId,
+        station_code: station.code,
+        created_by: access.auth.userId,
+        created_by_name: access.auth.fullName || access.auth.email || "Auditor",
+        source_at: capture.capturedAt,
+        baseline: capture,
+      });
       if (saved.error)
         throw Error(
           saved.error.code === "23505"
             ? "An audit has just started for this station. Refresh to open it."
             : saved.error.message,
         );
-      return Response.json(await getPhysicalAudit(input.id, access));
+      return Response.json(
+        auditViewResponse(await getPhysicalAudit(input.id, access), access),
+      );
     }
     if (!uuid(input.id)) throw Error("Invalid audit.");
     if (input.action === "scan") {
@@ -128,9 +149,25 @@ export async function POST(request: Request) {
           durationMs: input.gaps.reduce((a: number, b: number) => a + b, 0),
         },
       );
-      return Response.json({ event });
+      return Response.json({
+        event: auditScanResponse(event, input.id, access.auth),
+      });
     }
     const current = await getPhysicalAudit(input.id, access);
+    if (input.action === "retry-mail") {
+      if (
+        current.audit.status !== "completed" ||
+        (current.audit.created_by !== access.auth.userId &&
+          !auditOversight(access.auth))
+      )
+        throw Error("Notification retry is unavailable.");
+      const { deliverPhysicalAuditMail } =
+        await import("@/lib/ops-pulse/physical-audit-mail");
+      await deliverPhysicalAuditMail(input.id, access.auth.companyId!);
+      return Response.json(
+        auditViewResponse(await getPhysicalAudit(input.id, access), access),
+      );
+    }
     if (!current.canEdit)
       throw Error("Only the auditor can update an open audit.");
     if (input.action === "check") {
@@ -140,7 +177,9 @@ export async function POST(request: Request) {
         capture,
         changes,
       });
-      return Response.json(await getPhysicalAudit(input.id, access));
+      return Response.json(
+        auditViewResponse(await getPhysicalAudit(input.id, access), access),
+      );
     }
     if (input.action === "complete" || input.action === "cancel") {
       const remarks = String(input.remarks || "")
@@ -156,10 +195,12 @@ export async function POST(request: Request) {
           Date.now() - Date.parse(lastCheck.created_at) > 180000
         )
           throw Error("Recheck station shipments before completing.");
-        const capture = lastCheck.data.capture as StockCapture;
-        if (capture.rows.some((r) => r.kind !== "expected"))
+        if (
+          lastCheck.data.capture.rows.some((r: any) => r.kind !== "expected") &&
+          input.acknowledgeCustody !== true
+        )
           throw Error(
-            "Open routes or source conflicts remain. Resolve them and recheck.",
+            "Acknowledge the unresolved route / custody records before closing with exceptions.",
           );
       }
       await recordPhysicalEvent(
@@ -173,16 +214,30 @@ export async function POST(request: Request) {
           summary,
           labels: current.events.filter((e) => e.kind === "label").length,
           changes: lastCheck?.data.changes || null,
-          result:
-            summary.missing.length ||
-            summary.extra.length ||
-            current.events.some((e) => e.kind === "label")
-              ? "discrepancies"
-              : "matched",
+          notify: input.action === "complete" && input.notify === true,
+          custodyAcknowledged: input.acknowledgeCustody === true,
+          result: auditFinding(
+            summary,
+            current.events.filter((e) => e.kind === "label").length,
+            lastCheck?.data.changes || {
+              arrived: [],
+              moved: [],
+              openRoutes: [],
+              review: [],
+            },
+          ),
         },
         current.events.length,
       );
-      return Response.json(await getPhysicalAudit(input.id, access));
+      // The transaction queued exactly one email. A failed send does not undo a completed audit.
+      if (input.action === "complete" && input.notify === true) {
+        const { deliverPhysicalAuditMail } =
+          await import("@/lib/ops-pulse/physical-audit-mail");
+        await deliverPhysicalAuditMail(input.id, access.auth.companyId!);
+      }
+      return Response.json(
+        auditViewResponse(await getPhysicalAudit(input.id, access), access),
+      );
     }
     throw Error("Unsupported audit action.");
   } catch (e) {
