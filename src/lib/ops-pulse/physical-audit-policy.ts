@@ -65,6 +65,17 @@ export function auditOversight(auth: {
 }
 export const maskAuditTid = (tid: string) =>
   "X".repeat(Math.max(0, tid.length - 3)) + tid.slice(-3);
+export function auditEvidenceReusable(
+  row: { data?: { status?: string }; fetched_at?: string } | undefined,
+  now = Date.now(),
+) {
+  if (!row) return false;
+  return (
+    row.data?.status === "found" ||
+    (Number.isFinite(Date.parse(row.fetched_at || "")) &&
+      now - Date.parse(row.fetched_at!) < 300000)
+  );
+}
 export function custodyLabel(item: StockItem) {
   if (item.kind === "review") return "Source needs review";
   if (item.kind === "expected") return "Expected at station";

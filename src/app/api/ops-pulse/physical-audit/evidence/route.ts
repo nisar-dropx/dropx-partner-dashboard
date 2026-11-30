@@ -2,7 +2,10 @@ import {
   physicalAuditAccess,
   getPhysicalAudit,
 } from "@/lib/ops-pulse/physical-audit-server";
-import { auditOversight } from "@/lib/ops-pulse/physical-audit-policy";
+import {
+  auditOversight,
+  auditEvidenceReusable,
+} from "@/lib/ops-pulse/physical-audit-policy";
 import { auditToken } from "@/lib/ops-pulse/physical-audit-privacy";
 import {
   auditShipments,
@@ -21,8 +24,7 @@ async function handle(request: Request, write: boolean) {
       view = await getPhysicalAudit(String(input.id || ""), access);
     const full =
       auditOversight(access.auth) || view.audit.status === "completed";
-    const items = auditShipments(view),
-      evidence = await readAuditEvidence(view, access);
+    const items = auditShipments(view);
     if (input.tid) {
       if (!full)
         return Response.json(
@@ -33,9 +35,11 @@ async function handle(request: Request, write: boolean) {
         );
       if (!items.some((r) => r.tid === input.tid))
         throw Error("Shipment outside this audit.");
-      const saved = evidence.find((e) => e.tracking_id === input.tid);
+      const saved = (await readAuditEvidence(view, access, [input.tid]))[0];
       return Response.json(
-        saved?.data || (await captureAuditEvidence(view, access, input.tid)),
+        auditEvidenceReusable(saved)
+          ? saved.data
+          : await captureAuditEvidence(view, access, input.tid),
         { headers: { "cache-control": "no-store" } },
       );
     }
@@ -45,9 +49,14 @@ async function handle(request: Request, write: boolean) {
         throw Error("Invalid evidence page.");
       // Two concurrent lookups; resumable pages avoid long exports blocking scanning or OpsPulse.
       const batch = items.slice(offset, offset + 2);
+      const evidence = await readAuditEvidence(
+        view,
+        access,
+        batch.map((r) => r.tid),
+      );
       await Promise.all(
         batch.map((r) =>
-          evidence.some((e) => e.tracking_id === r.tid)
+          auditEvidenceReusable(evidence.find((e) => e.tracking_id === r.tid))
             ? Promise.resolve()
             : captureAuditEvidence(view, access, r.tid),
         ),
@@ -58,6 +67,7 @@ async function handle(request: Request, write: boolean) {
         done: offset + batch.length >= items.length,
       });
     }
+    const evidence = await readAuditEvidence(view, access);
     return Response.json(
       {
         total: items.length,

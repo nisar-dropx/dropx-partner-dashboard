@@ -5,9 +5,16 @@ import {
   stockChanges,
   validScannerBurst,
   validateStockCapture,
-  auditOversight, maskAuditTid, shipmentAge, auditFinding,
+  auditOversight, maskAuditTid, shipmentAge, auditFinding, auditEvidenceReusable,
 } from "./physical-audit-policy.ts";
 import {auditViewResponse,auditScanResponse,auditToken} from "./physical-audit-privacy.ts";
+test("temporary Amazon detail failures expire instead of being cached forever",()=>{
+ const now=Date.parse("2026-11-30T12:00:00Z");
+ assert.equal(auditEvidenceReusable(undefined,now),false);
+ assert.equal(auditEvidenceReusable({data:{status:"unavailable"},fetched_at:"2026-11-30T11:59:00Z"},now),true);
+ assert.equal(auditEvidenceReusable({data:{status:"unavailable"},fetched_at:"2026-11-30T11:50:00Z"},now),false);
+ assert.equal(auditEvidenceReusable({data:{status:"found"},fetched_at:"2026-11-30T11:50:00Z"},now),true);
+});
 test("station scope does not grant oversight; single-station cluster manager does",()=>{
  assert.equal(auditOversight({roleCode:"OPERATIONS_LOCATION",hasAllLocationAccess:true}),false);
  assert.equal(auditOversight({roleCode:"OPERATIONS_STM",hasAllLocationAccess:true}),false);
