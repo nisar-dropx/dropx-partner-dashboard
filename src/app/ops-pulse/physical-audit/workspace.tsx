@@ -306,6 +306,11 @@ export function PhysicalAuditWorkspace({
   const filtered = searched.filter(
     (r) => !statuses.length || statuses.includes(r.status),
   );
+  useEffect(() => {
+    setPage((previous) =>
+      Math.min(previous, Math.max(1, Math.ceil(filtered.length / 50))),
+    );
+  }, [filtered.length]);
   const visible = filtered.slice((page - 1) * 50, page * 50),
     labels = view?.events.filter((e) => e.kind === "label") || [],
     lastCheck = view?.events.filter((e) => e.kind === "check").at(-1);
@@ -926,7 +931,7 @@ function PackageDetail({ tid, station }: { tid: string; station: string }) {
     )
       .then(async (r) => {
         const d = await r.json();
-        if (!r.ok || d.status === "not_found")
+        if (!r.ok || d.status !== "found")
           throw Error(
             d.error || "Live details unavailable. The scan remains saved.",
           );
@@ -964,6 +969,11 @@ function PackageDetail({ tid, station }: { tid: string; station: string }) {
       </dl>
       <details>
         <summary>Shipment history</summary>
+        {data.historyComplete === false && (
+          <p className={styles.warning}>
+            Source history is incomplete. Latest available events are shown.
+          </p>
+        )}
         {(data.history || []).map((h: any, i: number) => (
           <p key={i}>
             {when(h.time)} · {h.state} · {h.reasonCode || ""} · {h.scanBy || ""}
