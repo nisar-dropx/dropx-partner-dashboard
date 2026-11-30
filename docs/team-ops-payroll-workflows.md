@@ -18,7 +18,8 @@ explicit and payroll refresh runs once per company. Unchanged source Recoverable
 status never counts as an Amazon redispute rejection. Final updates remain limited
 to SLP Manager, National Head, Finance Manager and Managing Partner.
 
-Migration 20261130045938 preserves recovery keys, original plans and all deductions.
+Migrations 20261130045938 and 20261130051156 preserve recovery keys, original plans,
+recorded LSC links and all deductions.
 The effective due month includes the final redispute recovery month, so an older
 open payroll cannot strand the resumed line. Only unapplied keys resume, retaining
 instalment rules and payable caps. Known closed/processing/no-pay payroll targets
