@@ -14,3 +14,9 @@ const today=new Date().toLocaleDateString('en-CA',{timeZone:'Asia/Kolkata'}),val
 const {emptyQueueFilters,matchesQueueFilters,queueFacetOptions}=load('src/lib/ops-pulse/loss-redispute-queue');const facts=rows.map(r=>({station:[r.station],region:['KL'],cluster:['C'],month:[r.month],status:[r.statusLabel],type:[r.redispute],due:[r.payrollMonth]}));const f={...emptyQueueFilters(),station:['A'],region:['KL'],cluster:['missing']};assert.deepEqual(queueFacetOptions(facts,f,'cluster'),['C','missing']);assert.equal(matchesQueueFilters(facts[0],f),false);
 const {mayViewRedisputeBreakdown}=load('src/lib/ops-pulse/loss-recovery-controls');assert.equal(mayViewRedisputeBreakdown({roleCode:'LOCATION',isMasterOwner:false}),false);assert.equal(mayViewRedisputeBreakdown({roleCode:'CM',isMasterOwner:false}),true);
 console.log('PASS: case/ledger deduplication, paused/unassigned, original/effective months, confirmed/draft separation, won history, monthly/YTD cohorts, Excel validation, facets and station visibility');
+// Match Next's production CSS Modules validation, beyond TypeScript and DOM rendering.
+const nextRequire=require('module').createRequire(require.resolve('next/package.json'));
+nextRequire('postcss')([require('next/dist/compiled/postcss-modules-local-by-default')({mode:'pure'})])
+ .process(fs.readFileSync('src/components/loss-recovery-followup.module.css','utf8'),{from:'src/components/loss-recovery-followup.module.css'})
+ .then(()=>console.log('PASS: Next production CSS module validation'))
+ .catch(error=>{console.error(error.message);process.exitCode=1;});
