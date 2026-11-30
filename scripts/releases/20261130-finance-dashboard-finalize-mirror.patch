@@ -1,0 +1,322 @@
+diff --git a/src/components/payment-process-panel.tsx b/src/components/payment-process-panel.tsx
+index ba438ca..9cf4217 100644
+--- a/src/components/payment-process-panel.tsx
++++ b/src/components/payment-process-panel.tsx
+@@ -1,9 +1,10 @@
+ "use client";
+ 
+-import { type FormEvent, useEffect, useMemo, useState } from "react";
++import { type FormEvent, useEffect, useMemo, useRef, useState } from "react";
+ import { useFormState, useFormStatus } from "react-dom";
+ import { useRouter } from "next/navigation";
+ import QRCode from "qrcode";
++import { paymentBankBalance } from "@/lib/payment-bank-balance";
+ import { bankResponseCsv } from "@/lib/bank-response-guidance";
+ import { PageHead } from "@/components/page-head";
+ import { StatusPill } from "@/components/status-pill";
+@@ -24,6 +25,7 @@ export type PaymentProcessRequest = {
+   location_name: string | null;
+   amount: number | null;
+   amount_requested: number | null;
++  bank_paid_amount?: number | null;
+   payment_mode: string | null;
+   payment_portal: string | null;
+   payment_reference: string | null;
+@@ -51,7 +53,8 @@ export type PaymentProcessRequest = {
+ };
+ 
+ function amountValue(request: PaymentProcessRequest) {
+-  return Number(request.amount ?? request.amount_requested ?? 0);
++  const balance = paymentBankBalance(request);
++  return balance.partial ? balance.remaining : balance.approved;
+ }
+ 
+ function rupees(value: number | null | undefined) {
+@@ -98,6 +101,7 @@ function UpiPaymentQr({ request }: { request: PaymentProcessRequest }) {
+ }
+ 
+ function statusLabel(request: PaymentProcessRequest) {
++  if (paymentBankBalance(request).partial) return "Partial Payment";
+   const approvalStatus = String(request.approval_status ?? "").toUpperCase();
+   const status = String(request.status ?? "").toUpperCase();
+   if (approvalStatus === "PROCESSED" || status === "PROCESSED") return "Processed";
+@@ -329,6 +333,7 @@ export function PaymentProcessPanel({ banks, requests, awaitingDetails, canEdit,
+   const [finalizePending, setFinalizePending] = useState(false);
+   const [finalizeResults, setFinalizeResults] = useState<BankResponseImportResult[]>([]);
+   const [finalizeInputKey, setFinalizeInputKey] = useState(0);
++  const refreshAfterFinalize = useRef(false);
+   const [processRequest, setProcessRequest] = useState<PaymentProcessRequest | null>(null);
+   const [fromDate, setFromDate] = useState("");
+   const [toDate, setToDate] = useState("");
+@@ -374,6 +379,10 @@ export function PaymentProcessPanel({ banks, requests, awaitingDetails, canEdit,
+     setFinalizeError("");
+     setFinalizeResults([]);
+     setFinalizeInputKey((value) => value + 1);
++    if (refreshAfterFinalize.current) {
++      refreshAfterFinalize.current = false;
++      router.refresh();
++    }
+   }
+ 
+   async function uploadBankResponses(event: FormEvent<HTMLFormElement>) {
+@@ -391,6 +400,8 @@ export function PaymentProcessPanel({ banks, requests, awaitingDetails, canEdit,
+         setFinalizeProgress(`Checking file ${index + 1} of ${files.length}: ${file.name}`);
+         const body = new FormData();
+         body.append("bank_response_files", file);
++        // Keep the results mounted until the operator closes the window.
++        refreshAfterFinalize.current = true;
+         try {
+           const response = await fetch("/api/payments/process/bank-response", { body, method: "POST" });
+           const payload = await response.json().catch(() => null) as { error?: string; results?: BankResponseImportResult[] } | null;
+@@ -399,14 +410,12 @@ export function PaymentProcessPanel({ banks, requests, awaitingDetails, canEdit,
+         } catch (error) {
+           setFinalizeResults(current => [...current, { fileName: file.name, ok: false, error: error instanceof Error ? error.message : "Unable to confirm this file. Retry the same file safely." }]);
+         }
+-        router.refresh();
+       }
+     } catch (error) {
+       setFinalizeError(error instanceof Error ? error.message : "Unable to import the selected bank response files.");
+     } finally {
+       setFinalizePending(false);
+       setFinalizeProgress("");
+-      router.refresh();
+     }
+   }
+ 
+@@ -434,7 +443,7 @@ export function PaymentProcessPanel({ banks, requests, awaitingDetails, canEdit,
+       if (fromDate && created < fromDate) return false;
+       if (toDate && created > toDate) return false;
+       const rowStatus = statusLabel(request).toLowerCase();
+-      if (status !== "all" && rowStatus !== status) return false;
++      if (status !== "all" && rowStatus !== status && !(status === "approved" && rowStatus === "partial payment")) return false;
+       if (!needle) return true;
+       const haystack = [
+         request.request_no,
+@@ -546,6 +555,7 @@ export function PaymentProcessPanel({ banks, requests, awaitingDetails, canEdit,
+               <select className="field" onChange={(event) => setStatus(event.target.value)} value={status}>
+                 <option value="approved">Approved</option>
+                 <option value="processing">Processing</option>
++                <option value="partial payment">Partial Payment</option>
+                 <option value="processed">Processed</option>
+                 <option value="all">All approved</option>
+               </select>
+@@ -628,7 +638,11 @@ export function PaymentProcessPanel({ banks, requests, awaitingDetails, canEdit,
+                   <td>{request.location_code}</td>
+                   <td>{request.payment_head_name ?? "-"}</td>
+                   <td>{paymentMethodLabel(request)}</td>
+-                  <td>Rs {amountValue(request).toLocaleString("en-IN", { maximumFractionDigits: 0 })}</td>
++                  <td>Rs {amountValue(request).toLocaleString("en-IN", { maximumFractionDigits: 2 })}
++                      {paymentBankBalance(request).partial ? <small className="subtle" style={{ display: "block" }}>
++                        Remaining · {rupees(paymentBankBalance(request).paid)} paid of {rupees(paymentBankBalance(request).approved)}
++                      </small> : null}
++                    </td>
+                   <td><StatusPill status={statusLabel(request)} /></td>
+                   <td>{displayDate(request.created_at)}</td>
+                   <td>
+@@ -653,7 +667,7 @@ export function PaymentProcessPanel({ banks, requests, awaitingDetails, canEdit,
+             <div className="panel-head">
+               <div>
+                 <h2>Finalize</h2>
+-                <p className="subtle">Upload the bank transaction enquiry file to mark paid or cancelled requests.</p>
++                <p className="subtle">Upload the bank enquiry file to record the actual credited amount. Smaller credits leave a Partial Payment balance for the next bank file.</p>
+               </div>
+               <button className="modal-close" disabled={finalizePending} onClick={closeFinalize} type="button">x</button>
+             </div>
+@@ -874,12 +888,13 @@ export function PaymentProcessPanel({ banks, requests, awaitingDetails, canEdit,
+                   <span>{processResult.error}</span>
+                 </div>
+               ) : null}
++              {paymentBankBalance(processRequest).partial ? <p className="subtle">Finalize the remaining bank credit through the bank response upload.</p> : null}
+               <div className="form-actions modal-actions">
+                 <button className="button secondary" onClick={() => setProcessRequest(null)} type="button">Cancel</button>
+-                {statusKey(processRequest) !== "processing" && statusKey(processRequest) !== "processed" ? (
++                {statusKey(processRequest) !== "processing" && statusKey(processRequest) !== "processed" && !paymentBankBalance(processRequest).partial ? (
+                   <ProcessActionButton className="secondary" value="processing">Processing</ProcessActionButton>
+                 ) : null}
+-                {statusKey(processRequest) !== "processed" ? (
++                {statusKey(processRequest) !== "processed" && !paymentBankBalance(processRequest).partial ? (
+                   <ProcessActionButton className="payment-approve-button" value="processed">Processed</ProcessActionButton>
+                 ) : null}
+                 <ProcessActionButton className="payment-return-button" value="returned">
+diff --git a/src/app/payments/process/page.tsx b/src/app/payments/process/page.tsx
+index 41f3ff2..ddc5459 100644
+--- a/src/app/payments/process/page.tsx
++++ b/src/app/payments/process/page.tsx
+@@ -27,6 +27,7 @@ type PaymentRequestRow = {
+   payment_head_id: string;
+   amount: number | null;
+   amount_requested: number | null;
++  bank_paid_amount?: number | null;
+   payment_mode: string | null;
+   payment_portal: string | null;
+   payment_reference: string | null;
+@@ -194,7 +195,7 @@ async function loadPaymentProcess(
+   // were invisible because ~1,800 processed rows filled the first page by created_at.
+   let requestsQuery = supabaseAdmin
+     .from("payment_requests")
+-    .select("id, request_no, location_id, location_code, payment_head_id, amount, amount_requested, payment_mode, payment_portal, payment_reference, bank_account_no, ifsc, account_holder_name, contact_no, email, remarks, requested_by, processed_at, status, approval_status, approval_routing_reason, current_approver_user_id, current_approver_role_id, current_approver_role_ids, payment_process_role_ids, created_at, work_date, source_type, source_id, requested_for_name, category, details, payment_heads ( name, code )")
++    .select("id, request_no, location_id, location_code, payment_head_id, amount, amount_requested, bank_paid_amount, payment_mode, payment_portal, payment_reference, bank_account_no, ifsc, account_holder_name, contact_no, email, remarks, requested_by, processed_at, status, approval_status, approval_routing_reason, current_approver_user_id, current_approver_role_id, current_approver_role_ids, payment_process_role_ids, created_at, work_date, source_type, source_id, requested_for_name, category, details, payment_heads ( name, code )")
+     .eq("company_id", companyId)
+     .order("created_at", { ascending: false })
+     .order("id", { ascending: false });
+@@ -421,6 +422,7 @@ export default async function PaymentProcessPage({
+             location_name: request.location_name ?? null,
+             amount: request.amount,
+             amount_requested: request.amount_requested,
++            bank_paid_amount: request.bank_paid_amount,
+             payment_mode: request.payment_mode,
+             payment_portal: request.payment_portal,
+             payment_reference: request.payment_reference,
+@@ -452,6 +454,7 @@ export default async function PaymentProcessPage({
+             location_name: request.location_name ?? null,
+             amount: request.amount,
+             amount_requested: request.amount_requested,
++            bank_paid_amount: request.bank_paid_amount,
+             payment_mode: request.payment_mode,
+             payment_portal: request.payment_portal,
+             payment_reference: request.payment_reference,
+diff --git a/src/app/api/payments/process/download/route.ts b/src/app/api/payments/process/download/route.ts
+index 6680f5e..fffb82d 100644
+--- a/src/app/api/payments/process/download/route.ts
++++ b/src/app/api/payments/process/download/route.ts
+@@ -3,7 +3,7 @@ import {canProcessPayment} from "@/lib/payment-processing-policy";
+ import { getAuthorization, hasPermission, isCompanyOwner } from "@/lib/authorization";
+ import { requireCompanyId } from "@/lib/company-scope";
+ import { supabaseAdmin } from "@/lib/supabase-admin";
+-import { insertPaymentApprovalLog } from "@/app/payments/approvals/actions";
++import { paymentBankBalance } from "@/lib/payment-bank-balance";
+ 
+ type PaymentBankRow = {
+   id: string;
+@@ -20,6 +20,7 @@ type RequestRow = {
+   location_code: string;
+   amount: number | null;
+   amount_requested: number | null;
++  bank_paid_amount?: number | null;
+   payment_mode: string | null;
+   bank_account_no: string | null;
+   beneficiary_account_no: string | null;
+@@ -54,6 +55,7 @@ function safe(value: unknown) {
+ }
+ 
+ function isReadyForPaymentProcess(request: RequestRow) {
++  if (paymentBankBalance(request).remaining <= 0) return false;
+   const status = String(request.status ?? "").toUpperCase();
+   const approvalStatus = String(request.approval_status ?? "").toUpperCase();
+   const hasCurrentApprover = Boolean(request.current_approver_user_id || request.current_approver_role_id);
+@@ -73,7 +75,7 @@ function fedOneRows(requests: RequestRow[], debitAccountNumber: string, valueDat
+     return {
+       "Transaction Type": beneficiaryIfsc.startsWith("FDRL") ? "IFT" : "NEFT",
+       "Debit Account Number": debitAccountNumber,
+-      "Transaction Amount": Number(request.amount ?? request.amount_requested ?? 0),
++      "Transaction Amount": paymentBankBalance(request).remaining,
+       "Value Date": valueDate,
+       "Beneficiary Account Number": safe(request.beneficiary_account_number || request.beneficiary_account_no || request.bank_account_no),
+       "Beneficiary Name": safe(request.beneficiary_account_holder || request.account_holder_name),
+@@ -94,41 +96,25 @@ function parseRequestIds(value: string | null) {
+     .filter(Boolean)));
+ }
+ 
+-async function markRequestsProcessing(companyId: string, requestIds: string[], actorUserId: string | null) {
+-  if (!requestIds.length || !supabaseAdmin) return;
+-  const now = new Date().toISOString();
+-  const payload = {
+-    status: "processing",
+-    approval_status: "PROCESSING",
+-    processing_started_at: now,
+-    updated_at: now,
+-    updated_by: actorUserId
+-  };
+-  const { error } = await supabaseAdmin
+-    .from("payment_requests")
+-    .update(payload)
+-    .eq("company_id", companyId)
+-    .in("id", requestIds);
+-  if (error) {
+-    const fallback = await supabaseAdmin
+-      .from("payment_requests")
+-      .update({
+-        approval_status: "PROCESSING",
+-        updated_at: payload.updated_at
+-      })
+-      .eq("company_id", companyId)
+-      .in("id", requestIds);
+-    if (fallback.error) throw new Error(fallback.error.message);
+-  }
+-
+-  await Promise.all(requestIds.map((requestId) => insertPaymentApprovalLog({
+-    company_id: companyId,
+-    payment_request_id: requestId,
+-    request_id: requestId,
+-    approver_user_id: actorUserId,
+-    action: "processing",
+-    comments: "Bank transfer file generated; payment moved to processing."
+-  }, companyId)));
++async function markRequestsProcessing(companyId: string, requests: RequestRow[], actorUserId: string) {
++  if (!requests.length || !supabaseAdmin) return;
++  const { data, error } = await supabaseAdmin.rpc("prepare_payment_request_bank_export", {
++    p_company_id: companyId,
++    p_actor_user_id: actorUserId,
++    p_rows: requests.map((request) => {
++      const balance = paymentBankBalance(request);
++      return {
++        id: request.id,
++        reference_no: request.request_no,
++        approved_amount: balance.approved,
++        paid_amount: balance.paid,
++        credit_account: request.beneficiary_account_number || request.beneficiary_account_no || request.bank_account_no,
++        ifsc: request.beneficiary_ifsc || request.ifsc
++      };
++    })
++  });
++  if (error) throw new Error(error.message);
++  if (Number(data?.prepared) !== requests.length) throw new Error("Bank export could not verify every selected payment balance. Refresh and try again.");
+ }
+ 
+ export async function GET(request: Request) {
+@@ -180,6 +166,7 @@ export async function GET(request: Request) {
+         location_code,
+         amount,
+         amount_requested,
++        bank_paid_amount,
+         payment_mode,
+         bank_account_no,
+         beneficiary_account_no,
+@@ -244,7 +231,7 @@ export async function GET(request: Request) {
+     XLSX.utils.book_append_sheet(workbook, sheet, "Sheet1");
+     const buffer = XLSX.write(workbook, { type: "buffer", bookType: "xlsx" }) as Buffer;
+     const fileDate = valueDate.replace(/\//g, "");
+-    await markRequestsProcessing(companyId, requests.map((item) => item.id), authorization.userId);
++    await markRequestsProcessing(companyId, requests, authorization.userId);
+ 
+     return new Response(new Uint8Array(buffer), {
+       headers: {
+diff --git a/src/lib/payment-bank-balance.ts b/src/lib/payment-bank-balance.ts
+new file mode 100644
+--- /dev/null
++++ b/src/lib/payment-bank-balance.ts
+@@ -0,0 +1,24 @@
++type BankPayment = {
++  amount?: number | null;
++  amount_requested?: number | null;
++  bank_paid_amount?: number | null;
++  status?: string | null;
++  approval_status?: string | null;
++};
++
++/** Keep the approved amount intact; bank files carry only its unpaid balance. */
++export function paymentBankBalance(payment: BankPayment) {
++  const approvedPaise = Math.max(0, Math.round(Number(payment.amount ?? payment.amount_requested ?? 0) * 100));
++  const legacyPaid = String(payment.status ?? "").toLowerCase() === "processed"
++    || String(payment.approval_status ?? "").toUpperCase() === "PROCESSED";
++  const paidPaise = payment.bank_paid_amount == null
++    ? legacyPaid ? approvedPaise : 0
++    : Math.max(0, Math.round(Number(payment.bank_paid_amount) * 100));
++  const remainingPaise = Math.max(0, approvedPaise - paidPaise);
++  return {
++    approved: approvedPaise / 100,
++    paid: paidPaise / 100,
++    remaining: remainingPaise / 100,
++    partial: paidPaise > 0 && remainingPaise > 0
++  };
++}
