@@ -1,0 +1,975 @@
+"use client";
+import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  Barcode,
+  CheckCircle2,
+  AlertTriangle,
+  Camera,
+  History,
+  RefreshCw,
+  Download,
+  ChevronDown,
+  WifiOff,
+} from "lucide-react";
+import {
+  stockSummary,
+  validScannerBurst,
+  type StockItem,
+  type StockCapture,
+} from "@/lib/ops-pulse/physical-audit-policy";
+import type { EddStationOption } from "@/lib/ops-pulse/edd-stations";
+import styles from "./workspace.module.css";
+type AuditView = {
+  audit: any;
+  events: any[];
+  items: StockItem[];
+  canEdit: boolean;
+};
+type Queued = {
+  id: string;
+  eventId: string;
+  tid: string;
+  gaps: number[];
+  device: string;
+};
+const endpoint = "/api/ops-pulse/physical-audit";
+const when = (v: string) =>
+  v
+    ? new Date(v).toLocaleString("en-IN", {
+        timeZone: "Asia/Kolkata",
+        day: "2-digit",
+        month: "short",
+        hour: "2-digit",
+        minute: "2-digit",
+        second: "2-digit",
+      })
+    : "Not supplied";
+const money = (n: number | null) =>
+  n === null
+    ? "Value unavailable"
+    : new Intl.NumberFormat("en-IN", {
+        style: "currency",
+        currency: "INR",
+        maximumFractionDigits: 2,
+      }).format(n);
+async function api(body: unknown) {
+  const r = await fetch(endpoint, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  const d = await r.json();
+  if (!r.ok) {
+    const e = new Error(d.error || "Request failed") as Error & {
+      preflight?: StockCapture;
+    };
+    e.preflight = d.preflight;
+    throw e;
+  }
+  return d;
+}
+
+export function PhysicalAuditWorkspace({
+  stations,
+  readOnly,
+}: {
+  stations: EddStationOption[];
+  readOnly: boolean;
+}) {
+  const [station, setStation] = useState(stations[0]?.code || ""),
+    [view, setView] = useState<AuditView | null>(null),
+    [history, setHistory] = useState<any[]>([]);
+  const [busy, setBusy] = useState(""),
+    [error, setError] = useState(""),
+    [notice, setNotice] = useState(""),
+    [preflight, setPreflight] = useState<StockCapture | null>(null);
+  const [query, setQuery] = useState(""),
+    [statuses, setStatuses] = useState<string[]>([]),
+    [page, setPage] = useState(1),
+    [expanded, setExpanded] = useState("");
+  const [showHistory, setShowHistory] = useState(false),
+    [showPhoto, setShowPhoto] = useState(false),
+    [showClose, setShowClose] = useState(false),
+    [queueCount, setQueueCount] = useState(0);
+  const [scanReady, setScanReady] = useState(true),
+    [photo, setPhoto] = useState<File | null>(null),
+    [photoNote, setPhotoNote] = useState(""),
+    [remarks, setRemarks] = useState("");
+  const queue = useRef<Queued[]>([]),
+    pumping = useRef(false),
+    live = useRef(view),
+    device = useRef(""),
+    scanZone = useRef<HTMLDivElement>(null);
+  live.current = view;
+  const loadHistory = async () => {
+    const r = await fetch(endpoint, { cache: "no-store" });
+    const d = await r.json();
+    if (!r.ok) throw Error(d.error);
+    setHistory(d.audits || []);
+  };
+  const reload = async (id: string) => {
+    const r = await fetch(`${endpoint}?id=${id}`, { cache: "no-store" }),
+      d = await r.json();
+    if (!r.ok) throw Error(d.error);
+    setView(d);
+    return d;
+  };
+  function persistQueue() {
+    setQueueCount(queue.current.length);
+    try {
+      const id = live.current?.audit.id;
+      if (id)
+        localStorage.setItem(
+          `physical-audit-queue:${id}`,
+          JSON.stringify(queue.current),
+        );
+    } catch {
+      setError(
+        "Device storage is unavailable. Keep this screen open until all scans are saved.",
+      );
+    }
+  }
+  async function pump() {
+    if (pumping.current) return;
+    pumping.current = true;
+    try {
+      while (queue.current.length) {
+        const task = queue.current[0];
+        const d = await api({ ...task, action: "scan" });
+        queue.current.shift();
+        persistQueue();
+        setView((v: AuditView | null) =>
+          v?.audit.id === task.id
+            ? {
+                ...v,
+                events: v.events.some((e) => e.id === d.event.id)
+                  ? v.events
+                  : [...v.events, d.event],
+              }
+            : v,
+        );
+        setNotice(
+          d.event.duplicate
+            ? `${task.tid} · already scanned`
+            : `${task.tid} · saved`,
+        );
+      }
+    } catch (e) {
+      setError(
+        `${e instanceof Error ? e.message : "Connection interrupted"}. ${queue.current.length} scan(s) waiting on this device. Retry before closing.`,
+      );
+    } finally {
+      pumping.current = false;
+    }
+  }
+  async function openAudit(id: string) {
+    if (queue.current.length) {
+      setError("Save the queued scans before switching audits.");
+      return;
+    }
+    setBusy("Opening audit");
+    setError("");
+    try {
+      const d = await reload(id);
+      live.current = d;
+      setStation(d.audit.station_code);
+      setExpanded("");
+      setPage(1);
+      setStatuses([]);
+      setQuery("");
+      try {
+        const saved = JSON.parse(
+          localStorage.getItem(`physical-audit-queue:${id}`) || "[]",
+        );
+        queue.current = Array.isArray(saved) ? saved : [];
+      } catch {
+        queue.current = [];
+      }
+      setQueueCount(queue.current.length);
+      if (d.canEdit) void pump();
+    } catch (e) {
+      setError(String((e as Error).message));
+    } finally {
+      setBusy("");
+    }
+  }
+  useEffect(() => {
+    device.current = crypto.randomUUID();
+    try {
+      device.current =
+        localStorage.getItem("physical-audit-device") || device.current;
+      localStorage.setItem("physical-audit-device", device.current);
+    } catch {
+      setError(
+        "Device storage is unavailable. Keep this screen open until all scans are saved.",
+      );
+    }
+    void loadHistory().catch((e) => setError(e.message));
+  }, []);
+  useEffect(() => {
+    const online = () => void pump();
+    window.addEventListener("online", online);
+    return () => window.removeEventListener("online", online);
+  }, []);
+  useEffect(() => {
+    const warn = (e: BeforeUnloadEvent) => {
+      if (queue.current.length) {
+        e.preventDefault();
+        e.returnValue = "";
+      }
+    };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, []);
+  useEffect(() => {
+    if (!view?.canEdit || !scanReady || busy) return;
+    let buffer = "",
+      times: number[] = [];
+    const key = (e: KeyboardEvent) => {
+      if (
+        !e.isTrusted ||
+        e.ctrlKey ||
+        e.metaKey ||
+        e.altKey ||
+        (e.target instanceof Element &&
+          e.target.closest("input,textarea,select,[contenteditable=true]"))
+      )
+        return;
+      if (e.key === "Enter") {
+        if (!buffer) return;
+        e.preventDefault();
+        const tid = buffer.toUpperCase(),
+          gaps = times.slice(1).map((t, i) => t - times[i]);
+        buffer = "";
+        times = [];
+        if (!validScannerBurst(tid, gaps)) {
+          setError(
+            "Scan the barcode continuously with Enter suffix. Manual entry is disabled.",
+          );
+          return;
+        }
+        queue.current.push({
+          id: view.audit.id,
+          eventId: crypto.randomUUID(),
+          tid,
+          gaps,
+          device: device.current,
+        });
+        persistQueue();
+        setError("");
+        void pump();
+        return;
+      }
+      if (e.key.length !== 1) return;
+      const now = performance.now();
+      if (times.length && now - times[times.length - 1] > 150) {
+        buffer = "";
+        times = [];
+      }
+      if (buffer.length >= 80) {
+        buffer = "";
+        times = [];
+        return;
+      }
+      e.preventDefault();
+      buffer += e.key;
+      times.push(now);
+    };
+    document.addEventListener("keydown", key);
+    return () => document.removeEventListener("keydown", key);
+  }, [view?.audit.id, view?.canEdit, scanReady, busy]);
+  const scans = view?.events.filter((e) => e.kind === "scan") || [],
+    summary = useMemo(() => stockSummary(view?.items || [], scans), [view]);
+  const scanned = new Map(scans.map((e) => [e.tracking_id, e]));
+  const rows = useMemo(() => {
+    if (!view) return [];
+    return [
+      ...view.items.map((i) => ({
+        ...i,
+        status: scanned.has(i.tid) ? "Matched" : "Pending",
+      })),
+      ...summary.extra.map((tid) => ({
+        tid,
+        state: "Outside starting shipment list",
+        kind: "review" as const,
+        value: null,
+        updatedAt: null,
+        driverId: null,
+        status: "Extra",
+      })),
+    ];
+  }, [view]);
+  const searched = rows.filter((r) =>
+    `${r.tid} ${r.state}`.toLowerCase().includes(query.toLowerCase()),
+  );
+  const choices = [...new Set(searched.map((r) => r.status).concat(statuses))];
+  const filtered = searched.filter(
+    (r) => !statuses.length || statuses.includes(r.status),
+  );
+  const visible = filtered.slice((page - 1) * 50, page * 50),
+    labels = view?.events.filter((e) => e.kind === "label") || [],
+    lastCheck = view?.events.filter((e) => e.kind === "check").at(-1);
+  async function start() {
+    setBusy("Checking expected shipments");
+    setError("");
+    setPreflight(null);
+    try {
+      const d = await api({
+        action: "start",
+        station,
+        id: crypto.randomUUID(),
+      });
+      setView(d);
+      live.current = d;
+      try {
+        const saved = JSON.parse(
+          localStorage.getItem(`physical-audit-queue:${d.audit.id}`) || "[]",
+        );
+        queue.current = Array.isArray(saved) ? saved : [];
+      } catch {
+        queue.current = [];
+      }
+      setQueueCount(queue.current.length);
+      if (d.canEdit) void pump();
+      await loadHistory();
+    } catch (e) {
+      setError((e as Error).message);
+      setPreflight(
+        (e as Error & { preflight?: StockCapture }).preflight || null,
+      );
+    } finally {
+      setBusy("");
+    }
+  }
+  async function action(name: string) {
+    if (!view || queue.current.length) return;
+    setBusy(
+      name === "check" ? "Rechecking shipments and movements" : "Saving audit",
+    );
+    setError("");
+    try {
+      setView(await api({ action: name, id: view.audit.id, remarks }));
+      setShowClose(false);
+      await loadHistory();
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy("");
+    }
+  }
+  async function savePhoto() {
+    if (!view || !photo) return;
+    setBusy("Saving label photo");
+    setError("");
+    try {
+      const f = new FormData();
+      f.set("id", view.audit.id);
+      f.set("photo", photo);
+      f.set("note", photoNote);
+      const r = await fetch(`${endpoint}/photo`, { method: "POST", body: f }),
+        d = await r.json();
+      if (!r.ok) throw Error(d.error);
+      await reload(view.audit.id);
+      setPhoto(null);
+      setPhotoNote("");
+      setShowPhoto(false);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy("");
+    }
+  }
+  function download() {
+    if (!view) return;
+    const cell = (v: unknown) =>
+      '"' +
+      String(v ?? "")
+        .replace(/^[=+@-]/, "'")
+        .replaceAll('"', '""') +
+      '"';
+    const lines = [
+      [
+        "Tracking ID",
+        "Result",
+        "Starting state",
+        "Value INR",
+        "Last source update",
+        "Scanned at IST",
+        "Scanned by",
+      ],
+      ...rows.map((r) => [
+        r.tid,
+        r.status,
+        r.state,
+        r.value ?? "Unknown",
+        r.updatedAt || "Unknown",
+        scanned.get(r.tid) ? when(scanned.get(r.tid).created_at) : "",
+        scanned.get(r.tid)?.actor_name || "",
+      ]),
+    ];
+    const url = URL.createObjectURL(
+      new Blob(
+        ["\uFEFF" + lines.map((r) => r.map(cell).join(",")).join("\r\n")],
+        { type: "text/csv;charset=utf-8" },
+      ),
+    );
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `shipment-audit-${view.audit.station_code}-${view.audit.id.slice(0, 8)}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+  return (
+    <main className={styles.page}>
+      <header className={styles.header}>
+        <div>
+          <span className={styles.eyebrow}>OPERATIONS · STATION CONTROL</span>
+          <h1>Physical Shipment Audit</h1>
+          <p>
+            Capture expected shipments. Scan every parcel. Reconcile the
+            difference.
+          </p>
+        </div>
+        <button
+          className={styles.button}
+          onClick={() => setShowHistory(!showHistory)}
+        >
+          <History size={16} /> Audit history
+        </button>
+      </header>
+      {error && (
+        <div className={styles.error} role="alert">
+          {error}
+        </div>
+      )}
+      {showHistory && (
+        <section className={styles.panel}>
+          <div className={styles.panelHead}>
+            <h2>Recent audits</h2>
+            <button
+              onClick={() =>
+                void loadHistory().catch((e) => setError(e.message))
+              }
+            >
+              Refresh
+            </button>
+          </div>
+          {history.length ? (
+            history.map((a) => (
+              <button
+                className={styles.historyRow}
+                key={a.id}
+                disabled={Boolean(busy) || queueCount > 0}
+                onClick={() => void openAudit(a.id)}
+              >
+                <strong>{a.station_code}</strong>
+                <span>
+                  {a.created_by_name} · {when(a.created_at)} IST
+                </span>
+                <span className={styles.chip}>{a.status}</span>
+              </button>
+            ))
+          ) : (
+            <p>No audits in your station scope.</p>
+          )}
+        </section>
+      )}
+      {!view ? (
+        <section className={styles.start}>
+          <Barcode size={32} />
+          <h2>Start at a controlled cut-off</h2>
+          <p>
+            Close delivery routes and receive returned parcels first. Keep
+            shipment movement paused while counting.
+          </p>
+          <div className={styles.toolbar}>
+            <label>
+              Station
+              <select
+                value={station}
+                onChange={(e) => setStation(e.target.value)}
+              >
+                {stations.map((s) => (
+                  <option value={s.code} key={s.code}>
+                    {s.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <button
+              className={styles.primary}
+              onClick={() => void start()}
+              disabled={readOnly || Boolean(busy) || !station}
+            >
+              {busy || "Check shipments & start"}
+            </button>
+          </div>
+          <small>
+            Includes fresh receipts, inducted shipments, holds and returns.
+            Source errors block the audit; they never become zero shipments.
+          </small>
+          {preflight && (
+            <div className={styles.preflight}>
+              <h3>Resolve before scanning</h3>
+              <p>
+                {preflight.rows.filter((r) => r.kind === "expected").length}{" "}
+                station shipments ·{" "}
+                {preflight.rows.filter((r) => r.kind === "route").length} route
+                / return records ·{" "}
+                {preflight.rows.filter((r) => r.kind === "review").length}{" "}
+                source conflicts
+              </p>
+              {preflight.rows
+                .filter((r) => r.kind !== "expected")
+                .slice(0, 50)
+                .map((r) => (
+                  <details key={r.tid}>
+                    <summary>
+                      {r.tid} <span>{r.state}</span>
+                    </summary>
+                    <PackageDetail tid={r.tid} station={station} />
+                  </details>
+                ))}
+              {preflight.rows.filter((r) => r.kind !== "expected").length >
+                50 && (
+                <small>
+                  Showing the first 50 exceptions. Resolve routes and check
+                  shipments again.
+                </small>
+              )}
+            </div>
+          )}
+        </section>
+      ) : (
+        <>
+          <section className={styles.panel}>
+            <div className={styles.panelHead}>
+              <div>
+                <h2>
+                  {view.audit.station_code}{" "}
+                  <span className={styles.chip}>{view.audit.status}</span>
+                </h2>
+                <small>
+                  Captured {when(view.audit.source_at)} IST ·{" "}
+                  {view.audit.created_by_name}
+                </small>
+              </div>
+              <div className={styles.toolbar}>
+                <button onClick={download}>
+                  <Download size={15} /> Export CSV
+                </button>
+                {view.audit.status !== "scanning" && (
+                  <button
+                    onClick={() => {
+                      setView(null);
+                      setPreflight(null);
+                    }}
+                  >
+                    New audit
+                  </button>
+                )}
+              </div>
+            </div>
+            <div className={styles.stats}>
+              {[
+                ["Expected", summary.expected],
+                ["Scanned", summary.matched],
+                ["Pending", summary.missing.length],
+                ["Extra", summary.extra.length],
+                ["Label issues", labels.length],
+              ].map(([label, value]) => (
+                <div key={label}>
+                  <span>{label}</span>
+                  <strong>{value}</strong>
+                </div>
+              ))}
+              <div>
+                <span>Unscanned value</span>
+                <strong>{money(summary.missingValue)}</strong>
+                {summary.unknownValues > 0 && (
+                  <small>+ {summary.unknownValues} values unavailable</small>
+                )}
+              </div>
+            </div>
+            {view.canEdit && (
+              <div
+                ref={scanZone}
+                tabIndex={0}
+                onClick={() => scanZone.current?.focus()}
+                className={styles.scanner}
+                onPaste={(e) => e.preventDefault()}
+              >
+                <Barcode size={26} />
+                <div>
+                  <strong>
+                    {scanReady ? "Ready for scanner" : "Scanner paused"}
+                  </strong>
+                  <small>
+                    USB / Bluetooth · Enter suffix · no typing or paste
+                  </small>
+                  <span role="status">{notice || "Scan the first parcel"}</span>
+                </div>
+                <div className={styles.toolbar}>
+                  <button onClick={() => setScanReady(!scanReady)}>
+                    {scanReady ? "Pause" : "Resume"}
+                  </button>
+                  <button onClick={() => setShowPhoto(!showPhoto)}>
+                    <Camera size={16} /> Label issue
+                  </button>
+                </div>
+              </div>
+            )}
+            {queueCount > 0 && (
+              <div className={styles.warning}>
+                <WifiOff size={16} /> {queueCount} scan(s) waiting to save{" "}
+                <button
+                  onClick={() => {
+                    setError("");
+                    void pump();
+                  }}
+                >
+                  Retry saving
+                </button>
+              </div>
+            )}
+            {showPhoto && (
+              <div className={styles.inline}>
+                <h3>Unreadable or missing label</h3>
+                <p>
+                  A photo records the parcel; it does not clear an unidentified
+                  missing shipment.
+                </p>
+                <input
+                  type="file"
+                  accept="image/jpeg,image/png"
+                  capture="environment"
+                  onChange={(e) => setPhoto(e.target.files?.[0] || null)}
+                />
+                <textarea
+                  placeholder="What is visible on the parcel? Shelf / bag / location"
+                  value={photoNote}
+                  onChange={(e) => setPhotoNote(e.target.value)}
+                />
+                <button
+                  className={styles.primary}
+                  disabled={!photo || !photoNote.trim() || Boolean(busy)}
+                  onClick={() => void savePhoto()}
+                >
+                  Save photo exception
+                </button>
+              </div>
+            )}
+          </section>
+          <section className={styles.panel}>
+            <div className={styles.toolbar}>
+              <input
+                aria-label="Search shipments"
+                placeholder="Search tracking ID or state"
+                value={query}
+                onChange={(e) => {
+                  setQuery(e.target.value);
+                  setPage(1);
+                }}
+              />
+              <div className={styles.filters}>
+                {choices.map((s) => (
+                  <label key={s}>
+                    <input
+                      type="checkbox"
+                      checked={statuses.includes(s)}
+                      onChange={() => {
+                        setStatuses(
+                          statuses.includes(s)
+                            ? statuses.filter((v) => v !== s)
+                            : [...statuses, s],
+                        );
+                        setPage(1);
+                      }}
+                    />
+                    {s}
+                  </label>
+                ))}
+              </div>
+              <span>{filtered.length} shipments</span>
+            </div>
+            <div className={styles.parcels}>
+              {visible.map((row) => (
+                <article key={row.tid}>
+                  <button
+                    className={styles.parcel}
+                    onClick={() =>
+                      setExpanded(expanded === row.tid ? "" : row.tid)
+                    }
+                  >
+                    <span
+                      className={`${styles.dot} ${row.status === "Matched" ? styles.green : row.status === "Extra" ? styles.red : styles.amber}`}
+                    />
+                    <strong>{row.tid}</strong>
+                    <span className={styles.state}>{row.state}</span>
+                    <span>{money(row.value)}</span>
+                    <span className={styles.chip}>{row.status}</span>
+                    <ChevronDown size={16} />
+                  </button>
+                  {expanded === row.tid && (
+                    <div className={styles.inline}>
+                      <small>
+                        Source update: {when(row.updatedAt || "")} ·{" "}
+                        {scanned.get(row.tid)
+                          ? `Scanned by ${scanned.get(row.tid).actor_name} at ${when(scanned.get(row.tid).created_at)} IST`
+                          : "Not scanned"}
+                      </small>
+                      <PackageDetail
+                        tid={row.tid}
+                        station={view.audit.station_code}
+                      />
+                    </div>
+                  )}
+                </article>
+              ))}
+            </div>
+            <div className={styles.pagination}>
+              <button disabled={page <= 1} onClick={() => setPage(page - 1)}>
+                Previous
+              </button>
+              <span>
+                Page {page} of {Math.max(1, Math.ceil(filtered.length / 50))}
+              </span>
+              <button
+                disabled={page * 50 >= filtered.length}
+                onClick={() => setPage(page + 1)}
+              >
+                Next
+              </button>
+            </div>
+          </section>
+          {labels.length > 0 && (
+            <section className={styles.panel}>
+              <h2>Label exceptions</h2>
+              <div className={styles.photos}>
+                {labels.map((e) => (
+                  <details key={e.id}>
+                    <summary>
+                      <Camera size={15} />
+                      {e.data.note}
+                      <small>
+                        {e.actor_name} · {when(e.created_at)} IST
+                      </small>
+                    </summary>
+                    <img
+                      alt="Parcel label exception"
+                      loading="lazy"
+                      src={`${endpoint}/photo?id=${view.audit.id}&event=${e.id}`}
+                    />
+                  </details>
+                ))}
+              </div>
+            </section>
+          )}
+          <section className={styles.panel}>
+            <div className={styles.panelHead}>
+              <h2>Closing check</h2>
+              {view.canEdit && (
+                <button
+                  disabled={Boolean(busy) || queueCount > 0}
+                  onClick={() => void action("check")}
+                >
+                  <RefreshCw size={16} />{" "}
+                  {busy === "Rechecking shipments and movements"
+                    ? busy
+                    : "Recheck shipments"}
+                </button>
+              )}
+            </div>
+            {lastCheck ? (
+              <p>
+                Checked {when(lastCheck.created_at)} IST ·{" "}
+                {lastCheck.data.changes.arrived.length} new arrivals ·{" "}
+                {lastCheck.data.changes.moved.length} movements ·{" "}
+                {lastCheck.data.changes.openRoutes.length} open route records
+              </p>
+            ) : (
+              <p>
+                Recheck before completion. Movements never remove parcels from
+                the original list.
+              </p>
+            )}
+            {lastCheck?.data.changes.moved.length > 0 && (
+              <details>
+                <summary>View movement exceptions</summary>
+                {lastCheck.data.changes.moved.map((r: StockItem) => (
+                  <p key={r.tid}>
+                    {r.tid} ·{" "}
+                    {scanned.has(r.tid)
+                      ? "Physically scanned"
+                      : "Still unscanned — retained in discrepancy list"}
+                  </p>
+                ))}
+              </details>
+            )}
+            {view.canEdit && (
+              <>
+                <div className={styles.toolbar}>
+                  <button
+                    className={styles.primary}
+                    disabled={Boolean(busy) || queueCount > 0 || !lastCheck}
+                    onClick={() => setShowClose(!showClose)}
+                  >
+                    <CheckCircle2 size={16} /> Finish audit
+                  </button>
+                  <button
+                    disabled={Boolean(busy) || queueCount > 0}
+                    onClick={() => {
+                      setShowClose(true);
+                      setRemarks("");
+                    }}
+                  >
+                    Cancel audit
+                  </button>
+                </div>
+                {showClose && (
+                  <div className={styles.inline}>
+                    <strong>
+                      {summary.missing.length} unscanned ·{" "}
+                      {summary.extra.length} extra · {labels.length} label
+                      exceptions
+                    </strong>
+                    <textarea
+                      placeholder="Closing findings / reason for cancellation"
+                      value={remarks}
+                      onChange={(e) => setRemarks(e.target.value)}
+                    />
+                    <div className={styles.toolbar}>
+                      <button
+                        className={styles.primary}
+                        disabled={
+                          !remarks.trim() ||
+                          Boolean(busy) ||
+                          !lastCheck ||
+                          queueCount > 0
+                        }
+                        onClick={() => void action("complete")}
+                      >
+                        Complete with recorded findings
+                      </button>
+                      <button
+                        disabled={
+                          !remarks.trim() || Boolean(busy) || queueCount > 0
+                        }
+                        onClick={() => void action("cancel")}
+                      >
+                        Confirm cancellation
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </>
+            )}
+            {view.audit.completion && (
+              <div className={styles.inline}>
+                <strong>
+                  {view.audit.completion.result === "matched"
+                    ? "All recorded shipments matched"
+                    : "Discrepancies recorded"}
+                </strong>
+                <p>{view.audit.completion.remarks}</p>
+                <small>Closed {when(view.audit.completed_at)} IST</small>
+              </div>
+            )}
+            <details className={styles.timeline}>
+              <summary>
+                <History size={15} /> Activity log · {view.events.length} events
+              </summary>
+              {[...view.events]
+                .reverse()
+                .slice(0, 100)
+                .map((e) => (
+                  <div key={e.id}>
+                    <strong>
+                      {e.kind === "scan"
+                        ? e.duplicate
+                          ? "Repeat scan"
+                          : "Scanned"
+                        : e.kind}
+                    </strong>{" "}
+                    {e.tracking_id || ""}
+                    <span>
+                      {e.actor_name} · {when(e.created_at)} IST
+                    </span>
+                  </div>
+                ))}
+              {view.events.length > 100 && (
+                <small>
+                  Latest 100 events shown. All scan records remain saved.
+                </small>
+              )}
+            </details>
+          </section>
+        </>
+      )}
+      {busy && (
+        <div className={styles.busy} role="status">
+          <RefreshCw size={16} />
+          {busy}…
+        </div>
+      )}
+    </main>
+  );
+}
+function PackageDetail({ tid, station }: { tid: string; station: string }) {
+  const [data, setData] = useState<any>(null),
+    [error, setError] = useState("");
+  useEffect(() => {
+    const controller = new AbortController();
+    fetch(
+      `/api/ops-pulse/tracking-lookup?trackingId=${encodeURIComponent(tid)}&stationCode=${encodeURIComponent(station)}`,
+      { signal: controller.signal, cache: "no-store" },
+    )
+      .then(async (r) => {
+        const d = await r.json();
+        if (!r.ok || d.status === "not_found")
+          throw Error(
+            d.error || "Live details unavailable. The scan remains saved.",
+          );
+        setData(d);
+      })
+      .catch((e) => {
+        if (e.name !== "AbortError") setError(e.message);
+      });
+    return () => controller.abort();
+  }, [tid, station]);
+  if (error) return <p className={styles.warning}>{error}</p>;
+  if (!data) return <p>Loading shipment details…</p>;
+  return (
+    <div className={styles.detail}>
+      <dl>
+        {[
+          ["Customer", data.customerName],
+          ["Contents", data.itemDescription],
+          [
+            "Shipment value",
+            data.orderAmount == null ? null : money(data.orderAmount),
+          ],
+          ["Current status", data.packageStatus],
+          [
+            "Last update",
+            data.lastUpdatedTime ? when(data.lastUpdatedTime) : null,
+          ],
+          ["Associate", data.driverName],
+        ].map(([k, v]) => (
+          <div key={k}>
+            <dt>{k}</dt>
+            <dd>{v || "Not provided by source"}</dd>
+          </div>
+        ))}
+      </dl>
+      <details>
+        <summary>Shipment history</summary>
+        {(data.history || []).map((h: any, i: number) => (
+          <p key={i}>
+            {when(h.time)} · {h.state} · {h.reasonCode || ""} · {h.scanBy || ""}
+          </p>
+        ))}
+      </details>
+    </div>
+  );
+}
