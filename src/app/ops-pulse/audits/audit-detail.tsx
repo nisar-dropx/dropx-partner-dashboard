@@ -985,6 +985,8 @@ export function AuditDetail({
             {type?.shipment_reconciliation_enabled ? (
               inspection ? (
                 <ShipmentInspection
+                  auditId={audit.id}
+                  savedSource={inspection.source}
                   onDifferences={setDifferenceKeys}
                   restoredNotes={restoredNotes}
                   lists={inspection.lists}
@@ -1301,6 +1303,7 @@ export function AuditDetail({
             workspace={workspace}
             canManage={canManage}
             lists={inspection?.lists || null}
+            source={inspection?.source || null}
           />
         )}
         <aside className={styles.timeline}>
@@ -1975,7 +1978,9 @@ function SavedAudit({
   workspace,
   canManage,
   lists,
+  source,
 }: {
+  source: import("@/lib/ops-pulse/physical-audit-policy").ShipmentAuditSource | null;
   audit: StationAudit;
   workspace: StationAuditWorkspace;
   canManage: boolean;
@@ -2220,13 +2225,14 @@ function SavedAudit({
           <summary>
             Shipment lists{" "}
             <span>
-              {lists.expected.length} ERP · {lists.scanned.length} physical
+              {lists.expected.length} expected · {lists.scanned.length} available
             </span>
           </summary>
           <div className={styles.sectionBody}>
+            {source && <div className={styles.scanSource}><strong>Verified shipment scan · {source.station}</strong><p>{source.auditor} · completed {new Date(source.completedAt).toLocaleString("en-IN", {timeZone:"Asia/Kolkata"})} IST</p><p>{source.custody} custody / source records · {source.movements} movements · {source.labels} label issues</p><a href={`/physical-audit?audit=${source.id}`}>Open scan evidence</a></div>}
             <div className={styles.twoCol}>
               <label className={styles.inputLabel}>
-                ERP ageing
+                Expected shipments
                 <textarea readOnly rows={8} value={lists.expected.join("\n")} />
               </label>
               <label className={styles.inputLabel}>

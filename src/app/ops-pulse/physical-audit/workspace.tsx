@@ -14,6 +14,7 @@ import {
 import {
   stockSummary,
   validScannerBurst,
+  validScannerTerminator,
   custodyLabel,
   type StockItem,
   type StockCapture,
@@ -77,9 +78,15 @@ async function api(body: unknown) {
 export function PhysicalAuditWorkspace({
   stations,
   readOnly,
+  initialAuditId,
+  onCompleted,
+  onQueueChange,
 }: {
   stations: EddStationOption[];
   readOnly: boolean;
+  initialAuditId?: string;
+  onCompleted?: (id: string) => void;
+  onQueueChange?: (count: number) => void;
 }) {
   const [station, setStation] = useState(stations[0]?.code || ""),
     [view, setView] = useState<AuditView | null>(null),
@@ -100,6 +107,7 @@ export function PhysicalAuditWorkspace({
     [photo, setPhoto] = useState<File | null>(null),
     [photoNote, setPhotoNote] = useState(""),
     [remarks, setRemarks] = useState("");
+  const [scannerFocused, setScannerFocused] = useState(false);
   const [notify, setNotify] = useState(false),
     [acknowledgeCustody, setAcknowledgeCustody] = useState(false),
     [detailed, setDetailed] = useState(false),
@@ -117,12 +125,17 @@ export function PhysicalAuditWorkspace({
     const r = await fetch(endpoint, { cache: "no-store" });
     const d = await r.json();
     if (!r.ok) throw Error(d.error);
-    setHistory(d.audits || []);
+    setHistory(
+      (d.audits || []).filter((a: any) =>
+        stations.some((s) => s.code === a.station_code),
+      ),
+    );
   };
   const reload = async (id: string) => {
     const r = await fetch(`${endpoint}?id=${id}`, { cache: "no-store" }),
       d = await r.json();
     if (!r.ok) throw Error(d.error);
+    d.canEdit = d.canEdit && !readOnly;
     setView(d);
     return d;
   };
@@ -217,15 +230,26 @@ export function PhysicalAuditWorkspace({
       );
     }
     void loadHistory().catch((e) => setError(e.message));
-    const requested = new URLSearchParams(window.location.search).get("audit");
+    const requested =
+      initialAuditId ??
+      new URLSearchParams(window.location.search).get("audit");
     if (requested) void openAudit(requested);
     return () => exportAbort.current?.abort();
   }, []);
+  useEffect(() => {
+    onQueueChange?.(queueCount);
+  }, [queueCount, onQueueChange]);
   useEffect(() => {
     setFacts({});
     setAges([]);
     setAcknowledgeCustody(false);
     setNotify(false);
+    setRemarks("");
+    setShowClose(false);
+    setShowPhoto(false);
+    setPhoto(null);
+    setPhotoNote("");
+    setNotice("");
     if (!view) return;
     const controller = new AbortController();
     fetch(`${endpoint}/evidence?id=${view.audit.id}`, {
@@ -257,24 +281,32 @@ export function PhysicalAuditWorkspace({
     if (!view?.canEdit || !scanReady || busy) return;
     let buffer = "",
       times: number[] = [];
+    const reset = () => {
+      buffer = "";
+      times = [];
+    };
     const key = (e: KeyboardEvent) => {
       if (
         !e.isTrusted ||
         e.ctrlKey ||
         e.metaKey ||
         e.altKey ||
+        document.activeElement !== scanZone.current ||
         (e.target instanceof Element &&
           e.target.closest("input,textarea,select,[contenteditable=true]"))
-      )
+      ) {
+        reset();
         return;
+      }
       if (e.key === "Enter") {
         if (!buffer) return;
         e.preventDefault();
         const tid = buffer.toUpperCase(),
-          gaps = times.slice(1).map((t, i) => t - times[i]);
+          gaps = times.slice(1).map((t, i) => t - times[i]),
+          validEnd = validScannerTerminator(times.at(-1), performance.now());
         buffer = "";
         times = [];
-        if (!validScannerBurst(tid, gaps)) {
+        if (!validEnd || !validScannerBurst(tid, gaps)) {
           setError(
             "Scan the barcode continuously with Enter suffix. Manual entry is disabled.",
           );
@@ -308,7 +340,15 @@ export function PhysicalAuditWorkspace({
       times.push(now);
     };
     document.addEventListener("keydown", key);
-    return () => document.removeEventListener("keydown", key);
+    document.addEventListener("focusin", reset);
+    document.addEventListener("paste", reset);
+    window.addEventListener("blur", reset);
+    return () => {
+      document.removeEventListener("keydown", key);
+      document.removeEventListener("focusin", reset);
+      document.removeEventListener("paste", reset);
+      window.removeEventListener("blur", reset);
+    };
   }, [view?.audit.id, view?.canEdit, scanReady, busy]);
   const scans = view?.events.filter((e) => e.kind === "scan") || [],
     summary = useMemo(() => stockSummary(view?.items || [], scans), [view]);
@@ -410,17 +450,17 @@ export function PhysicalAuditWorkspace({
     );
     setError("");
     try {
-      setView(
-        await api({
-          action: name,
-          id: view.audit.id,
-          remarks,
-          notify,
-          acknowledgeCustody,
-        }),
-      );
+      const result = await api({
+        action: name,
+        id: view.audit.id,
+        remarks,
+        notify,
+        acknowledgeCustody,
+      });
+      setView(result);
       setShowClose(false);
       await loadHistory();
+      if (name === "complete") onCompleted?.(view.audit.id);
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -535,24 +575,11 @@ export function PhysicalAuditWorkspace({
               Refresh
             </button>
           </div>
-          {history.length ? (
-            history.map((a) => (
-              <button
-                className={styles.historyRow}
-                key={a.id}
-                disabled={Boolean(busy) || queueCount > 0}
-                onClick={() => void openAudit(a.id)}
-              >
-                <strong>{a.station_code}</strong>
-                <span>
-                  {a.created_by_name} · {when(a.created_at)} IST
-                </span>
-                <span className={styles.chip}>{a.status}</span>
-              </button>
-            ))
-          ) : (
-            <p>No audits in your station scope.</p>
-          )}
+          <AuditHistory
+            rows={history}
+            disabled={Boolean(busy) || queueCount > 0}
+            onOpen={(id) => void openAudit(id)}
+          />
         </section>
       )}
       {!view ? (
@@ -595,6 +622,26 @@ export function PhysicalAuditWorkspace({
             Includes fresh receipts, inducted shipments, holds and returns.
             Source errors block the audit; they never become zero shipments.
           </small>
+          {history
+            .filter(
+              (a) => a.station_code === station && a.status === "scanning",
+            )
+            .map((a) => (
+              <div className={styles.resume} key={a.id}>
+                <div>
+                  <strong>Audit already in progress</strong>
+                  <small>
+                    {a.created_by_name} · {when(a.created_at)} IST
+                  </small>
+                </div>
+                <button
+                  disabled={Boolean(busy)}
+                  onClick={() => void openAudit(a.id)}
+                >
+                  Resume / view audit
+                </button>
+              </div>
+            ))}
           {preflight && (
             <div className={styles.preflight}>
               <h3>Custody before counting</h3>
@@ -689,8 +736,14 @@ export function PhysicalAuditWorkspace({
             <div className={styles.stats}>
               {[
                 ["Expected", summary.expected],
-                ["Scanned", summary.matched],
-                ["Pending", summary.missing.length],
+                ["Available · scanned", summary.scanned],
+                ["Matched", summary.matched],
+                [
+                  view.audit.status === "scanning"
+                    ? "Still to scan"
+                    : "Missing",
+                  summary.missing.length,
+                ],
                 ["Extra", summary.extra.length],
                 ["Label issues", labels.length],
               ].map(([label, value]) => (
@@ -707,20 +760,47 @@ export function PhysicalAuditWorkspace({
                 )}
               </div>
             </div>
+            <div className={styles.progressRow}>
+              <progress
+                max={Math.max(1, summary.expected)}
+                value={summary.matched}
+                aria-label="Expected shipments scanned"
+              />
+              <small>
+                {summary.matched} / {summary.expected} expected parcels scanned
+                · {scans.filter((e) => e.duplicate).length} duplicate scans
+                ignored
+              </small>
+            </div>
+            {!view.canEdit && view.audit.status === "scanning" && (
+              <p className={styles.warning}>
+                Viewing {view.audit.created_by_name}’s audit. Only the assigned
+                auditor can scan.
+              </p>
+            )}
             {view.canEdit && (
               <div
                 ref={scanZone}
                 tabIndex={0}
-                onClick={() => scanZone.current?.focus()}
+                onClick={(e) => {
+                  if (!(e.target as Element).closest("button"))
+                    scanZone.current?.focus();
+                }}
+                onFocus={(e) =>
+                  setScannerFocused(e.target === scanZone.current)
+                }
+                onBlur={() => setScannerFocused(false)}
                 className={styles.scanner}
                 onPaste={(e) => e.preventDefault()}
               >
                 <Barcode size={26} />
                 <div>
                   <strong>
-                    {scanReady
-                      ? "Click here & scan a shipment"
-                      : "Scanner paused"}
+                    {!scanReady
+                      ? "Scanner paused"
+                      : scannerFocused
+                        ? "Scanner ready · scan now"
+                        : "Click here to activate scanner"}
                   </strong>
                   <small>
                     USB / Bluetooth · Enter suffix · no typing or paste
@@ -791,7 +871,7 @@ export function PhysicalAuditWorkspace({
             <div className={styles.toolbar}>
               <input
                 aria-label="Search shipments"
-                placeholder="Search tracking ID or state"
+                placeholder="Search list only · does not scan"
                 value={query}
                 onChange={(e) => {
                   setQuery(e.target.value);
@@ -961,6 +1041,23 @@ export function PhysicalAuditWorkspace({
                 the original list.
               </p>
             )}
+            <div className={styles.reconciliation}>
+              <strong>
+                Expected {summary.expected} = matched {summary.matched} +
+                missing {summary.missing.length}
+              </strong>
+              <span>
+                Available {summary.scanned} = matched {summary.matched} + extra{" "}
+                {summary.extra.length}
+              </span>
+              <small>
+                {view.custody.length} custody / source records tracked
+                separately ·{" "}
+                {queueCount
+                  ? `${queueCount} scans not yet saved`
+                  : "All device scans saved"}
+              </small>
+            </div>
             {lastCheck?.data.changes.moved.length > 0 && (
               <details>
                 <summary>View movement exceptions</summary>
@@ -1120,6 +1217,146 @@ export function PhysicalAuditWorkspace({
         </div>
       )}
     </main>
+  );
+}
+function AuditHistory({
+  rows,
+  disabled,
+  onOpen,
+}: {
+  rows: any[];
+  disabled: boolean;
+  onOpen: (id: string) => void;
+}) {
+  const [search, setSearch] = useState("");
+  const [stations, setStations] = useState<string[]>([]);
+  const [states, setStates] = useState<string[]>([]);
+  const [page, setPage] = useState(1);
+  const [oldest, setOldest] = useState(false);
+  const searched = rows.filter((r) =>
+    `${r.station_code} ${r.created_by_name} ${r.status}`
+      .toLowerCase()
+      .includes(search.trim().toLowerCase()),
+  );
+  const stationChoices = [
+    ...new Set([
+      ...stations,
+      ...searched
+        .filter((r) => !states.length || states.includes(r.status))
+        .map((r) => r.station_code),
+    ]),
+  ].sort();
+  const stateChoices = [
+    ...new Set([
+      ...states,
+      ...searched
+        .filter((r) => !stations.length || stations.includes(r.station_code))
+        .map((r) => r.status),
+    ]),
+  ].sort();
+  const filtered = searched
+    .filter(
+      (r) =>
+        (!stations.length || stations.includes(r.station_code)) &&
+        (!states.length || states.includes(r.status)),
+    )
+    .sort(
+      (a, b) => (oldest ? 1 : -1) * a.created_at.localeCompare(b.created_at),
+    );
+  const current = Math.min(page, Math.max(1, Math.ceil(filtered.length / 10)));
+  return (
+    <>
+      <div className={styles.toolbar}>
+        <input
+          aria-label="Search audit history"
+          placeholder="Station or auditor"
+          value={search}
+          onChange={(e) => {
+            setSearch(e.target.value);
+            setPage(1);
+          }}
+        />
+        {(
+          [
+            ["Stations", stationChoices, stations, setStations],
+            ["Status", stateChoices, states, setStates],
+          ] as const
+        ).map(([title, choices, values, setter]) => (
+          <details key={title}>
+            <summary>{title}</summary>
+            {choices.map((choice) => (
+              <label key={choice} className={styles.preference}>
+                <input
+                  type="checkbox"
+                  checked={values.includes(choice)}
+                  onChange={() => {
+                    setter(
+                      values.includes(choice)
+                        ? values.filter((v) => v !== choice)
+                        : [...values, choice],
+                    );
+                    setPage(1);
+                  }}
+                />
+                {choice}
+              </label>
+            ))}
+          </details>
+        ))}
+        <select
+          aria-label="Sort audit history"
+          value={oldest ? "oldest" : "newest"}
+          onChange={(e) => {
+            setOldest(e.target.value === "oldest");
+            setPage(1);
+          }}
+        >
+          <option value="newest">Newest first</option>
+          <option value="oldest">Oldest first</option>
+        </select>
+        <button
+          onClick={() => {
+            setSearch("");
+            setStations([]);
+            setStates([]);
+            setPage(1);
+          }}
+        >
+          Reset
+        </button>
+      </div>
+      {filtered.slice((current - 1) * 10, current * 10).map((a) => (
+        <button
+          className={styles.historyRow}
+          key={a.id}
+          disabled={disabled}
+          onClick={() => onOpen(a.id)}
+        >
+          <strong>{a.station_code}</strong>
+          <span>
+            {a.created_by_name} · {when(a.created_at)} IST
+          </span>
+          <span className={styles.chip}>{a.status}</span>
+        </button>
+      ))}
+      {!filtered.length && <p>No audits match these filters.</p>}
+      <div className={styles.pagination}>
+        <button disabled={current <= 1} onClick={() => setPage(current - 1)}>
+          Previous
+        </button>
+        <span>
+          {filtered.length} audits · page {current} /{" "}
+          {Math.max(1, Math.ceil(filtered.length / 10))}
+        </span>
+        <button
+          disabled={current * 10 >= filtered.length}
+          onClick={() => setPage(current + 1)}
+        >
+          Next
+        </button>
+      </div>
+      <small>Latest 100 audits and active audits in your location scope.</small>
+    </>
   );
 }
 function CustodyList({ rows }: { rows: StockItem[] }) {

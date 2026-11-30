@@ -5,6 +5,12 @@
   color: #1c293e;
   font-size: 13px;
 }
+.resume { display:flex; align-items:center; justify-content:space-between; gap:12px; margin-top:14px; padding:14px; border:1px solid #c8d9ee; border-radius:12px; background:#f3f8ff; }
+.resume small { display:block; margin-top:5px; }
+.progressRow { display:flex; align-items:center; gap:12px; padding:12px 0; flex-wrap:wrap; }
+.progressRow progress { width:180px; height:7px; accent-color:#168766; }
+.reconciliation { display:grid; gap:6px; border:1px solid #dbe7f1; background:#f6f9fd; border-radius:10px; padding:12px; margin:12px 0; }
+.scanner:focus { outline:3px solid #168766; outline-offset:3px; }
 .preference { display:flex; align-items:center; gap:8px; margin:12px 0; font-size:12px; }
 .custody { margin-top:12px; }
 .custodyRow { border-bottom:1px solid #e6ebf2; padding:10px 0; }

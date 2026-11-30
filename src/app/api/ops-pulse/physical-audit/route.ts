@@ -49,7 +49,26 @@ export async function GET(request: Request) {
       .order("created_at", { ascending: false })
       .limit(100);
     if (q.error) throw Error(q.error.message);
-    return Response.json({ audits: q.data });
+    const active = await access.db
+      .from("ops_physical_audits")
+      .select(
+        "id,station_code,created_at,created_by_name,status,source_at,completed_at",
+      )
+      .eq("company_id", access.auth.companyId!)
+      .in("location_id", allowed)
+      .eq("status", "scanning")
+      .limit(1000);
+    if (active.error) throw Error(active.error.message);
+    return Response.json(
+      {
+        audits: [
+          ...new Map(
+            [...(q.data || []), ...(active.data || [])].map((a) => [a.id, a]),
+          ).values(),
+        ],
+      },
+      { headers: { "cache-control": "no-store" } },
+    );
   } catch (e) {
     return Response.json(
       { error: e instanceof Error ? e.message : "Unable to load audit." },

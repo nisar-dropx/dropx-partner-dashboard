@@ -1806,3 +1806,17 @@
   border-color: #9bd0ad;
   background: #f4fbf6;
 }
+.scanSource { border:1px solid #d5e3ed; background:#f7fafc; padding:14px; border-radius:12px; margin-bottom:14px; display:grid; gap:10px; }
+.scanSource select { max-width:100%; padding:9px; border:1px solid #cad7e4; border-radius:8px; background:white; }
+.scanTotals { display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); gap:8px; }
+.scanTotals span { display:grid; gap:4px; padding:10px; background:white; border-radius:9px; }
+.scanTotals strong { font-size:20px; color:#16334d; }
+.scanTotals small { color:#61718a; }
+.scanException { display:flex; align-items:flex-start; gap:8px; color:#895a18; font-size:12px; }
+.scanOverlay { position:fixed; inset:0; margin:auto; border:0; width:100%; height:100%; max-width:none; max-height:none; background:transparent; padding:16px; }
+.scanOverlay[open] {display:grid; place-items:center;}
+.scanOverlay::backdrop {background:rgba(15,23,42,.5);}
+.scanDialog { width:min(1400px,100%); max-height:96dvh; overflow:auto; background:#f3f6fa; border-radius:16px; box-shadow:0 20px 70px #13243d40; }
+.scanDialogHeader { position:sticky; top:0; z-index:3; background:white; border-bottom:1px solid #dbe3ef; display:flex; justify-content:space-between; gap:12px; align-items:center; padding:12px 18px; }
+.scanDialogHeader button { border:1px solid #cdd8e6; border-radius:9px; padding:9px 12px; background:white; cursor:pointer; }
+@media(max-width:640px) { .scanOverlay {padding:0;} .scanDialog {max-height:100dvh; border-radius:0;} .scanTotals {grid-template-columns:repeat(3,minmax(0,1fr));} }

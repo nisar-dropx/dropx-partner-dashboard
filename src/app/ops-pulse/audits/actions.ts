@@ -63,6 +63,7 @@ import {
   auditTimestamp,
 } from "@/lib/ops-pulse/station-audit-planning";
 import { supabaseAdmin } from "@/lib/supabase-admin";
+import type { ShipmentAuditSource } from "@/lib/ops-pulse/physical-audit-policy";
 
 type ActionResult =
   | { ok: true; message: string }
@@ -70,7 +71,9 @@ type ActionResult =
 const message = (error: unknown): ActionResult => ({
   ok: false,
   message: error instanceof Error ? error.message : "Unable to save the audit.",
-  ...(error instanceof AuditResponsibilityError ? { fieldName: error.issue.fieldName } : {}),
+  ...(error instanceof AuditResponsibilityError
+    ? { fieldName: error.issue.fieldName }
+    : {}),
 });
 const clean = (value: FormDataEntryValue | null | undefined) =>
   String(value ?? "").trim();
@@ -206,7 +209,9 @@ async function draftTarget(auditId: string) {
 }
 function draftFilledFields(payload: string) {
   try {
-    const draft = JSON.parse(payload) as { fields?: Array<{ value?: string; checked?: boolean }> };
+    const draft = JSON.parse(payload) as {
+      fields?: Array<{ value?: string; checked?: boolean }>;
+    };
     if (!Array.isArray(draft.fields)) return 0;
     return draft.fields.filter(
       (field) =>
@@ -237,7 +242,8 @@ export async function saveStationAuditDraft(
         if (draftFilledFields(previous) > 0)
           return {
             ok: true,
-            message: "Kept the earlier draft; an empty form was not written over it.",
+            message:
+              "Kept the earlier draft; an empty form was not written over it.",
           };
       }
     }
@@ -291,7 +297,7 @@ export async function loadAuditInspectionContext(auditId: string) {
     !audit.completed_at
   )
     throw new Error("Audit findings are not available yet.");
-  const [people, lists] = await Promise.all([
+  const [people, lists, source] = await Promise.all([
     auditEmployees(company, audit.location_id),
     db()
       .from("ops_audit_shipment_lists")
@@ -299,12 +305,116 @@ export async function loadAuditInspectionContext(auditId: string) {
       .eq("company_id", company)
       .eq("audit_id", audit.id)
       .maybeSingle(),
+    savedShipmentSource(company, audit.id),
   ]);
   if (lists.error) throw new Error(lists.error.message);
   return {
     people,
     lists: lists.data as { expected: string[]; scanned: string[] } | null,
+    source,
   };
+}
+
+async function savedShipmentSource(
+  companyId: string,
+  auditId: string,
+): Promise<ShipmentAuditSource | null> {
+  const result = await db()
+    .from("ops_station_audit_events")
+    .select("after_data")
+    .eq("company_id", companyId)
+    .eq("audit_id", auditId)
+    .in("event_type", ["submitted", "amended"])
+    .order("created_at", { ascending: false })
+    .order("id", { ascending: false })
+    .limit(1)
+    .maybeSingle();
+  if (result.error) throw Error(result.error.message);
+  return result.data?.after_data?.shipment_reconciliation?.source || null;
+}
+
+async function shipmentSourceContext(auditId: string) {
+  const viewer = await requirePagePermission("station_audits", "access");
+  const companyId = requireCompanyId(viewer);
+  const master = await loadStationAuditMaster(companyId);
+  const authorization = stationAuditScope(viewer, master.programmeSettings);
+  const audit = await readAudit(companyId, auditId, authorization);
+  if (!canManageStationAudits(authorization, master.programmeSettings))
+    throw Error("Shipment reconciliation is available to authorised auditors.");
+  return { authorization, audit, companyId };
+}
+
+/** Only compact headers are loaded until an auditor selects a completed count. */
+export async function listStationShipmentAudits(auditId: string) {
+  const { loadEddStations } = await import("@/lib/ops-pulse/edd-stations");
+  const { companyId, audit } = await shipmentSourceContext(auditId);
+  const result = await db()
+    .from("ops_physical_audits")
+    .select("id,station_code,created_by_name,source_at,completed_at")
+    .eq("company_id", companyId)
+    .eq("location_id", audit.location_id)
+    .eq("status", "completed")
+    .gte("completed_at", new Date(Date.now() - 12 * 3600000).toISOString())
+    .order("completed_at", { ascending: false })
+    .limit(30);
+  if (result.error) throw Error(result.error.message);
+  const stations = await loadEddStations(companyId, [audit.location_id], false);
+  return { audits: result.data || [], stations };
+}
+
+async function verifiedShipmentSource(
+  audit: StationAudit,
+  authorization: AuthorizationContext,
+  companyId: string,
+  sourceId: string,
+  savedSourceId?: string,
+) {
+  const { getPhysicalAudit } =
+    await import("@/lib/ops-pulse/physical-audit-server");
+  const { shipmentAuditReconciliation } =
+    await import("@/lib/ops-pulse/physical-audit-policy");
+  if (!/^[0-9a-f-]{36}$/i.test(sourceId))
+    throw Error("Choose a valid shipment audit.");
+  const header = await db()
+    .from("ops_physical_audits")
+    .select("station_code")
+    .eq("id", sourceId)
+    .eq("company_id", companyId)
+    .eq("location_id", audit.location_id)
+    .maybeSingle();
+  if (header.error) throw Error(header.error.message);
+  if (!header.data)
+    throw Error("Shipment audit is unavailable for this station.");
+  const code = header.data.station_code;
+  const view = await getPhysicalAudit(sourceId, {
+    auth: authorization,
+    db: db(),
+    stations: [
+      { code, locationId: audit.location_id, label: code, name: code },
+    ],
+  });
+  return shipmentAuditReconciliation(view, {
+    companyId,
+    locationId: audit.location_id,
+    savedSourceId,
+    startedAt: audit.started_at,
+  });
+}
+
+export async function loadStationShipmentAudit(
+  auditId: string,
+  sourceId: string,
+) {
+  const { companyId, audit, authorization } =
+    await shipmentSourceContext(auditId);
+  const saved = await savedShipmentSource(companyId, auditId);
+  return verifiedShipmentSource(
+    audit,
+    authorization,
+    companyId,
+    sourceId,
+    saved?.id,
+  );
 }
 
 /** Station figures shown at the top of an audit, for the people who run audits. */
@@ -326,9 +436,8 @@ export async function loadAuditSnapshot(auditId: string): Promise<{
       auditId,
       stationAuditScope(viewer, master.programmeSettings),
     );
-    const { loadAuditStationSnapshot } = await import(
-      "@/lib/ops-pulse/station-audit-snapshot"
-    );
+    const { loadAuditStationSnapshot } =
+      await import("@/lib/ops-pulse/station-audit-snapshot");
     return {
       ok: true,
       message: "",
@@ -346,7 +455,8 @@ export async function scheduleStationAudit(
   formData: FormData,
 ): Promise<ActionResult> {
   try {
-    const { authorization, own, companyId, master } = await assertManager("add");
+    const { authorization, own, companyId, master } =
+      await assertManager("add");
     const { date, time } = auditDateTime(
       clean(formData.get("scheduled_date")),
       clean(formData.get("scheduled_time")),
@@ -449,7 +559,11 @@ export async function rescheduleStationAudit(
     const originalDay = auditDay(audit.scheduled_for);
     const unscheduled = isUnscheduledAudit(audit);
     const earlier = date < originalDay;
-    if (!unscheduled && !earlier && date.slice(0, 7) !== originalDay.slice(0, 7))
+    if (
+      !unscheduled &&
+      !earlier &&
+      date.slice(0, 7) !== originalDay.slice(0, 7)
+    )
       throw new Error(
         "A planned audit can be postponed only within its month. Earlier dates are allowed.",
       );
@@ -599,7 +713,8 @@ export async function startStationAudit(
   formData: FormData,
 ): Promise<StartResult> {
   try {
-    const { authorization, own, companyId, master } = await assertManager("add");
+    const { authorization, own, companyId, master } =
+      await assertManager("add");
     const settings = master.programmeSettings;
     const anyStation = canAssignAnyStation(own, settings);
     const locationId = clean(formData.get("location_id"));
@@ -730,15 +845,17 @@ export async function requestCrossAudit(
       throw new Error("Choose a station that can be audited.");
     if (!master.auditTypes.some((t) => t.id === auditTypeId && t.is_active))
       throw new Error("Choose an active audit type from Audit Master.");
-    const saved = await db().from("ops_station_audit_requests").insert({
-      company_id: companyId,
-      location_id: locationId,
-      audit_type_id: auditTypeId,
-      requested_by: own.userId,
-      requested_name: own.fullName || own.email,
-      preferred_date: preferred || null,
-      reason,
-    });
+    const saved = await db()
+      .from("ops_station_audit_requests")
+      .insert({
+        company_id: companyId,
+        location_id: locationId,
+        audit_type_id: auditTypeId,
+        requested_by: own.userId,
+        requested_name: own.fullName || own.email,
+        preferred_date: preferred || null,
+        reason,
+      });
     if (saved.error?.code === "23505")
       throw new Error(
         "You already have an open request for this station and audit type.",
@@ -893,7 +1010,9 @@ export async function changeStationAudit(
     let source = isUnscheduledAudit(audit) ? "unscheduled" : "manual";
     let typeName = "";
     if (typeChanged) {
-      const type = master.auditTypes.find((t) => t.id === typeId && t.is_active);
+      const type = master.auditTypes.find(
+        (t) => t.id === typeId && t.is_active,
+      );
       if (!type)
         throw new Error("Choose an active audit type from Audit Master.");
       typeName = type.name;
@@ -964,7 +1083,8 @@ export async function changeStationAudit(
     });
     if (changed.error && isAuditSchemaPending(changed.error)) {
       // Before the database update, an in-scope reassignment still works as it did.
-      if (typeChanged || crossStation) throw new Error(auditSchemaPendingMessage);
+      if (typeChanged || crossStation)
+        throw new Error(auditSchemaPendingMessage);
       const legacy = await db().rpc("manage_station_audit", {
         p_company_id: companyId,
         p_audit_id: audit.id,
@@ -1242,12 +1362,13 @@ export async function submitStationAudit(
     const hasFeedback =
       Boolean(
         clean(formData.get("overall_summary")) ||
-          clean(formData.get("manager_summary")) ||
-          clean(formData.get("evidence_caption")),
+        clean(formData.get("manager_summary")) ||
+        clean(formData.get("evidence_caption")),
       ) ||
       responses.some((row) => Boolean(row.remarks)) ||
       Array.from(formData.keys()).some(
-        (key) => key.startsWith("check_note_") && Boolean(clean(formData.get(key))),
+        (key) =>
+          key.startsWith("check_note_") && Boolean(clean(formData.get(key))),
       );
     const attachedCount = number(formData.get("attached_evidence_count")) ?? 0;
     const hasFileEvidence =
@@ -1267,14 +1388,49 @@ export async function submitStationAudit(
         ? null
         : videoUrl || null;
     let shipments = parseShipments(clean(formData.get("shipments_json")));
-    let reconciliation: { expected: string[]; scanned: string[] } | null = null;
+    let reconciliation: {
+      expected: string[];
+      scanned: string[];
+      source?: ShipmentAuditSource;
+    } | null = null;
     if (type.shipment_reconciliation_enabled) {
       if (clean(formData.get("shipment_scan_confirmed")) !== "yes")
         throw new Error(
           "Confirm that the ERP list and physical scan are complete (including zero shipments).",
         );
-      const expected = parseAuditTids(clean(formData.get("expected_tids"))).ids;
-      const scanned = parseAuditTids(clean(formData.get("scanned_tids"))).ids;
+      const savedSource = await savedShipmentSource(companyId, audit.id);
+      const sourceId = clean(formData.get("physical_audit_id"));
+      if (clean(formData.get("shipment_source_mode")) === "scan" && !sourceId)
+        throw Error("Complete or select a shipment scan audit first.");
+      if (savedSource && sourceId !== savedSource.id)
+        throw Error(
+          "Keep the linked shipment audit when amending this report.",
+        );
+      const linked = sourceId
+        ? await verifiedShipmentSource(
+            audit,
+            authorization,
+            companyId,
+            sourceId,
+            savedSource?.id,
+          )
+        : null;
+      if (
+        linked &&
+        (linked.source.custody ||
+          linked.source.labels ||
+          linked.source.movements) &&
+        clean(formData.get("shipment_source_acknowledged")) !== "yes"
+      )
+        throw Error(
+          "Acknowledge the linked audit's custody, movement and label exceptions.",
+        );
+      const expected =
+        linked?.expected ||
+        parseAuditTids(clean(formData.get("expected_tids"))).ids;
+      const scanned =
+        linked?.scanned ||
+        parseAuditTids(clean(formData.get("scanned_tids"))).ids;
       const comparison = compareAuditTids(expected, scanned);
       let notes: Record<string, string>;
       try {
@@ -1282,13 +1438,17 @@ export async function submitStationAudit(
       } catch {
         throw new Error("Invalid shipment remarks.");
       }
-      reconciliation = { expected, scanned };
+      reconciliation = {
+        expected,
+        scanned,
+        ...(linked ? { source: linked.source } : {}),
+      };
       shipments = [
         ...comparison.missing.map((trackingId) => ({
           trackingId,
           discrepancyCode: "missing",
           physicalStatusCode: "not_found",
-          systemStatusCode: "in_ageing",
+          systemStatusCode: linked ? "expected_at_station" : "in_ageing",
           remarks: String(notes[trackingId] || ""),
           requiredAction:
             "Station to investigate and respond with shipment status and remarks.",
@@ -1298,7 +1458,7 @@ export async function submitStationAudit(
           trackingId,
           discrepancyCode: "excess",
           physicalStatusCode: "found",
-          systemStatusCode: "not_in_ageing",
+          systemStatusCode: linked ? "outside_audit_baseline" : "not_in_ageing",
           remarks: String(notes[trackingId] || ""),
           requiredAction:
             "Station to identify the excess shipment and confirm its system connection.",
@@ -1806,7 +1966,11 @@ export async function manageAuditAssignment(
       );
       const reach = anyStation
         ? (
-            await loadAuditStations(companyId, allStations, master.programmeSettings)
+            await loadAuditStations(
+              companyId,
+              allStations,
+              master.programmeSettings,
+            )
           ).map((station) => station.id)
         : [audit.location_id];
       const choices = await loadAuditAssignees(

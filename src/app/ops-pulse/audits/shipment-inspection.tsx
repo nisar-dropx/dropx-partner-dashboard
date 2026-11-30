@@ -1,5 +1,14 @@
 "use client";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import dynamic from "next/dynamic";
+import { listStationShipmentAudits, loadStationShipmentAudit } from "./actions";
+import type { ShipmentAuditSource } from "@/lib/ops-pulse/physical-audit-policy";
+const ScannerWorkspace = dynamic(
+  () =>
+    import("../physical-audit/workspace").then((m) => m.PhysicalAuditWorkspace),
+  { ssr: false },
+);
 import {
   compareAuditTids,
   auditDifferencesWorkbook,
@@ -356,11 +365,15 @@ async function saveWorkbook(sheets: AuditSheet[], fileName: string) {
 const plural = (count: number, word: string) =>
   `${count} ${word}${count === 1 ? "" : "s"}`;
 export function ShipmentInspection({
+  auditId,
+  savedSource,
   lists,
   exceptions,
   onDifferences,
   restoredNotes,
 }: {
+  auditId: string;
+  savedSource?: ShipmentAuditSource | null;
   onDifferences?: (keys: string[]) => void;
   /** Observations recovered from a saved draft; merged over what is on screen. */
   restoredNotes?: Record<string, string> | null;
@@ -369,6 +382,63 @@ export function ShipmentInspection({
 }) {
   const [expected, setExpected] = useState((lists?.expected || []).join("\n"));
   const [scanned, setScanned] = useState((lists?.scanned || []).join("\n"));
+  const [source, setSource] = useState(savedSource || null);
+  const [mode, setMode] = useState(savedSource || !lists ? "scan" : "manual");
+  const [sources, setSources] = useState<Awaited<
+    ReturnType<typeof listStationShipmentAudits>
+  > | null>(null);
+  const [sourceBusy, setSourceBusy] = useState(false);
+  const [sourceError, setSourceError] = useState("");
+  const [showScanner, setShowScanner] = useState(false);
+  const [unsavedScans, setUnsavedScans] = useState(0);
+  const scannerDialog = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    if (showScanner) scannerDialog.current?.showModal();
+    else scannerDialog.current?.close();
+  }, [showScanner]);
+  const selectionVersion = useRef(0);
+  async function chooseSource(id: string) {
+    const version = ++selectionVersion.current;
+    setSourceBusy(true);
+    setSourceError("");
+    try {
+      const selected = await loadStationShipmentAudit(auditId, id);
+      if (selectionVersion.current !== version) return;
+      setSource(selected.source);
+      setMode("scan");
+      setExpected(selected.expected.join("\n"));
+      setScanned(selected.scanned.join("\n"));
+      setPage(0);
+      try {
+        localStorage.setItem(`station-audit-scan-source:${auditId}`, id);
+      } catch {}
+    } catch (e) {
+      if (selectionVersion.current === version)
+        setSourceError((e as Error).message);
+    } finally {
+      if (selectionVersion.current === version) setSourceBusy(false);
+    }
+  }
+  async function refreshSources() {
+    setSourceError("");
+    try {
+      setSources(await listStationShipmentAudits(auditId));
+    } catch (e) {
+      setSourceError((e as Error).message);
+    }
+  }
+  useEffect(() => {
+    void refreshSources();
+    if (!savedSource) {
+      try {
+        const id = localStorage.getItem(`station-audit-scan-source:${auditId}`);
+        if (id) void chooseSource(id);
+      } catch {}
+    }
+    return () => {
+      selectionVersion.current++;
+    };
+  }, [auditId]);
   const [scan, setScan] = useState("");
   const [scanNotice, setScanNotice] = useState("");
   const [page, setPage] = useState(0);
@@ -449,7 +519,8 @@ export function ShipmentInspection({
       // The first data sheet that holds tracking IDs is used; the template's
       // guide and sample sheets are never read.
       const sheets = book.SheetNames.filter(
-        (name) => !auditHelpSheet.test(name.trim()) && book.Sheets[name]?.["!ref"],
+        (name) =>
+          !auditHelpSheet.test(name.trim()) && book.Sheets[name]?.["!ref"],
       );
       if (!sheets.length)
         throw new Error(
@@ -589,95 +660,285 @@ export function ShipmentInspection({
   return (
     <section className={styles.section} style={{ marginTop: 12 }}>
       <div className={styles.sectionHeader}>
-        Shipment reconciliation{" "}
-        <span>ERP ageing → physical scan → missing / excess</span>
+        Shipment reconciliation <span>Expected · available · differences</span>
       </div>
       <div className={styles.sectionBody}>
-        <p className={styles.checkHelp}>
-          Paste tracking IDs or upload an Excel or CSV file for either list.
-          Scan every physical shipment; duplicate TIDs count once. Counts and
-          differences are calculated automatically. A Reason column in the
-          file fills the observation for that shipment.{" "}
-          <button
-            type="button"
-            className={styles.textButton}
-            style={{ padding: 0 }}
-            onClick={() => void downloadTemplate()}
-          >
-            Download the Excel template
-          </button>{" "}
-          It includes a column guide and a filled sample.
-        </p>
-        <div className={styles.reconciliationGrid}>
-          <div>
-            <h3>1. ERP ageing · {result.a.ids.length}</h3>
-            <div className={styles.sheetTools}>
-              <SheetButton
-                label="Upload Excel / CSV"
-                onFile={(file) => void importSheet("expected", file)}
-              />
-              <small role="status">{sheetNotice.expected}</small>
-            </div>
-            <textarea
-              aria-label="ERP ageing TIDs"
-              name="expected_tids"
-              rows={10}
-              value={expected}
-              onChange={(e) => {
-                setExpected(e.target.value);
-                setPage(0);
-              }}
-              placeholder="Paste the tracking-ID column, one TID per line"
-            />
-            <small>{result.a.duplicates} duplicate entries ignored</small>
+        <input
+          type="hidden"
+          name="physical_audit_id"
+          value={source?.id || ""}
+        />
+        <input type="hidden" name="shipment_source_mode" value={mode} />
+        <div className={styles.scanSource}>
+          <div className={styles.sheetTools}>
+            <strong>
+              {source ? "Linked shipment scan" : "Use a shipment scan audit"}
+            </strong>
+            {!savedSource && (
+              <>
+                <button
+                  type="button"
+                  className={styles.miniButton}
+                  disabled={sourceBusy || !sources?.stations.length}
+                  onClick={() => setShowScanner(true)}
+                >
+                  Open scanner
+                </button>
+                <button
+                  type="button"
+                  className={styles.miniButton}
+                  onClick={() => void refreshSources()}
+                >
+                  Refresh counts list
+                </button>
+              </>
+            )}
           </div>
-          <div>
-            <h3>2. Physically scanned · {result.b.ids.length}</h3>
-            <div className={styles.sheetTools}>
-              <SheetButton
-                label="Upload Excel / CSV"
-                onFile={(file) => void importSheet("scanned", file)}
-              />
-              <small role="status">{sheetNotice.scanned}</small>
-            </div>
-            <div className={styles.scanInput}>
-              <input
-                aria-label="Scan physical shipment"
-                value={scan}
-                onChange={(e) => setScan(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") {
-                    e.preventDefault();
-                    addScan();
-                  }
-                }}
-                placeholder="Scan barcode, then Enter"
-                autoComplete="off"
-              />
+          {!savedSource && (
+            <select
+              aria-label="Completed shipment audit"
+              disabled={sourceBusy}
+              value={source?.id || ""}
+              onChange={(e) => {
+                if (e.target.value) void chooseSource(e.target.value);
+              }}
+            >
+              <option value="">Choose a completed scan · last 12 hours</option>
+              {source && !sources?.audits.some((a) => a.id === source.id) && (
+                <option value={source.id}>
+                  {source.auditor} · {source.completedAt}
+                </option>
+              )}
+              {sources?.audits.map((a) => (
+                <option key={a.id} value={a.id}>
+                  {a.created_by_name} ·{" "}
+                  {new Date(a.completed_at).toLocaleString("en-IN", {
+                    timeZone: "Asia/Kolkata",
+                  })}{" "}
+                  IST
+                </option>
+              ))}
+            </select>
+          )}
+          {sourceBusy && <p role="status">Loading verified scan counts…</p>}
+          {sourceError && <p role="alert">{sourceError}</p>}
+          {source ? (
+            <>
+              <div className={styles.scanTotals}>
+                {[
+                  ["Expected", source.expected],
+                  ["Available", source.available],
+                  ["Matched", source.matched],
+                  ["Missing", source.missing],
+                  ["Extra", source.extra],
+                ].map(([label, value]) => (
+                  <span key={label}>
+                    <small>{label}</small>
+                    <strong>{value}</strong>
+                  </span>
+                ))}
+              </div>
+              <small>
+                {source.auditor} · closed{" "}
+                {new Date(source.completedAt).toLocaleString("en-IN", {
+                  timeZone: "Asia/Kolkata",
+                })}{" "}
+                IST · counts locked to scan evidence
+              </small>
+              {Boolean(source.custody || source.movements || source.labels) && (
+                <label className={styles.scanException} key={source.id}>
+                  <input
+                    type="checkbox"
+                    name="shipment_source_acknowledged"
+                    value="yes"
+                    required
+                  />
+                  Acknowledge {source.custody} custody / source records ·{" "}
+                  {source.movements} movements · {source.labels} label issues.
+                  These are not a clean shipment clearance.
+                </label>
+              )}
+              <details>
+                <summary>View source audit & scan history</summary>
+                <button
+                  type="button"
+                  className={styles.miniButton}
+                  onClick={() => setShowScanner(true)}
+                >
+                  View linked audit
+                </button>
+              </details>
+            </>
+          ) : (
+            <small>
+              Finish the station scan here to fill both counts automatically.{" "}
+              {sources && !sources.audits.length
+                ? "No completed scan in the last 12 hours."
+                : ""}
+            </small>
+          )}
+          {!savedSource && (
+            <button
+              type="button"
+              className={styles.textButton}
+              disabled={sourceBusy}
+              onClick={() => {
+                setMode(mode === "manual" ? "scan" : "manual");
+                setSource(null);
+                setExpected("");
+                setScanned("");
+                try {
+                  localStorage.removeItem(
+                    `station-audit-scan-source:${auditId}`,
+                  );
+                } catch {}
+              }}
+            >
+              {mode === "manual"
+                ? "Use live scanner instead"
+                : "Use legacy ERP lists instead"}
+            </button>
+          )}
+        </div>
+        {showScanner &&
+          sources &&
+          createPortal(
+            <dialog
+              ref={scannerDialog}
+              className={styles.scanOverlay}
+              aria-label="Station shipment scan"
+              onCancel={(e) => {
+                e.preventDefault();
+                if (!unsavedScans) {
+                  setShowScanner(false);
+                  void refreshSources();
+                }
+              }}
+            >
+              <div className={styles.scanDialog}>
+                <div className={styles.scanDialogHeader}>
+                  <strong>Shipment audit · station reconciliation</strong>
+                  <button
+                    type="button"
+                    disabled={unsavedScans > 0}
+                    onClick={() => {
+                      setShowScanner(false);
+                      void refreshSources();
+                    }}
+                  >
+                    Back to station audit
+                    {unsavedScans > 0 ? ` · ${unsavedScans} scans saving` : ""}
+                  </button>
+                </div>
+                <ScannerWorkspace
+                  stations={sources.stations}
+                  readOnly={Boolean(savedSource)}
+                  initialAuditId={source?.id || ""}
+                  onQueueChange={setUnsavedScans}
+                  onCompleted={(id) => {
+                    setShowScanner(false);
+                    void chooseSource(id);
+                    void refreshSources();
+                  }}
+                />
+              </div>
+            </dialog>,
+            document.body,
+          )}
+        {mode === "manual" && (
+          <>
+            <p className={styles.checkHelp}>
+              Paste tracking IDs or upload an Excel or CSV file for either list.
+              Scan every physical shipment; duplicate TIDs count once. Counts
+              and differences are calculated automatically. A Reason column in
+              the file fills the observation for that shipment.{" "}
               <button
                 type="button"
-                className={styles.miniButton}
-                onClick={addScan}
+                className={styles.textButton}
+                style={{ padding: 0 }}
+                onClick={() => void downloadTemplate()}
               >
-                Add
-              </button>
-            </div>
-            <small role="status">{scanNotice}</small>
-            <textarea
-              aria-label="Physical scanned TIDs"
-              name="scanned_tids"
-              rows={8}
-              value={scanned}
-              onChange={(e) => {
-                setScanned(e.target.value);
-                setPage(0);
-              }}
-              placeholder="Scanned TIDs appear here; a scanner export can also be pasted"
-            />
-            <small>{result.b.duplicates} duplicate entries ignored</small>
-          </div>
+                Download the Excel template
+              </button>{" "}
+              It includes a column guide and a filled sample.
+            </p>
+          </>
+        )}
+        <div className={styles.reconciliationGrid} hidden={mode === "scan" && !source}
+          style={{gridTemplateColumns: mode === "scan" ? "minmax(0, 1fr)" : undefined, display: mode === "scan" && !source ? "none" : undefined}}>
+          {mode === "manual" && (
+            <>
+              <div>
+                <h3>1. ERP ageing · {result.a.ids.length}</h3>
+                <div className={styles.sheetTools}>
+                  <SheetButton
+                    label="Upload Excel / CSV"
+                    onFile={(file) => void importSheet("expected", file)}
+                  />
+                  <small role="status">{sheetNotice.expected}</small>
+                </div>
+                <textarea
+                  aria-label="ERP ageing TIDs"
+                  name="expected_tids"
+                  rows={10}
+                  value={expected}
+                  onChange={(e) => {
+                    setExpected(e.target.value);
+                    setPage(0);
+                  }}
+                  placeholder="Paste the tracking-ID column, one TID per line"
+                />
+                <small>{result.a.duplicates} duplicate entries ignored</small>
+              </div>
+              <div>
+                <h3>2. Physically scanned · {result.b.ids.length}</h3>
+                <div className={styles.sheetTools}>
+                  <SheetButton
+                    label="Upload Excel / CSV"
+                    onFile={(file) => void importSheet("scanned", file)}
+                  />
+                  <small role="status">{sheetNotice.scanned}</small>
+                </div>
+                <div className={styles.scanInput}>
+                  <input
+                    aria-label="Scan physical shipment"
+                    value={scan}
+                    onChange={(e) => setScan(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        addScan();
+                      }
+                    }}
+                    placeholder="Scan barcode, then Enter"
+                    autoComplete="off"
+                  />
+                  <button
+                    type="button"
+                    className={styles.miniButton}
+                    onClick={addScan}
+                  >
+                    Add
+                  </button>
+                </div>
+                <small role="status">{scanNotice}</small>
+                <textarea
+                  aria-label="Physical scanned TIDs"
+                  name="scanned_tids"
+                  rows={8}
+                  value={scanned}
+                  onChange={(e) => {
+                    setScanned(e.target.value);
+                    setPage(0);
+                  }}
+                  placeholder="Scanned TIDs appear here; a scanner export can also be pasted"
+                />
+                <small>{result.b.duplicates} duplicate entries ignored</small>
+              </div>
+            </>
+          )}
           <div>
-            <h3>3. Differences · {rows.length}</h3>
+            <h3>Differences · {rows.length}</h3>
             <p>
               {result.matched} matched · {result.missing.length} missing ·{" "}
               {result.excess.length} excess
@@ -897,10 +1158,12 @@ export function ShipmentInspection({
             name="shipment_scan_confirmed"
             value="yes"
             required
-            disabled={!!result.error}
+            disabled={
+              !!result.error || sourceBusy || (mode === "scan" && !source)
+            }
           />{" "}
-          I confirm the ERP ageing list and physical scan are complete,
-          including any zero-shipment result.
+          I confirm the expected list and physical scan are complete, including
+          any zero-shipment result.
         </label>
       </div>
     </section>

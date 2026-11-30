@@ -6,7 +6,34 @@ import {
   validScannerBurst,
   validateStockCapture,
   auditOversight, maskAuditTid, shipmentAge, auditFinding, auditEvidenceReusable,
+  shipmentAuditReconciliation, validScannerTerminator,
 } from "./physical-audit-policy.ts";
+test("station reconciliation uses immutable scan evidence, includes extras and ignores duplicate scans", () => {
+ const now=Date.parse("2026-12-01T10:00:00Z");
+ const item=tid=>({tid,kind:"expected",state:"RECEIVED",value:10,updatedAt:null,driverId:null});
+ const view={audit:{id:"source1",company_id:"company",location_id:"location",status:"completed",completed_at:"2026-12-01T09:00:00Z",station_code:"TEST",created_by_name:"Auditor",source_at:"2026-12-01T08:00:00Z",completion:{summary:{expected:999}}},items:[item("1001"),item("1002")],events:[{kind:"scan",tracking_id:"1001"},{kind:"scan",tracking_id:"1001",duplicate:true},{kind:"scan",tracking_id:"1003"},{kind:"label"},{kind:"check",data:{capture:{complete:true,rows:[item("1001"),{...item("1004"),kind:"route"}]},changes:{moved:[item("1002")]}}}]};
+ const target={companyId:"company",locationId:"location"};
+ const linked=shipmentAuditReconciliation(view,target,now);
+ assert.deepEqual(linked.scanned,["1001","1003"]);
+ assert.equal(linked.source.expected,2); assert.equal(linked.source.available,2);
+ assert.equal(linked.source.matched,1); assert.equal(linked.source.missing,1); assert.equal(linked.source.extra,1);
+ assert.equal(linked.source.custody,1); assert.equal(linked.source.movements,1); assert.equal(linked.source.labels,1);
+ assert.throws(()=>shipmentAuditReconciliation(view,{...target,companyId:"other"},now),/station/);
+ assert.throws(()=>shipmentAuditReconciliation(view,{...target,locationId:"other"},now),/station/);
+ for(const status of ["scanning","cancelled"]) assert.throws(()=>shipmentAuditReconciliation({...view,audit:{...view.audit,status}},target,now),/Complete/);
+ assert.throws(()=>shipmentAuditReconciliation(view,target,now+13*3600000),/12 hours/);
+ assert.throws(()=>shipmentAuditReconciliation(view,{...target,startedAt:"2026-12-01T09:00:00Z"},now),/predates/);
+ assert.equal(shipmentAuditReconciliation(view,{...target,startedAt:"2026-12-01T08:15:00Z"},now).source.expected,2);
+ assert.equal(shipmentAuditReconciliation(view,{...target,savedSourceId:"source1"},now+13*3600000).source.id,"source1");
+ assert.throws(()=>shipmentAuditReconciliation({...view,events:[]},target,now),/closing check/);
+});
+test("Enter confirms only a fresh scanner burst", () => {
+ assert.equal(validScannerTerminator(1000,1010),true);
+ assert.equal(validScannerTerminator(1000,1150),true);
+ assert.equal(validScannerTerminator(1000,1151),false);
+ assert.equal(validScannerTerminator(undefined,1010),false);
+ assert.equal(validScannerTerminator(1010,1000),false);
+});
 import {auditViewResponse,auditScanResponse,auditToken} from "./physical-audit-privacy.ts";
 test("temporary Amazon detail failures expire instead of being cached forever",()=>{
  const now=Date.parse("2026-11-30T12:00:00Z");

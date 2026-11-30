@@ -25,6 +25,98 @@ export type ScanEvent = {
   actor_name: string;
   duplicate: boolean;
 };
+export type ShipmentAuditSource = {
+  id: string;
+  station: string;
+  auditor: string;
+  capturedAt: string;
+  completedAt: string;
+  expected: number;
+  available: number;
+  matched: number;
+  missing: number;
+  extra: number;
+  custody: number;
+  movements: number;
+  labels: number;
+};
+
+/** A completed, same-location count is evidence; editable form totals are not. */
+export function shipmentAuditReconciliation(
+  view: { audit: any; items: StockItem[]; events: any[] },
+  target: {
+    companyId: string;
+    locationId: string;
+    savedSourceId?: string;
+    startedAt?: string | null;
+  },
+  now = Date.now(),
+) {
+  const a = view.audit;
+  if (a.company_id !== target.companyId || a.location_id !== target.locationId)
+    throw Error("Choose a shipment audit for this station.");
+  if (a.status !== "completed" || !a.completed_at)
+    throw Error("Complete the shipment scan audit before linking it.");
+  const completed = Date.parse(a.completed_at);
+  if (
+    !Number.isFinite(completed) ||
+    completed > now ||
+    (target.savedSourceId !== a.id && now - completed > 12 * 3600000)
+  )
+    throw Error("Use a shipment audit completed within the last 12 hours.");
+  if (
+    target.savedSourceId !== a.id &&
+    target.startedAt &&
+    Date.parse(a.source_at) < Date.parse(target.startedAt) - 30 * 60000
+  )
+    throw Error(
+      "This count predates the station visit. Start a fresh shipment scan.",
+    );
+  const checks = view.events.filter((e) => e.kind === "check");
+  const check = checks.at(-1);
+  if (!check?.data?.capture?.complete)
+    throw Error("The shipment audit is missing its verified closing check.");
+  const expected = [...new Set(view.items.map((i) => i.tid))];
+  const scanned = [
+    ...new Set<string>(
+      view.events.filter((e) => e.kind === "scan").map((e) => e.tracking_id),
+    ),
+  ];
+  const summary = stockSummary(
+    view.items,
+    scanned.map((tracking_id) => ({ tracking_id })),
+  );
+  const source: ShipmentAuditSource = {
+    id: a.id,
+    station: a.station_code,
+    auditor: a.created_by_name,
+    capturedAt: a.source_at,
+    completedAt: a.completed_at,
+    expected: summary.expected,
+    available: summary.scanned,
+    matched: summary.matched,
+    missing: summary.missing.length,
+    extra: summary.extra.length,
+    custody: check.data.capture.rows.filter(
+      (r: StockItem) => r.kind !== "expected",
+    ).length,
+    movements: check.data.changes?.moved?.length || 0,
+    labels: view.events.filter((e) => e.kind === "label").length,
+  };
+  return { expected, scanned, source };
+}
+
+/** A delayed Enter must not submit a barcode left in the capture buffer. */
+export function validScannerTerminator(
+  lastCharacterAt: number | undefined,
+  now: number,
+) {
+  return (
+    lastCharacterAt !== undefined &&
+    now >= lastCharacterAt &&
+    now - lastCharacterAt <= 150
+  );
+}
 export function stockSummary(
   items: StockItem[],
   scans: Pick<ScanEvent, "tracking_id">[],
