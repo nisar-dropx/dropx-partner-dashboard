@@ -1,0 +1,41 @@
+diff --git a/src/components/payment-process-panel.tsx b/src/components/payment-process-panel.tsx
+index b0339d8..ba438ca 100644
+--- a/src/components/payment-process-panel.tsx
++++ b/src/components/payment-process-panel.tsx
+@@ -510,35 +510,7 @@ export function PaymentProcessPanel({ banks, requests, awaitingDetails, canEdit,
+         </div>
+       </div>
+ 
+-      {awaitingDetails.length ? (
+-        <section className="panel">
+-          <div className="panel-head">
+-            <div>
+-              <h2>Awaiting payout details</h2>
+-              <p className="subtle">Approval is complete. The requesting location must submit the actual amount and bank, UPI or portal details before Finance can process payment.</p>
+-            </div>
+-          </div>
+-          <div className="table-wrap">
+-            <table>
+-              <thead>
+-                <tr><th>Request</th><th>Location</th><th>Payment Head</th><th>Approved estimate</th><th>Status</th><th>Created</th></tr>
+-              </thead>
+-              <tbody>
+-                {awaitingDetails.map((request) => (
+-                  <tr key={request.id}>
+-                    <td><strong>{request.request_no}</strong>{request.initial_approval_bypassed ? <div><span className="status-pill" title="Final approval completed without an earlier initial approval. Informational only.">Initial approval bypassed</span></div> : null}</td>
+-                    <td>{locationLabel(request)}</td>
+-                    <td>{request.payment_head_name ?? "-"}</td>
+-                    <td>Rs {amountValue(request).toLocaleString("en-IN", { maximumFractionDigits: 0 })}</td>
+-                    <td><StatusPill status="Payout details pending" tone="payment-stage-initial" /></td>
+-                    <td>{displayDate(request.created_at)}</td>
+-                  </tr>
+-                ))}
+-              </tbody>
+-            </table>
+-          </div>
+-        </section>
+-      ) : null}
++
+ 
+       <section className="panel">
+         <div className="panel-head">
