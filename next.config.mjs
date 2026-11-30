@@ -26,6 +26,7 @@ const nextConfig = {
     },
     outputFileTracingIncludes: {
       "/api/ops-pulse/physical-audit/export": ["./assets/report-fonts/**/*"],
+      "/api/ops-pulse/physical-audit/reports": ["./assets/report-fonts/**/*"],
       "/api/cron/report-bot": ["./assets/report-fonts/**/*"],
       "/api/ops-pulse/ai-report": ["./assets/report-fonts/**/*"],
       "/api/ops-pulse/store-audits/report/*": ["./assets/report-fonts/**/*"],

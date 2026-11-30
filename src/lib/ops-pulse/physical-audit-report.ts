@@ -7,6 +7,7 @@ import path from "node:path";
 import { stockSummary, custodyLabel } from "./physical-audit-policy.ts";
 import type { AuditData } from "./physical-audit-evidence";
 import { auditShipments } from "./physical-audit-policy.ts";
+import { auditReportDays,auditReportTotals,type AuditReportRow } from "./physical-audit-history.ts";
 const date = (v: unknown) =>
   v
     ? new Date(String(v)).toLocaleString("en-IN", {
@@ -139,7 +140,21 @@ export function physicalAuditWorkbook(
     );
   return book;
 }
-export async function physicalAuditPdf(book: XLSX.WorkBook, detailed: boolean) {
+export function physicalAuditHistoryWorkbook(rows: AuditReportRow[],from: string,to: string) {
+  const book=XLSX.utils.book_new();
+  const append=(name:string,records:Record<string,unknown>[])=>{
+    const sheet=XLSX.utils.json_to_sheet(records); sheet["!autofilter"]={ref:sheet["!ref"]||"A1"};
+    sheet["!cols"]=Object.keys(records[0]||{}).map(()=>({wch:24})); XLSX.utils.book_append_sheet(book,sheet,name);
+  };
+  append("Summary",[{From:from,To:to,Timezone:"IST",...auditReportTotals(rows),
+    Basis:"Completed audits by completion day; open audits by start day. Shipment totals sum completed audits, not unique parcels across audits."}]);
+  append("Daily",auditReportDays(rows));
+  append("Audits",rows.map(r=>({"Audit ID":r.id,Day:r.day,Station:r.station,"Current cluster / AOM":r.cluster,Auditor:r.auditor,
+    Status:r.status,Result:r.result,Started:date(r.createdAt),Completed:date(r.completedAt),Expected:r.expected??"Not completed",
+    Available:r.available??"Not completed",Matched:r.matched??"Not completed",Missing:r.missing??"Not completed",Extra:r.extra??"Not completed","Label issues":r.labels??"Not completed"})));
+  return book;
+}
+export async function physicalAuditPdf(book: XLSX.WorkBook, detailed: boolean, reportSheets?: string[]) {
   const doc = await PDFDocument.create();
   doc.registerFontkit(fontkit);
   doc.setTitle("Physical shipment audit");
@@ -156,7 +171,7 @@ export async function physicalAuditPdf(book: XLSX.WorkBook, detailed: boolean) {
             : /[\u0C80-\u0CFF]/.test(s)
               ? "NotoSansKannada"
               : "NotoSans";
-  const sheets = [
+  const sheets = reportSheets || [
     "Summary",
     "Shipments",
     ...(detailed ? ["Scan trail", "Exceptions", "Source history"] : []),

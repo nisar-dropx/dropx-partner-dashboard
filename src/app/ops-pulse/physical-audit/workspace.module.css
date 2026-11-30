@@ -5,6 +5,28 @@
   color: #1c293e;
   font-size: 13px;
 }
+.segmented {display:inline-flex; gap:4px; padding:4px; background:#e8edf4; border-radius:12px; flex-shrink:0;}
+.segmented button {background:transparent;border:0;}
+.segmented button[aria-pressed=true] {background:#1c293e;color:white;box-shadow:0 2px 5px #17243d20;}
+.reportFilters {display:flex;align-items:center;flex-wrap:wrap;gap:9px;margin:12px 0;}
+.reportFilters>label {display:grid;gap:4px;font-size:11px;color:#61718a;}
+.reportFilters .reportSearch {display:flex;align-items:center;gap:6px;}
+.reportSearch input {min-width:200px;}
+.reportSelect {position:relative;}
+.reportSelect summary {cursor:pointer;border:1px solid #d8e2ee;border-radius:8px;padding:9px 12px;background:white;}
+.reportSelect>div {position:absolute;top:100%;left:0;z-index:8;min-width:220px;max-height:250px;overflow:auto;padding:12px;background:white;box-shadow:0 12px 24px #1c293e25;border:1px solid #d8e2ee;border-radius:9px;}
+.reportSelect label {display:flex;align-items:center;gap:8px;padding:5px;}
+.page .reportSelect label {flex-direction:row;}
+.page .reportSelect input[type=checkbox] {width:auto;flex:0 0 auto;margin:0;}
+.reportChips {display:flex;gap:6px;flex-wrap:wrap;margin:8px 0;}
+.reportChips button {font-size:11px;padding:5px 8px;background:#eff5ff;color:#244974;}
+.reportRow {display:grid;grid-template-columns:minmax(180px,1fr) minmax(220px,1fr) minmax(100px,auto);align-items:center;gap:14px;border-bottom:1px solid #e5ebf3;padding:14px 4px;}
+.reportRow small {display:block;margin-top:5px;}
+.reportCounts {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;font-size:11px;color:#61718a;}
+.reportCounts b {display:block;color:#1c293e;font-size:17px;margin-top:5px;}
+.reportCounts .badNumber {color:#b45309;}
+.reportActions {display:flex;flex-direction:column;align-items:flex-end;gap:5px;}
+@media(max-width:700px){.reportRow{grid-template-columns:1fr;gap:12px}.reportActions{flex-direction:row;justify-content:space-between;align-items:center}.header{flex-wrap:wrap}.reportSelect>div{position:fixed;top:25%;left:16px;right:16px;max-height:55vh}.reportSearch input{min-width:0;max-width:100%}}
 .resume { display:flex; align-items:center; justify-content:space-between; gap:12px; margin-top:14px; padding:14px; border:1px solid #c8d9ee; border-radius:12px; background:#f3f8ff; }
 .resume small { display:block; margin-top:5px; }
 .progressRow { display:flex; align-items:center; gap:12px; padding:12px 0; flex-wrap:wrap; }

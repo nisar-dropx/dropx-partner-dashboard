@@ -35,6 +35,23 @@ test("Enter confirms only a fresh scanner burst", () => {
  assert.equal(validScannerTerminator(1010,1000),false);
 });
 import {auditViewResponse,auditScanResponse,auditToken} from "./physical-audit-privacy.ts";
+import {auditReportRange,auditReportDay,auditReportFilter,auditReportTotals,auditReportDays,emptyAuditReportFilters} from "./physical-audit-history.ts";
+test("report date range includes the full IST day and rejects malformed or excessive ranges",()=>{
+ assert.deepEqual(auditReportRange("2026-11-30","2026-12-01"),{start:"2026-11-29T18:30:00.000Z",end:"2026-12-01T18:30:00.000Z"});
+ assert.equal(auditReportDay("2026-11-30T19:00:00Z"),"2026-12-01");
+ for(const pair of [["2026-02-30","2026-03-01"],["2026-12-01","2026-11-30"],["2024-01-01","2026-01-01"]])assert.throws(()=>auditReportRange(...pair));
+});
+test("report filters are OR within and AND across, and daily totals count completed audits only",()=>{
+ const row={id:"a",station:"A",auditor:"One",auditorId:"one",cluster:"Manager",clusters:["cm1"],day:"2026-11-30",status:"completed",result:"discrepancies",expected:10,available:8,missing:2,extra:0};
+ const rows=[row,{...row,id:"b",station:"B",clusters:["cm2"],auditorId:"two",day:"2026-12-01",status:"scanning",result:"scanning",expected:null,available:null,missing:null},{...row,id:"c",station:"C",clusters:["cm1","cm3"],result:"matched",missing:0,available:10}];
+ const f={...emptyAuditReportFilters(),stations:["A","B"],clusters:["cm1"]};
+ assert.deepEqual(auditReportFilter(rows,f).map(r=>r.id),["a"]);
+ assert.deepEqual(auditReportFilter(rows,f,"stations").map(r=>r.id),["a","c"]);
+ assert.equal(auditReportFilter(rows,{...f,stations:["not-in-scope"]}).length,0);
+ assert.equal(auditReportFilter(rows,{...emptyAuditReportFilters(),search:"manager",statuses:["scanning"]}).length,1);
+ const totals=auditReportTotals(rows);assert.equal(totals.audits,3);assert.equal(totals.completed,2);assert.equal(totals.expected,20);assert.equal(totals.available,18);assert.equal(totals.discrepancies,1);
+ const days=auditReportDays(rows);assert.equal(days[0].day,"2026-12-01");assert.equal(days[0].completed,0);assert.equal(days[1].completed,2);
+});
 test("temporary Amazon detail failures expire instead of being cached forever",()=>{
  const now=Date.parse("2026-11-30T12:00:00Z");
  assert.equal(auditEvidenceReusable(undefined,now),false);

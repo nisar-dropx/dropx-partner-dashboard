@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as XLSX from 'xlsx';
 import {PDFDocument} from 'pdf-lib';
-import {physicalAuditWorkbook,physicalAuditPdf} from './physical-audit-report.ts';
+import {physicalAuditWorkbook,physicalAuditPdf,physicalAuditHistoryWorkbook} from './physical-audit-report.ts';
 import {writeFileSync,mkdirSync} from 'node:fs';
 const rows=Array.from({length:75},(_,i)=>({tid:String(372233440000+i),kind:'expected',state:'RECEIVED',value:i===0?null:125,updatedAt:'2026-11-30T11:00:00Z',driverId:'A123'}));
 const view={audit:{id:'test-preview',station_code:'TEST',status:'completed',source_at:'2026-11-30T11:00:00Z',completed_at:'2026-11-30T12:00:00Z',created_by_name:'Verification fixture',baseline:{rows},completion:{remarks:'Synthetic verification only'}},items:rows,events:[{kind:'scan',tracking_id:rows[0].tid,created_at:'2026-11-30T11:30:00Z',actor_name:'Auditor',data:{},id:'one'},{kind:'scan',tracking_id:rows[0].tid,created_at:'2026-11-30T11:31:00Z',actor_name:'Auditor',duplicate:true,data:{},id:'two'}]};
@@ -15,4 +15,12 @@ test('Excel keeps identifiers as text, numeric values, full scan trail and expli
 test('PDF paginates the full shipment list and embeds report fonts',async()=>{
  const bytes=await physicalAuditPdf(physicalAuditWorkbook(view,[],false),false),doc=await PDFDocument.load(bytes);
  assert.ok(doc.getPageCount()>=3);assert.ok(bytes.length>10000);writeFileSync('.tmp-audit-verification/sample.pdf',bytes);
+});
+test('history exports preserve daily counts, audit provenance and unavailable open-audit counts',async()=>{
+ const rows=[{id:'a',station:'TEST',auditor:'Auditor',cluster:'Manager',day:'2026-12-01',createdAt:'2026-12-01T00:00:00Z',completedAt:null,status:'scanning',result:'scanning',expected:null,available:null,matched:null,missing:null,extra:null,labels:null}];
+ const book=physicalAuditHistoryWorkbook(rows,'2026-12-01','2026-12-01');
+ assert.deepEqual(book.SheetNames,['Summary','Daily','Audits']);
+ const data=XLSX.utils.sheet_to_json(book.Sheets.Audits);assert.equal(data[0].Expected,'Not completed');
+ assert.equal(XLSX.utils.sheet_to_json(book.Sheets.Daily)[0].scanning,1);
+ const bytes=await physicalAuditPdf(book,true,['Summary','Daily','Audits']);assert.ok(bytes.length>1000);
 });
