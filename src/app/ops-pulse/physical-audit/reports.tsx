@@ -286,6 +286,10 @@ export function PhysicalAuditReports({
                 </label>
               ))}
               {!options(key).length && <small>No matching options</small>}
+              <button type="button" onClick={(event) => {
+                const menu = event.currentTarget.closest("details");
+                if (menu) menu.open = false;
+              }}>Done</button>
             </div>
           </details>
         ))}
