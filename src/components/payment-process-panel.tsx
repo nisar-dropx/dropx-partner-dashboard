@@ -131,7 +131,6 @@ function fileTypeForBank(bank: PaymentProcessBank | undefined) {
 type Props = {
   banks: PaymentProcessBank[];
   requests: PaymentProcessRequest[];
-  awaitingDetails: PaymentProcessRequest[];
   canEdit: boolean;
   processAction: (
     previousState: ProcessActionState,
