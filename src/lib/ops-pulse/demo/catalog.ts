@@ -756,6 +756,17 @@ define(
   "Inspect sample access",
 );
 
+define(
+  ["/physical-audit"], "audit",
+  "Compare expected shipments with barcode scans and retain every discrepancy.",
+  ["Shipment", "Source status", "Scan result", "Value"],
+  [
+    ["SAMPLE-TID-101", "Received today", "Matched", "₹450"],
+    ["SAMPLE-TID-102", "Inducted", "Pending scan", "₹800"],
+    ["SAMPLE-TID-103", "Received for FC return", "Label photo required", "₹620"],
+  ], "Review sample shipment",
+);
+
 export function definitionFor(href: string): Definition | undefined {
   return definitions[href];
 }
