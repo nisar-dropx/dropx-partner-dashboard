@@ -213,7 +213,14 @@
 }
 .parcels {
   margin-top: 12px;
+  max-height: 480px;
+  overflow: auto;
+  overscroll-behavior: contain;
 }
+.preference input[role="switch"] { appearance: none; width: 34px; height: 20px; border: 0; border-radius: 20px; background: #cbd5e1; cursor: pointer; flex-shrink: 0; position: relative; }
+.preference input[role="switch"]::before { content: ""; position: absolute; width: 14px; height: 14px; left: 3px; top: 3px; background: white; border-radius: 50%; transition: transform .15s; }
+.preference input[role="switch"]:checked { background: #eb5429; }
+.preference input[role="switch"]:checked::before { transform: translateX(14px); }
 .parcels article {
   border-top: 1px solid #e8edf3;
 }
