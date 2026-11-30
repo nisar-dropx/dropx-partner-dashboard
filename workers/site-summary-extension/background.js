@@ -360,19 +360,23 @@ async function checkStation(tabId, stationCode, storeId) {
     return;
   }
 
-  // "Pending acceptance" = red acceptance time AND no associate assigned yet.
-  // Orders assigned to a picker are accepted even if picking hasn't started (0%).
-  // The banner count confirms this — it only counts unassigned red rows.
+  // Prefer "pending acceptance" (red + unassigned). Only if none, alert assigned
+  // rows that are still over the acceptance SLA ("Acceptance time over 15s SLA").
   const UNASSIGNED = ["Unassigned", "No Idle Associates", ""];
   const isUnassigned = r => !r.associate || UNASSIGNED.includes(r.associate.trim());
+  const thresholdS = Number(CONFIG.ACCEPTANCE_THRESHOLD_S) || 15;
+  const isOverSla = r => {
+    if (r.red === true) return true;
+    if (r.elapsedS == null) return false;
+    const sla = r.slaS != null ? r.slaS : thresholdS;
+    return r.elapsedS > sla;
+  };
   const allRows = data.rows || [];
-  const redRows = allRows.filter(r => r.red === true);
-  const pendingRows = redRows.filter(r => isUnassigned(r));
+  const pendingRows = allRows.filter(r => isOverSla(r) && isUnassigned(r));
   const bannerCount = data.bannerPendingCount ?? null;
 
-
   addLog(`${stationCode}: pending=${pendingRows.length} banner=${bannerCount}`);
-  // Use banner count to catch rows not in DOM (pagination/scroll), pad if needed
+  // Use banner count to catch unassigned rows not in DOM (pagination/scroll)
   let breaching = pendingRows;
   if (bannerCount !== null && bannerCount > pendingRows.length) {
     const extra = bannerCount - pendingRows.length;
@@ -382,6 +386,15 @@ async function checkStation(tabId, stationCode, storeId) {
     }));
     breaching = [...pendingRows, ...synthetic];
   }
+
+  // No pending acceptance → check assigned orders still over SLA
+  if (breaching.length === 0) {
+    breaching = allRows.filter(r => isOverSla(r) && !isUnassigned(r));
+    if (breaching.length) {
+      addLog(`${stationCode}: no pending; ${breaching.length} assigned over ${thresholdS}s SLA`);
+    }
+  }
+
   addLog(`${stationCode}: ${(data.rows||[]).length} orders, ${breaching.length} breaching`);
 
   if (breaching.length === 0) {

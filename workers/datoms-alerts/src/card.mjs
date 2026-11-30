@@ -44,10 +44,13 @@ function toArrayBuffer(buf) {
 }
 
 function resolveFontDir() {
+  // Prefer process.cwd() paths — import.meta.url breaks once Next bundles the worker.
   const candidates = [
+    join(process.cwd(), "workers", "datoms-alerts", "fonts"),
+    join(process.cwd(), "src", "app", "api", "cron", "datoms-alerts"),
     join(process.cwd(), "src", "app", "api", "cron", "dark-store-ppi"),
-    join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "src", "app", "api", "cron", "dark-store-ppi"),
-    join(dirname(fileURLToPath(import.meta.url)), "..", "fonts")
+    join(dirname(fileURLToPath(import.meta.url)), "..", "fonts"),
+    join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "src", "app", "api", "cron", "dark-store-ppi")
   ];
   for (const dir of candidates) {
     try {

@@ -28,3 +28,19 @@ eng.traineddata
 
 # Claude Code project settings
 .claude/
+
+# Local one-off diagnostics / ops probes (do not ship)
+scripts/tmp-*.mjs
+scripts/tmp-*.sql
+scripts/diagnose-*.mjs
+scripts/diagnose_*.sql
+scripts/check-*.mjs
+scripts/render-*.mjs
+scripts/remap-*.mjs
+scripts/verify-cps-*.mjs
+scripts/operations/*before-railway*.json
+scripts/operations/*pilot*.json
+workers/datoms-alerts/.tmp-*.png
+
+# Local WIP migration without matching app rollout yet
+supabase/migrations/20261126145000_edd_station_inventory_work.sql

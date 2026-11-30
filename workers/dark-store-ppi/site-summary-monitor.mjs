@@ -12,7 +12,7 @@
  *   node site-summary-monitor.mjs [--once] [--dry-run] [--store TTB3]
  *
  * Required env (set in .env or environment):
- *   WHATSAPP_WORKER_URL    https://dropx-report-bot.onrender.com
+ *   WHATSAPP_WORKER_URL    https://dropx-report-bot-production.up.railway.app
  *   WHATSAPP_WORKER_TOKEN  rbw_...
  *   SUPABASE_URL / SUPABASE_SERVICE_KEY  (same as fetch.mjs — portal Live Performance)
  *

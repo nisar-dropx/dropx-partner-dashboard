@@ -3,7 +3,7 @@
 
 const CONFIG = {
   // Report Bot worker endpoint + token — fill in config.local.js (not committed)
-  WA_URL:   "https://dropx-report-bot.onrender.com",
+  WA_URL:   "https://dropx-report-bot-production.up.railway.app",
   WA_TOKEN: "",   // set in config.local.js
 
   // TESTING: send ALL alerts to Dark Store Testing group.

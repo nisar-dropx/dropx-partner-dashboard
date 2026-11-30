@@ -36,10 +36,12 @@ const nextConfig = {
       "/api/cron/dark-store-ppi": ["./src/app/api/cron/dark-store-ppi/*.ttf"],
       "/api/cron/datoms-alerts": [
         "./src/app/api/cron/dark-store-ppi/*.ttf",
+        "./src/app/api/cron/datoms-alerts/*.ttf",
         "./workers/datoms-alerts/fonts/*.ttf"
       ],
       "/api/ops-pulse/operations/datoms": [
         "./src/app/api/cron/dark-store-ppi/*.ttf",
+        "./src/app/api/cron/datoms-alerts/*.ttf",
         "./workers/datoms-alerts/fonts/*.ttf"
       ],
     },

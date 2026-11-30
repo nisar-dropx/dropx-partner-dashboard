@@ -315,21 +315,23 @@ async function sendWhatsApp(env, alert, pngBytes, caption) {
   const base = String(env.REPORT_BOT_URL || "").replace(/\/$/, "");
   if (!base || !env.REPORT_BOT_TOKEN) throw new Error("REPORT_BOT_URL / REPORT_BOT_TOKEN not set");
 
-  const image_base64 = Buffer.from(pngBytes).toString("base64");
   const client_ref = await clientRefForAlert(alert.dedupeKey);
+  const payload = pngBytes?.length
+    ? {
+        client_ref,
+        to,
+        image_base64: Buffer.from(pngBytes).toString("base64"),
+        mime: "image/png",
+        caption
+      }
+    : { client_ref, to, text: caption };
   const res = await fetch(`${base}/send`, {
     method: "POST",
     headers: {
       authorization: `Bearer ${env.REPORT_BOT_TOKEN}`,
       "content-type": "application/json"
     },
-    body: JSON.stringify({
-      client_ref,
-      to,
-      image_base64,
-      mime: "image/png",
-      caption
-    })
+    body: JSON.stringify(payload)
   });
   if (!res.ok) {
     const body = await res.text();
@@ -369,7 +371,17 @@ async function tryNotifyWhatsApp(env, alert, { caption, svg } = {}) {
   }
   const resolvedCaption = caption ?? formatCaption(alert);
   const resolvedSvg = svg ?? renderAlertCardSvg(alert);
-  const pngBytes = await renderAlertCardPng(alert);
+  let pngBytes = null;
+  try {
+    pngBytes = await renderAlertCardPng(alert);
+  } catch (cardError) {
+    // Prefer text-only delivery over dropping the L2/L3 war-room alert entirely.
+    console.error(
+      "[datoms-alerts] card render failed; sending caption only:",
+      alert.dedupeKey,
+      cardError instanceof Error ? cardError.message : cardError
+    );
+  }
   const notifiedAt = new Date().toISOString();
   await sendWhatsApp(env, alert, pngBytes, resolvedCaption);
   await supabaseMarkAlertNotified(env, alert.dedupeKey, notifiedAt, {

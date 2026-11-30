@@ -139,9 +139,12 @@ export async function GET(request: Request) {
   }
 
   // --- 5. Fetch active employees + contractors at these locations ---
+  // Match shift-noshow: drop people whose last working day has already passed even if
+  // is_active is still true / lifecycle was never flipped to offboarded.
+  const offboardedStatuses = new Set(["offboarding", "offboarded"]);
   const [empResult, ctrResult] = await Promise.all([
     admin.from("employees")
-      .select("id,employee_code,full_name,biometric_id,location_id")
+      .select("id,employee_code,full_name,biometric_id,location_id,last_working_date,people_lifecycle_status")
       .eq("company_id", companyId)
       .in("location_id", locationIds)
       .eq("is_active", true)
@@ -149,7 +152,7 @@ export async function GET(request: Request) {
       .not("people_lifecycle_status", "in", '("offboarding","offboarded")')
       .limit(5000),
     admin.from("contractors")
-      .select("id,dropx_id,full_name,biometric_id,location_id")
+      .select("id,dropx_id,full_name,biometric_id,location_id,last_working_date,lifecycle_status")
       .eq("company_id", companyId)
       .in("location_id", locationIds)
       .eq("is_active", true)
@@ -161,8 +164,16 @@ export async function GET(request: Request) {
 
   type Person = { id: string; code: string; name: string; biometricId: string | null; locationId: string };
   const activePeople: Person[] = [
-    ...(empResult.data ?? []).map((e) => ({ id: e.id, code: e.employee_code ?? "—", name: e.full_name ?? "Unknown", biometricId: e.biometric_id, locationId: e.location_id as string })),
-    ...(ctrResult.data ?? []).map((c) => ({ id: c.id, code: c.dropx_id ?? "—", name: c.full_name ?? "Unknown", biometricId: c.biometric_id, locationId: c.location_id as string })),
+    ...(empResult.data ?? [])
+      .filter((e) => !(e.last_working_date && e.last_working_date < today))
+      .map((e) => ({ id: e.id, code: e.employee_code ?? "—", name: e.full_name ?? "Unknown", biometricId: e.biometric_id, locationId: e.location_id as string })),
+    ...(ctrResult.data ?? [])
+      .filter((c) => {
+        if (offboardedStatuses.has(c.lifecycle_status ?? "")) return false;
+        if (c.last_working_date && c.last_working_date < today) return false;
+        return true;
+      })
+      .map((c) => ({ id: c.id, code: c.dropx_id ?? "—", name: c.full_name ?? "Unknown", biometricId: c.biometric_id, locationId: c.location_id as string })),
   ];
 
   // --- 6. Load today's punches ---

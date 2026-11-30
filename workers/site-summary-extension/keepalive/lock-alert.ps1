@@ -8,7 +8,7 @@
 #
 # CONFIGURE: paste your WA_TOKEN below (copy from config.local.js)
 
-$WA_URL       = "https://dropx-report-bot.onrender.com"
+$WA_URL       = "https://dropx-report-bot-production.up.railway.app"
 $WA_TOKEN     = ""   # <-- paste your token here (same as config.local.js WA_TOKEN)
 $ALERT_TO     = "919645881397@s.whatsapp.net"
 $COOLDOWN_MIN = 15
