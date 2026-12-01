@@ -91,6 +91,25 @@ test("ageing needs explicit local receipt; arbitrary updates and later departure
  assert.equal(shipmentAge([...history,{state:"OUT_FOR_DELIVERY",time:"2026-11-28T12:00:00Z",source:"GDRD"}],"GDRD",cutoff).ageDays,null);
  assert.equal(shipmentAge([...history,{state:"RECEIVED",time:"2026-12-01T12:00:00Z",destination:"GDRD"}],"GDRD",cutoff).ageDays,3);
 });
+test("station users see RTS and road IDs but expected shipments and source conflicts stay masked",()=>{
+ process.env.SUPABASE_SERVICE_ROLE_KEY="unit-test-only-key";
+ const capturedAt='2026-12-01T06:00:00Z';
+ const expected={tid:'123456789001',kind:'expected',state:'RECEIVED',updatedAt:capturedAt,value:null,driverId:null};
+ const road={...expected,tid:'123456789002',kind:'route',state:'OUT_FOR_DELIVERY'};
+ const rts={...road,tid:'123456789003',state:'DELIVERY_FAILED',updatedAt:'2026-11-30T06:00:00Z'};
+ const conflict={...road,tid:'123456789004',kind:'review'};
+ const capture={rows:[expected,road,rts,conflict],capturedAt};
+ const v={audit:{id:'test-audit',status:'scanning',baseline:capture,source_at:capturedAt},items:[expected],canEdit:true,events:[]};
+ const output=auditViewResponse(v,{auth:{roleCode:'OPERATIONS_LOCATION'}});
+ assert.equal(output.blind,true);assert.equal(output.canExport,false);
+ assert.notEqual(output.items[0].tid,expected.tid);
+ assert.deepEqual(output.custody.slice(0,2).map(r=>r.tid),[road.tid,rts.tid]);
+ assert.notEqual(output.custody[2].tid,conflict.tid);
+ assert.equal(output.custodyCapturedAt,capturedAt);
+ const newer='2026-12-02T06:00:00Z';
+ const checked=auditViewResponse({...v,events:[{id:'check',kind:'check',data:{capture:{...capture,capturedAt:newer}}}]},{auth:{roleCode:'OPERATIONS_LOCATION'}});
+ assert.equal(checked.custodyCapturedAt,newer);
+});
 test("route custody is advisory; physical movements and source conflicts remain findings",()=>{
  const s=stockSummary([],[]),c={arrived:[],moved:[],openRoutes:[],review:[]};
  assert.equal(auditFinding(s,0,c),"matched");

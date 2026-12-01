@@ -237,6 +237,10 @@ export function auditCustodyStatus(item: StockItem, capturedAt: string) {
     period,
   };
 }
+export function stationCustodyVisible(row: StockItem, capturedAt: string) {
+  return row.kind === "route" && auditCustodyStatus(row, capturedAt).category !== "review";
+}
+
 export function auditCustodyGroups(rows: StockItem[], capturedAt: string) {
   const groups = new Map<
     string,

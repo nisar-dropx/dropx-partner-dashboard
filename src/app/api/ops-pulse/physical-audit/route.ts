@@ -15,6 +15,7 @@ import {
   auditFinding,
   auditOversight,
   maskAuditTid,
+  stationCustodyVisible,
   type StockCapture,
 } from "@/lib/ops-pulse/physical-audit-policy";
 export const dynamic = "force-dynamic";
@@ -91,7 +92,7 @@ export async function POST(request: Request) {
           preflight: {
             ...capture,
             rows: capture.rows.map((r, index) =>
-              full
+              full || stationCustodyVisible(r, capture.capturedAt)
                 ? r
                 : {
                     ...r,

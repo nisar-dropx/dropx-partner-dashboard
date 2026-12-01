@@ -2,6 +2,7 @@ import { createHmac } from "node:crypto";
 import {
   auditOversight,
   maskAuditTid,
+  stationCustodyVisible,
   type StockItem,
 } from "./physical-audit-policy.ts";
 export function auditToken(auditId: string, tid: string) {
@@ -68,7 +69,7 @@ export function auditViewResponse(
     items: view.items.map(row),
     custody: latest.rows
       .filter((r: StockItem) => r.kind !== "expected")
-      .map(row),
+      .map((r: StockItem) => stationCustodyVisible(r, latest.capturedAt || view.audit.source_at) ? r : row(r)),
     custodyCapturedAt: latest.capturedAt || view.audit.source_at,
     canEdit: view.canEdit,
     canExport: full,

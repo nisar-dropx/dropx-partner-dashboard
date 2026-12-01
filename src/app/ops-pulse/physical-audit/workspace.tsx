@@ -1456,7 +1456,7 @@ function CustodyList({
         )}
       </div>
       {exportError && <p role="alert" className={styles.error}>{exportError}</p>}
-      {!fullDetails && <small>Excel and SCC details unlock after audit completion.</small>}
+      {!fullDetails && <small>RTS / out-on-road IDs and tracking are visible. Excel unlocks after audit completion.</small>}
       <small>
         Does not block the audit · checked{" "}
         {when(capturedAt)} IST.
@@ -1549,8 +1549,8 @@ function CustodyAssociate({
                 <br />
                 Last source update: {when(r.updatedAt || "")} IST
               </p>
-              {fullDetails && <button type="button" onClick={() => setTracking(tracking === r.tid ? null : r.tid)}>{tracking === r.tid ? "Close SCC tracking" : "SCC tracking"}</button>}
-              {fullDetails && tracking === r.tid && <div className={styles.custodyTracking}><TrackingDetailModal inline trackingId={r.tid} stationHint={station} onClose={() => setTracking(null)} /></div>}
+              {(fullDetails || !r.displayTid || r.displayTid === r.tid) && <button type="button" onClick={() => setTracking(tracking === r.tid ? null : r.tid)}>{tracking === r.tid ? "Close SCC tracking" : "SCC tracking"}</button>}
+              {(fullDetails || !r.displayTid || r.displayTid === r.tid) && tracking === r.tid && <div className={styles.custodyTracking}><TrackingDetailModal inline trackingId={r.tid} stationHint={station} onClose={() => setTracking(null)} /></div>}
             </details>
           ))}
           {g.rows.length > limit && (
