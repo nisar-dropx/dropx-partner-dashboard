@@ -52,6 +52,16 @@ export async function physicalAuditHeader(
     throw Error("Audit outside your station access.");
   return a;
 }
+async function auditAssociateNames(rows:StockItem[],names=new Map<string,string>()) {
+  const knownName=(r:StockItem)=>r.driverName?.trim() && r.driverName.trim().toUpperCase()!==r.driverId?.trim().toUpperCase() ? r.driverName : null;
+  const missing=[...new Set<string>(rows.filter((r:StockItem)=>r.driverId && !knownName(r) && !names.has(r.driverId.trim().toUpperCase())).map((r:StockItem)=>r.driverId!.trim().toUpperCase()))];
+  // One indexed identity read per capture, bounded and optional. Never in the scan path.
+  if(missing.length && supabaseAdmin)try {
+    const {data:profiles}=await supabaseAdmin.from("driver_profiles").select("transporter_id,name").in("transporter_id",missing).abortSignal(AbortSignal.timeout(1000));
+    for(const p of profiles||[])if(p.name)names.set(p.transporter_id,p.name);
+  }catch{}
+  return rows.map(r=>({...r,driverName:knownName(r) || (r.driverId && names.get(r.driverId.trim().toUpperCase())) || null}));
+}
 export async function capturePhysicalStock(
   station: string,
 ): Promise<StockCapture> {
@@ -79,16 +89,10 @@ export async function capturePhysicalStock(
     const id=p.driverId?.trim().toUpperCase(), name=p.driverName?.trim();
     if(id && name && name.toUpperCase()!==id && !(p.verification?.driverId && p.verification.driverId!==id && p.verification.driverName===name))names.set(id,name);
   }
-  const knownName=(r:StockItem)=>r.driverName?.trim() && r.driverName.trim().toUpperCase()!==r.driverId?.trim().toUpperCase() ? r.driverName : null;
-  const missing=[...new Set<string>(data.rows.filter((r:StockItem)=>r.driverId && !knownName(r) && !names.has(r.driverId.trim().toUpperCase())).map((r:StockItem)=>r.driverId!.trim().toUpperCase()))];
-  // One indexed identity read per capture, bounded and optional. Never in the scan path.
-  if(missing.length && supabaseAdmin)try {
-    const {data:profiles}=await supabaseAdmin.from("driver_profiles").select("transporter_id,name").in("transporter_id",missing).abortSignal(AbortSignal.timeout(1000));
-    for(const p of profiles||[])if(p.name)names.set(p.transporter_id,p.name);
-  }catch{}
+  data.rows=await auditAssociateNames(data.rows,names);
   data.rows = data.rows.map((r: StockItem) => {
     const pkg=packages.get(r.tid);
-    const row=reconcileAuditCustody({...r,driverName:knownName(r) || (r.driverId && names.get(r.driverId.trim().toUpperCase())) || null},station,pkg?.verification?.auditCustody);
+    const row=reconcileAuditCustody({...r,driverName:r.driverName || null},station,pkg?.verification?.auditCustody);
     return {...row,handling:auditShipmentHandling(row,pkg,data.capturedAt)};
   });
   return data;
@@ -139,6 +143,8 @@ export async function getPhysicalAudit(
       if (item.kind === "expected" && !expected.has(item.tid)) expected.set(item.tid, item);
       else if (expected.has(item.tid) && item.handling)
         expected.set(item.tid, { ...expected.get(item.tid)!, handling: item.handling });
+  const latestCapture=events.filter(e=>e.kind==="check").at(-1)?.data.capture || audit.baseline;
+  latestCapture.rows=await auditAssociateNames(latestCapture.rows);
   const mail =
     audit.status === "completed"
       ? await db
