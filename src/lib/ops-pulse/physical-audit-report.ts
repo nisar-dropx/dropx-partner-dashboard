@@ -346,10 +346,14 @@ export async function physicalAuditPdf(
   all.forEach((rows, section) => {
     line(sheets[section], 12);
     rows.forEach((r, index) => {
-      if (sheets[section] === "Shipments" && !detailed) {
+      if (["Shipments", "Extra shipments"].includes(sheets[section]) && !detailed) {
         line(
           `${r["Tracking ID"]} | ${r.Result} | ${r["Source status"]} | INR ${r["Value INR"]} | ${r.Ageing} | ${r["Custody reconciliation"]}`,
         );
+      } else if (sheets[section] === "RTS reconciliation" && !detailed) {
+        line(`${r["Tracking ID"]} | ${r.Associate} | ${r.Result}`);
+        line(`Scan: ${r["Scan recorded at"]} (${r["Scan time basis"]}) | Source: ${r["Source status"]} | Last movement: ${r["Last source movement"]}`,8);
+        y-=5;
       } else {
         line(
           `${index + 1}. ` +
