@@ -155,7 +155,7 @@ export async function loadNlLive(auth: AuthorizationContext, filters: NlFilters,
   const monthRows = all
     .filter((r) => periodOf(r) === month)
     .map((r) => {
-      const phase = casePhase({
+      const phase = redisputeByCase.get(caseId(r))?.workflow_status==='won'?'won':casePhase({
         case_status: r.status,
         nl_status: r.source_status,
         extra: { current_sla_stage: r.stage },
@@ -186,7 +186,7 @@ export async function loadNlLive(auth: AuthorizationContext, filters: NlFilters,
       list.reduce((v, r) => v + Number(r.amount || 0), 0);
     const mine = by(["action", "respond"]);
     return {
-      ...finalRecoverySummary(rows.map(r=>({...r,recoverable:isRecoverable(r.source_status,recoveryContext.settings?.recoverable_statuses??[]),updated:recoveryDetailsUpdated(r,finalPlanByKey.get(caseId(r))),redispute:isRedisputeSummaryCase(redisputeByCase.get(caseId(r)))}))),
+      ...finalRecoverySummary(rows.map(r=>({...r,recoverable:redisputeByCase.get(caseId(r))?.workflow_status!=='won'&&isRecoverable(r.source_status,recoveryContext.settings?.recoverable_statuses??[]),updated:recoveryDetailsUpdated(r,finalPlanByKey.get(caseId(r))),redispute:isRedisputeSummaryCase(redisputeByCase.get(caseId(r)))}))),
       count: rows.length,
       amount: sum(rows),
       pending: mine.length,
@@ -199,8 +199,8 @@ export async function loadNlLive(auth: AuthorizationContext, filters: NlFilters,
       withAmazonAmount: sum(by(["amazon"])),
       saved: by(["won"]).length,
       savedAmount: sum(by(["won"])),
-      recoverable: rows.filter(r => isRecoverable(r.source_status, recoveryContext.settings?.recoverable_statuses ?? []) && hasFinalLossOutcome(true, r.source_status, r.status, r.stage)).length,
-      recoverableAmount: sum(rows.filter(r => isRecoverable(r.source_status, recoveryContext.settings?.recoverable_statuses ?? []) && hasFinalLossOutcome(true, r.source_status, r.status, r.stage))),
+      recoverable: rows.filter(r => redisputeByCase.get(caseId(r))?.workflow_status!=='won' && isRecoverable(r.source_status, recoveryContext.settings?.recoverable_statuses ?? []) && hasFinalLossOutcome(true, r.source_status, r.status, r.stage)).length,
+      recoverableAmount: sum(rows.filter(r => redisputeByCase.get(caseId(r))?.workflow_status!=='won' && isRecoverable(r.source_status, recoveryContext.settings?.recoverable_statuses ?? []) && hasFinalLossOutcome(true, r.source_status, r.status, r.stage))),
     };
   };
   const totals = matchingStations
@@ -245,7 +245,7 @@ export async function loadNlLive(auth: AuthorizationContext, filters: NlFilters,
         request: requestByCase.get(caseId(r)) ?? null,
         recovery: planByKey.get(caseId(r)) ?? null,
         redispute: redisputeByCase.get(caseId(r)) ?? null,
-        recoverable: isRecoverable(r.source_status, recoveryContext.settings?.recoverable_statuses ?? []) && hasFinalLossOutcome(true, r.source_status, r.details?.case_status, r.details?.extra?.current_sla_stage),
+        recoverable: redisputeByCase.get(caseId(r))?.workflow_status!=='won' && isRecoverable(r.source_status, recoveryContext.settings?.recoverable_statuses ?? []) && hasFinalLossOutcome(true, r.source_status, r.details?.case_status, r.details?.extra?.current_sla_stage),
       })) as LiveCase[];
   }
   const inScope = new Set(filtered.map(caseId));

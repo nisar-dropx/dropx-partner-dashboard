@@ -53,6 +53,8 @@ data={stations:[{id:'a',company_id:'co',station_code:'ERSE',station_name:'Statio
  assert.ok(carried.cases.find(r=>r.month==='2026-09').recovery);assert.equal(carried.cases.find(r=>r.month==='2026-10').recovery,null,'Original recovery plan stays on original key');
  assert.equal((await loadNlLive(auth,{station:'ERSE',month:'2026-09'},'final')).cases.some(r=>r.case_key==='nl:1'),false,'Active recovery is not stranded in the old month');
  assert.equal((await loadRecoveryView(auth,'nl',{station:'ERSE',month:'2026-10'})).cases.length,2);
+ data.nl_case_response_windows[0]={...data.nl_case_response_windows[0],workflow_status:'won',recovery_cycle_month:null};
+ const wonCase=(await loadNlLive(auth,{station:'ERSE',month:'2026-09'},'final')).cases.find(r=>r.case_key==='nl:1');assert.equal(wonCase.recoverable,false,'Final Amazon win stops displaying the case as recoverable');
  data.nl_loss_month_cases.pop();data.nl_case_response_windows=[];
  const {loadRecoveryPayables}=load('src/lib/ops-pulse/nl-recovery-payables.ts');data.workforce=[{id:'w1',company_id:'co',is_active:true,date_of_join:'2020-01-01'}];data.nl_loss_recoveries=[];
  const people=await loadRecoveryPayables(auth,'co','b','2026-09','slp:1',policy,'2026-10-25');assert.deepEqual(people[0].station_codes,['SPBE','JUGD']);assert.deepEqual(payoutCalls[0][4],{workforceIds:['w1'],includeLossRecoveries:false});assert.equal(payoutCalls[0][1].hasAllLocationAccess,true,'All-location pay for selected people remains included');assert.equal(people[0].recovery_limit,10000);assert.equal(people[0].salary_gross,12000);assert.equal(people[0].salary_month,'2026-10');assert.equal(payoutCalls[0][2],'2026-10-01');
