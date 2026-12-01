@@ -46,3 +46,10 @@ test('generic failed and old transit labels do not fabricate RTS, aliases match 
  assert.equal(auditEvidenceMatches({...row(p),state:'UNDELIVERABLE'},p),true);
  assert.equal(auditEvidenceMatches({...row(p),state:'RECEIVED'},p),false);
 });
+
+test('fresh source-confirmed customer direction identifies road without a history request',()=>{
+ const item={kind:'route',state:'IN_TRANSIT',sourceDirection:'DS -> Customer',updatedAt:'2026-12-01T05:00:00Z'};
+ assert.equal(auditCustodyStatus(item,'2026-12-01T10:00:00Z').category,'road');
+ assert.equal(auditCustodyStatus(item,'2026-12-02T10:00:00Z').category,'review');
+ assert.equal(auditCustodyStatus({...item,sourceDirection:null},'2026-12-01T10:00:00Z').category,'review');
+});

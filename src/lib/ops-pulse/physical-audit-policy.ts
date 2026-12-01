@@ -231,7 +231,7 @@ export function auditCustodyStatus(item: StockItem, capturedAt: string) {
   // transit label does not: Amazon also uses those for administrative updates.
   if(/^(IN_TRANSIT_CUSTOMER_TO_DS|PICKUP_DONE|MFN_PICKUP_DONE)$/.test(state))
     return {category:"rts" as const,label:"Return collection · receipt pending",age,period};
-  if(/^(OUT_FOR_DELIVERY|IN_TRANSIT_TO_CUSTOMER|ON_ROAD_WITH_DELIVERY_ASSOCIATE)$/.test(state) && age===0)
+  if((/^(OUT_FOR_DELIVERY|IN_TRANSIT_TO_CUSTOMER|ON_ROAD_WITH_DELIVERY_ASSOCIATE)$/.test(state) || (/^(IN_TRANSIT|DEPARTED)$/.test(state) && item.sourceDirection === "DS -> Customer")) && age===0)
     return {category:"road" as const,label:"Out on road",age,period};
   return {
     category: "review" as const,
