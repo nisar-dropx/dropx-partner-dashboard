@@ -69,6 +69,7 @@ export function auditViewResponse(
     custody: latest.rows
       .filter((r: StockItem) => r.kind !== "expected")
       .map(row),
+    custodyCapturedAt: latest.capturedAt || view.audit.source_at,
     canEdit: view.canEdit,
     canExport: full,
     blind: !full,

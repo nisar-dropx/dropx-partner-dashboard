@@ -175,6 +175,8 @@
 .custody .olderRow { border-left:3px solid #ef4444; background:#fffafa; }
 .custody .olderRow>summary .overdue { color:#991b1b; font-size:11px; font-weight:650; margin-left:0; }
 .custody .pagination { justify-content:flex-end; padding:8px 0; font-size:11px; }
+.custodyTracking { margin-top:10px; padding:12px; border:1px solid #d8e2ee; border-radius:8px; background:#fff; max-height:480px; overflow:auto; }
+.custodyTracking h2 { font-size:14px; }
 @media(max-width:600px) { .startHeading {align-items:flex-start;} .startHeading small {font-size:10px;} .readinessBar strong {font-size:21px;} .custodyRow>summary strong {flex-basis:60%;} .readinessBar button {margin-left:0;} }
 .toolbar {
   flex-wrap: wrap;

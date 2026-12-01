@@ -22,6 +22,8 @@ import {
 import type { EddStationOption } from "@/lib/ops-pulse/edd-stations";
 import styles from "./workspace.module.css";
 import { PhysicalAuditReports } from "./reports";
+import { TrackingDetailModal } from "@/components/tracking-detail-modal";
+import { custodyExportRows } from "@/lib/ops-pulse/physical-audit-custody-export";
 type AuditView = {
   audit: any;
   events: any[];
@@ -30,6 +32,7 @@ type AuditView = {
   blind: boolean;
   canExport: boolean;
   custody: StockItem[];
+  custodyCapturedAt?: string;
   mail?: any;
 };
 type Queued = {
@@ -95,7 +98,8 @@ export function PhysicalAuditWorkspace({
   const [busy, setBusy] = useState(""),
     [error, setError] = useState(""),
     [notice, setNotice] = useState(""),
-    [preflight, setPreflight] = useState<StockCapture | null>(null);
+    [preflight, setPreflight] = useState<StockCapture | null>(null),
+    [preflightFull, setPreflightFull] = useState(false);
   const [query, setQuery] = useState(""),
     [statuses, setStatuses] = useState<string[]>([]),
     [page, setPage] = useState(1),
@@ -419,6 +423,7 @@ export function PhysicalAuditWorkspace({
         id: crypto.randomUUID(),
       });
       if (inspect) {
+        setPreflightFull(d.blind === false);
         setPreflight(d.preflight);
         return;
       }
@@ -436,6 +441,7 @@ export function PhysicalAuditWorkspace({
       if (d.canEdit) void pump();
       await loadHistory();
     } catch (e) {
+      setPreflightFull(false);
       setError((e as Error).message);
       setPreflight(
         (e as Error & { preflight?: StockCapture }).preflight || null,
@@ -659,6 +665,8 @@ export function PhysicalAuditWorkspace({
                 <CustodyList
                   rows={preflight.rows.filter((r) => r.kind !== "expected")}
                   capturedAt={preflight.capturedAt}
+                  station={station}
+                  fullDetails={preflightFull}
                 />
                 <small>Parcels with associates are excluded from the station count. New returns are checked at closure.</small>
               </div>
@@ -862,8 +870,10 @@ export function PhysicalAuditWorkspace({
                 </summary>
                 <CustodyList
                   rows={view.custody}
+                  station={view.audit.station_code}
+                  fullDetails={view.canExport && !view.blind}
                   capturedAt={
-                    lastCheck?.data?.capture?.capturedAt || view.audit.source_at
+                    view.custodyCapturedAt || view.audit.source_at
                   }
                 />
               </details>
@@ -1229,10 +1239,16 @@ export function PhysicalAuditWorkspace({
 function CustodyList({
   rows,
   capturedAt,
+  station,
+  fullDetails = false,
 }: {
   rows: StockItem[];
   capturedAt: string;
+  station: string;
+  fullDetails?: boolean;
 }) {
+  const [exporting, setExporting] = useState(false);
+  const [exportError, setExportError] = useState("");
   const groups = useMemo(
     () => auditCustodyGroups(rows, capturedAt),
     [rows, capturedAt],
@@ -1277,6 +1293,27 @@ function CustodyList({
     setCategory(value);
     setPage(1);
   };
+  async function exportCustody() {
+    if (!fullDetails || exporting || !filtered.length) return;
+    setExporting(true);
+    setExportError("");
+    try {
+      const data = custodyExportRows(filtered.flatMap((g) => g.rows), station, capturedAt);
+      const XLSX = await import("xlsx");
+      const book = XLSX.utils.book_new();
+      for (const [name, rows] of [["Associates", data.associates], ["Shipments", data.shipments]] as const) {
+        const sheet = XLSX.utils.json_to_sheet(rows);
+        sheet["!autofilter"] = { ref: sheet["!ref"] || "A1" };
+        sheet["!cols"] = Object.keys(rows[0] || {}).map((key) => ({ wch: /date|scan|captured|Associate|Status/i.test(key) ? 27 : 20 }));
+        XLSX.utils.book_append_sheet(book, sheet, name);
+      }
+      XLSX.writeFile(book, `associate-custody-${station}-${category}-${capturedAt.slice(0, 10)}.xlsx`);
+    } catch (e) {
+      setExportError(e instanceof Error ? e.message : "Export failed. Please retry.");
+    } finally {
+      setExporting(false);
+    }
+  }
   if (!rows.length)
     return <p>No parcels pending with associates in this capture.</p>;
   return (
@@ -1389,6 +1426,7 @@ function CustodyList({
             </label>
           ))}
         </details>
+        {fullDetails && <button type="button" disabled={exporting || !filtered.length} onClick={() => void exportCustody()}><Download size={14} />{exporting ? "Exporting…" : "Excel · filtered"}</button>}
         {(search || category !== "all" || periods.length > 0) && (
           <button
             type="button"
@@ -1402,12 +1440,14 @@ function CustodyList({
           </button>
         )}
       </div>
+      {exportError && <p role="alert" className={styles.error}>{exportError}</p>}
+      {!fullDetails && <small>Excel and SCC details unlock after audit completion.</small>}
       <small>
         Does not block the audit · checked{" "}
         {when(capturedAt)} IST.
       </small>
       {filtered.slice((page - 1) * 6, page * 6).map((g) => (
-        <CustodyAssociate key={g.key} group={g} />
+        <CustodyAssociate key={g.key} group={g} station={station} fullDetails={fullDetails} />
       ))}
       {!filtered.length && <p>No associates match these filters.</p>}
       {filtered.length > 6 && (
@@ -1436,11 +1476,16 @@ function CustodyList({
 }
 function CustodyAssociate({
   group: g,
+  station,
+  fullDetails,
 }: {
   group: ReturnType<typeof auditCustodyGroups>[number];
+  station: string;
+  fullDetails: boolean;
 }) {
   const [expanded, setExpanded] = useState(false),
-    [limit, setLimit] = useState(20);
+    [limit, setLimit] = useState(20),
+    [tracking, setTracking] = useState<string | null>(null);
   const older = g.rows.filter((r) => r.age !== null && r.age > 0).length;
   return (
     <details
@@ -1489,6 +1534,8 @@ function CustodyAssociate({
                 <br />
                 Last source update: {when(r.updatedAt || "")} IST
               </p>
+              {fullDetails && <button type="button" onClick={() => setTracking(tracking === r.tid ? null : r.tid)}>{tracking === r.tid ? "Close SCC tracking" : "SCC tracking"}</button>}
+              {fullDetails && tracking === r.tid && <div className={styles.custodyTracking}><TrackingDetailModal inline trackingId={r.tid} stationHint={station} onClose={() => setTracking(null)} /></div>}
             </details>
           ))}
           {g.rows.length > limit && (
