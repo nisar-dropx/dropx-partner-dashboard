@@ -26,7 +26,7 @@ import styles from "./workspace.module.css";
 import { PhysicalAuditReports } from "./reports";
 import { TrackingDetailModal } from "@/components/tracking-detail-modal";
 import { custodyExportRows } from "@/lib/ops-pulse/physical-audit-custody-export";
-import { auditScanFeedback, auditPaymentLabel, auditFeedbackWithLookup, type AuditScanFeedback, type AuditScanTone } from "@/lib/ops-pulse/audit-scan-feedback";
+import { auditScanFeedback, auditPaymentLabel, auditFeedbackWithLookup, mergeAuditLookup, type AuditScanFeedback, type AuditScanTone } from "@/lib/ops-pulse/audit-scan-feedback";
 import { useScanSounds } from "./use-scan-sounds";
 type AuditView = {
   audit: any;
@@ -122,7 +122,7 @@ export function PhysicalAuditWorkspace({
             const key = `${task.id}:${task.tid}`, prior = rows[key];
             const found = response.ok && data.status === "found" && data.trackingId === task.tid;
             if (prior?.state === "ready" && (!found || Date.parse(prior.data?.observedAt || "") >= Date.parse(data.observedAt || ""))) return rows;
-            return { ...rows, [key]: found ? { state: "ready", data } : { state: "unavailable" } };
+            return { ...rows, [key]: found ? { state: "ready", data: mergeAuditLookup(prior?.data, data) } : { state: "unavailable" } };
           });
         } catch {
           if (live.current?.audit.id === task.id) setScanFacts(rows => rows[`${task.id}:${task.tid}`]?.state === "ready" ? rows : ({ ...rows, [`${task.id}:${task.tid}`]: { state: "unavailable" } }));
@@ -906,7 +906,7 @@ export function PhysicalAuditWorkspace({
               {view.canEdit && scanFocus && recentScans.length === 0 && <div className={styles.scanWelcome}><Barcode size={64} /><h2>Ready for the first parcel</h2><p>Activate the scanner above. The shipment status appears here after saving.</p></div>}
               {scanDetail && <div className={styles.scanDetails}>
                 <div className={styles.focusHeader}><strong>Shipment details</strong><button type="button" onClick={() => { setScanDetail(null); setScanReady(true); scanZone.current?.focus(); }}>Close & resume scanning</button></div>
-                <TrackingDetailModal inline trackingId={scanDetail} stationHint={view.audit.station_code} onLookupComplete={(data) => setScanFacts(rows => ({ ...rows, [`${view.audit.id}:${data.trackingId}`]: { state: "ready", data: { ...data, observedAt: new Date().toISOString() } } }))} onClose={() => { setScanDetail(null); setScanReady(true); scanZone.current?.focus(); }} />
+                <TrackingDetailModal inline trackingId={scanDetail} stationHint={view.audit.station_code} onLookupComplete={(data) => setScanFacts(rows => ({ ...rows, [`${view.audit.id}:${data.trackingId}`]: { state: "ready", data: mergeAuditLookup(rows[`${view.audit.id}:${data.trackingId}`]?.data, { ...data, observedAt: new Date().toISOString() }) } }))} onClose={() => { setScanDetail(null); setScanReady(true); scanZone.current?.focus(); }} />
               </div>}
               {view.canEdit && <details className={styles.soundGuide}><summary>Handling colours & sounds</summary><div className={styles.toolbar}>
                 {([['dispatch', 'Blue · delivery'], ['hold', 'Amber · HCR aside'], ['return', 'Red · return / route check'], ['review', 'Grey · check history'], ['error', 'Duplicate / extra'], ['queued', 'Not saved yet']] as [AuditScanTone, string][]).map(([tone, label]) => <button key={tone} type="button" disabled={!sound.enabled} onClick={() => { void sound.test(tone); scanZone.current?.focus(); }}>{label} ♪</button>)}

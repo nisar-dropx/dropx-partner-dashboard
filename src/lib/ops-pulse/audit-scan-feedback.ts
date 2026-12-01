@@ -4,6 +4,15 @@ import { eddVerificationFromLookup } from "./edd-verification.ts";
 import type { TrackingLookupResult } from "./tracking-lookup.ts";
 export type AuditScanTone = "success" | "error" | "queued" | "dispatch" | "hold" | "return" | "review";
 export type AuditScanFeedback = { tone: AuditScanTone; message: string; handling?: StockItem["handling"]; sourceStatus?: string; updatedAt?: string | null; shipmentType?: string | null; value?: number | null; paymentMethod?: string | null };
+type FoundAuditLookup = Extract<TrackingLookupResult, {status: "found"}> & {observedAt?: string};
+export function mergeAuditLookup(previous: FoundAuditLookup | undefined, incoming: FoundAuditLookup): FoundAuditLookup {
+  if (!previous || previous.trackingId !== incoming.trackingId) return incoming;
+  const oldTime = Date.parse(previous.lastUpdatedTime || ""), newTime = Date.parse(incoming.lastUpdatedTime || "");
+  const [latest, fallback] = Number.isFinite(oldTime) && (!Number.isFinite(newTime) || oldTime > newTime) ? [previous, incoming] : [incoming, previous];
+  const validAmount = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v) && v >= 0;
+  return { ...latest, orderAmount: validAmount(latest.orderAmount) ? latest.orderAmount : validAmount(fallback.orderAmount) ? fallback.orderAmount : null,
+    paymentMethod: latest.paymentMethod || fallback.paymentMethod };
+}
 export function auditPaymentLabel(value: string | null | undefined) {
   const code = (value || "").trim().toUpperCase().replace(/[ -]+/g, "_");
   return ["CASH", "COD", "PAY_ON_DELIVERY", "CASH_ON_DELIVERY"].includes(code) ? "COD"
