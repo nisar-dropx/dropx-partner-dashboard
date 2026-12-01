@@ -1417,13 +1417,13 @@ export async function submitStationAudit(
         : null;
       if (
         linked &&
-        (linked.source.custody ||
+        (linked.source.sourceConflicts ||
           linked.source.labels ||
           linked.source.movements) &&
         clean(formData.get("shipment_source_acknowledged")) !== "yes"
       )
         throw Error(
-          "Acknowledge the linked audit's custody, movement and label exceptions.",
+          "Acknowledge the linked audit's source conflicts, movement and label exceptions.",
         );
       const expected =
         linked?.expected ||

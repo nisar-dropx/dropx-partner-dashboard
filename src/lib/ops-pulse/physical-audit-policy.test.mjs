@@ -6,7 +6,7 @@ import {
   validScannerBurst,
   validateStockCapture,
   auditOversight, maskAuditTid, shipmentAge, auditFinding, auditEvidenceReusable,
-  shipmentAuditReconciliation, validScannerTerminator,
+  shipmentAuditReconciliation, validScannerTerminator, auditCustodyStatus, auditCustodyGroups,
 } from "./physical-audit-policy.ts";
 test("station reconciliation uses immutable scan evidence, includes extras and ignores duplicate scans", () => {
  const now=Date.parse("2026-12-01T10:00:00Z");
@@ -91,10 +91,26 @@ test("ageing needs explicit local receipt; arbitrary updates and later departure
  assert.equal(shipmentAge([...history,{state:"OUT_FOR_DELIVERY",time:"2026-11-28T12:00:00Z",source:"GDRD"}],"GDRD",cutoff).ageDays,null);
  assert.equal(shipmentAge([...history,{state:"RECEIVED",time:"2026-12-01T12:00:00Z",destination:"GDRD"}],"GDRD",cutoff).ageDays,3);
 });
-test("outstanding custody and post-cutoff movement prevent a false clean audit",()=>{
+test("route custody is advisory; physical movements and source conflicts remain findings",()=>{
  const s=stockSummary([],[]),c={arrived:[],moved:[],openRoutes:[],review:[]};
  assert.equal(auditFinding(s,0,c),"matched");
- for(const key of ["moved","openRoutes","review"]) assert.equal(auditFinding(s,0,{...c,[key]:[{}]}),"discrepancies");
+ assert.equal(auditFinding(s,0,{...c,openRoutes:[{}]}),"matched");
+ for(const key of ["moved","review"]) assert.equal(auditFinding(s,0,{...c,[key]:[{}]}),"discrepancies");
+});
+test("custody separates current-day road, RTS and older routes using IST capture dates",()=>{
+ const cutoff='2026-12-01T15:00:00Z';
+ const row={tid:'1111',kind:'route',state:'IN_TRANSIT',updatedAt:'2026-12-01T02:00:00Z',driverId:'A1',driverName:'One'};
+ assert.equal(auditCustodyStatus(row,cutoff).category,'road');
+ for(const state of ['DELIVERY_FAILED','DELIVERY_REJECTED','IN_TRANSIT_CUSTOMER_TO_DS','PICKUP_DONE']) assert.equal(auditCustodyStatus({...row,state},cutoff).category,'rts');
+ const old=auditCustodyStatus({...row,updatedAt:'2026-11-30T18:29:59Z'},cutoff);
+ assert.equal(old.category,'rts');assert.equal(old.age,1);assert.match(old.label,/unconfirmed/);
+ assert.equal(auditCustodyStatus({...row,updatedAt:'2026-11-30T18:30:00Z'},cutoff).category,'road');
+ for(const updatedAt of [null,'invalid','2026-12-02T02:00:00Z']) assert.equal(auditCustodyStatus({...row,updatedAt},cutoff).category,'review');
+ assert.equal(auditCustodyStatus({...row,kind:'review'},cutoff).category,'review');
+ const groups=auditCustodyGroups([row,row,{...row,tid:'2222',state:'DELIVERY_FAILED'},{...row,tid:'3333',driverId:'A2'},{...row,tid:'4444',driverId:null,driverName:null}],cutoff);
+ assert.equal(groups.length,4); // same name with distinct IDs never merges; one associate may appear in both sections
+ assert.equal(groups.reduce((n,g)=>n+g.rows.length,0),4);
+ assert.equal(groups.filter(g=>g.category==='road'&&!g.key.endsWith(':unassigned')).length,2);
 });
 const item = (tid, value = 100) => ({
   tid,

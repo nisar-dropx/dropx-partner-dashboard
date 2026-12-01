@@ -4,10 +4,18 @@ import { PDFDocument, rgb, type PDFFont } from "pdf-lib";
 import fontkit from "@pdf-lib/fontkit";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
-import { stockSummary, custodyLabel } from "./physical-audit-policy.ts";
+import {
+  stockSummary,
+  auditCustodyStatus,
+  auditCustodyGroups,
+} from "./physical-audit-policy.ts";
 import type { AuditData } from "./physical-audit-evidence";
 import { auditShipments } from "./physical-audit-policy.ts";
-import { auditReportDays,auditReportTotals,type AuditReportRow } from "./physical-audit-history.ts";
+import {
+  auditReportDays,
+  auditReportTotals,
+  type AuditReportRow,
+} from "./physical-audit-history.ts";
 const date = (v: unknown) =>
   v
     ? new Date(String(v)).toLocaleString("en-IN", {
@@ -27,6 +35,11 @@ export function physicalAuditWorkbook(
     facts = new Map(evidence.map((e) => [e.tracking_id, e.data]));
   const expected = new Set(view.items.map((r) => r.tid)),
     extra = new Set(summary.extra);
+  const capture =
+    view.events.filter((e) => e.kind === "check").at(-1)?.data?.capture ||
+    view.audit.baseline;
+  const capturedAt = capture?.capturedAt || view.audit.source_at;
+  const custody = auditCustodyGroups(capture?.rows || [], capturedAt);
   const rows = auditShipments(view).map((r) => {
     const e = scanned.get(r.tid),
       f = facts.get(r.tid);
@@ -38,7 +51,7 @@ export function physicalAuditWorkbook(
           : "Unscanned"
         : extra.has(r.tid)
           ? "Extra"
-          : custodyLabel(r),
+          : auditCustodyStatus(r, capturedAt).label,
       "Source status": r.state,
       "Shipment type": r.shipmentType || f?.shipOption || "Not supplied",
       "Value INR": r.value ?? "Unknown",
@@ -88,7 +101,7 @@ export function physicalAuditWorkbook(
       Expected: summary.expected,
       "Available (unique scans)": summary.scanned,
       Matched: summary.matched,
-      "Duplicate scans ignored": events.filter(e => e.duplicate).length,
+      "Duplicate scans ignored": events.filter((e) => e.duplicate).length,
       Unscanned: summary.missing.length,
       Extra: summary.extra.length,
       "Known unscanned value INR": summary.missingValue,
@@ -101,6 +114,24 @@ export function physicalAuditWorkbook(
     },
   ]);
   append("Shipments", rows);
+  append(
+    "Associate custody",
+    custody.map((g) => ({
+      Associate: g.name,
+      "Amazon ID": g.driverId || "Not supplied",
+      Section:
+        g.category === "road"
+          ? "Out on road"
+          : g.category === "rts"
+            ? "RTS pending"
+            : "Needs verification",
+      Shipments: g.rows.length,
+      "Previous days": g.rows.filter((r) => r.age !== null && r.age > 0).length,
+      "Date unavailable": g.rows.filter((r) => r.age === null).length,
+      "Checked at": date(capturedAt),
+      "Audit impact": "Advisory; not a station shortage",
+    })),
+  );
   append(
     "Scan trail",
     events.map((e) => ({
@@ -140,21 +171,56 @@ export function physicalAuditWorkbook(
     );
   return book;
 }
-export function physicalAuditHistoryWorkbook(rows: AuditReportRow[],from: string,to: string) {
-  const book=XLSX.utils.book_new();
-  const append=(name:string,records:Record<string,unknown>[])=>{
-    const sheet=XLSX.utils.json_to_sheet(records); sheet["!autofilter"]={ref:sheet["!ref"]||"A1"};
-    sheet["!cols"]=Object.keys(records[0]||{}).map(()=>({wch:24})); XLSX.utils.book_append_sheet(book,sheet,name);
+export function physicalAuditHistoryWorkbook(
+  rows: AuditReportRow[],
+  from: string,
+  to: string,
+) {
+  const book = XLSX.utils.book_new();
+  const append = (name: string, records: Record<string, unknown>[]) => {
+    const sheet = XLSX.utils.json_to_sheet(records);
+    sheet["!autofilter"] = { ref: sheet["!ref"] || "A1" };
+    sheet["!cols"] = Object.keys(records[0] || {}).map(() => ({ wch: 24 }));
+    XLSX.utils.book_append_sheet(book, sheet, name);
   };
-  append("Summary",[{From:from,To:to,Timezone:"IST",...auditReportTotals(rows),
-    Basis:"Completed audits by completion day; open audits by start day. Shipment totals sum completed audits, not unique parcels across audits."}]);
-  append("Daily",auditReportDays(rows));
-  append("Audits",rows.map(r=>({"Audit ID":r.id,Day:r.day,Station:r.station,"Current cluster / AOM":r.cluster,Auditor:r.auditor,
-    Status:r.status,Result:r.result,Started:date(r.createdAt),Completed:date(r.completedAt),Expected:r.expected??"Not completed",
-    Available:r.available??"Not completed",Matched:r.matched??"Not completed",Missing:r.missing??"Not completed",Extra:r.extra??"Not completed","Label issues":r.labels??"Not completed"})));
+  append("Summary", [
+    {
+      From: from,
+      To: to,
+      Timezone: "IST",
+      ...auditReportTotals(rows),
+      Basis:
+        "Completed audits by completion day; open audits by start day. Shipment totals sum completed audits, not unique parcels across audits.",
+    },
+  ]);
+  append("Daily", auditReportDays(rows));
+  append(
+    "Audits",
+    rows.map((r) => ({
+      "Audit ID": r.id,
+      Day: r.day,
+      Station: r.station,
+      "Current cluster / AOM": r.cluster,
+      Auditor: r.auditor,
+      Status: r.status,
+      Result: r.result,
+      Started: date(r.createdAt),
+      Completed: date(r.completedAt),
+      Expected: r.expected ?? "Not completed",
+      Available: r.available ?? "Not completed",
+      Matched: r.matched ?? "Not completed",
+      Missing: r.missing ?? "Not completed",
+      Extra: r.extra ?? "Not completed",
+      "Label issues": r.labels ?? "Not completed",
+    })),
+  );
   return book;
 }
-export async function physicalAuditPdf(book: XLSX.WorkBook, detailed: boolean, reportSheets?: string[]) {
+export async function physicalAuditPdf(
+  book: XLSX.WorkBook,
+  detailed: boolean,
+  reportSheets?: string[],
+) {
   const doc = await PDFDocument.create();
   doc.registerFontkit(fontkit);
   doc.setTitle("Physical shipment audit");
@@ -173,6 +239,7 @@ export async function physicalAuditPdf(book: XLSX.WorkBook, detailed: boolean, r
               : "NotoSans";
   const sheets = reportSheets || [
     "Summary",
+    "Associate custody",
     "Shipments",
     ...(detailed ? ["Scan trail", "Exceptions", "Source history"] : []),
   ];

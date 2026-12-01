@@ -15,7 +15,7 @@ import {
   stockSummary,
   validScannerBurst,
   validScannerTerminator,
-  custodyLabel,
+  auditCustodyGroups,
   type StockItem,
   type StockCapture,
 } from "@/lib/ops-pulse/physical-audit-policy";
@@ -649,21 +649,12 @@ export function PhysicalAuditWorkspace({
               ))}
             {preflight && (
               <div className={styles.preflight}>
-                <h3>Custody before counting</h3>
+                <h3>Before you scan</h3>
                 <p>
                   {preflight.rows.filter((r) => r.kind === "expected").length}{" "}
                   station shipments ·{" "}
-                  {preflight.rows.filter((r) => r.kind === "route").length}{" "}
-                  route / return records ·{" "}
                   {preflight.rows.filter((r) => r.kind === "review").length}{" "}
                   source conflicts
-                </p>
-                <CustodyList
-                  rows={preflight.rows.filter((r) => r.kind !== "expected")}
-                />
-                <p>
-                  Unreturned parcels stay separate. They cannot produce a clean
-                  audit until their custody is resolved.
                 </p>
                 <button
                   className={styles.primary}
@@ -672,6 +663,15 @@ export function PhysicalAuditWorkspace({
                 >
                   <Barcode size={18} /> Start scanning station shipments
                 </button>
+                <CustodyList
+                  rows={preflight.rows.filter((r) => r.kind !== "expected")}
+                  capturedAt={preflight.capturedAt}
+                />
+                <p>
+                  You can continue the audit. Parcels with associates stay
+                  outside the station count; returns received during scanning
+                  are added on recheck.
+                </p>
               </div>
             )}
           </section>
@@ -868,10 +868,15 @@ export function PhysicalAuditWorkspace({
             <section className={styles.panel}>
               <details open={view.custody.length > 0}>
                 <summary>
-                  <strong>With associates / RTS & source checks</strong> ·{" "}
+                  <strong>Out on road / RTS pending</strong> ·{" "}
                   {view.custody.length}
                 </summary>
-                <CustodyList rows={view.custody} />
+                <CustodyList
+                  rows={view.custody}
+                  capturedAt={
+                    lastCheck?.data?.capture?.capturedAt || view.audit.source_at
+                  }
+                />
               </details>
             </section>
             <section className={styles.panel}>
@@ -1120,7 +1125,7 @@ export function PhysicalAuditWorkspace({
                         Email discrepancies to station & cluster manager · same
                         station chain
                       </label>
-                      {view.custody.length > 0 && (
+                      {view.custody.some((r) => r.kind === "review") && (
                         <label className={styles.preference}>
                           <input
                             type="checkbox"
@@ -1129,8 +1134,12 @@ export function PhysicalAuditWorkspace({
                               setAcknowledgeCustody(e.target.checked)
                             }
                           />{" "}
-                          Record {view.custody.length} unresolved custody /
-                          source records as exceptions
+                          Record{" "}
+                          {
+                            view.custody.filter((r) => r.kind === "review")
+                              .length
+                          }{" "}
+                          source conflicts as exceptions
                         </label>
                       )}
                       <div className={styles.toolbar}>
@@ -1140,7 +1149,8 @@ export function PhysicalAuditWorkspace({
                             !remarks.trim() ||
                             Boolean(busy) ||
                             !lastCheck ||
-                            (view.custody.length > 0 && !acknowledgeCustody) ||
+                            (view.custody.some((r) => r.kind === "review") &&
+                              !acknowledgeCustody) ||
                             queueCount > 0
                           }
                           onClick={() => void action("complete")}
@@ -1227,93 +1237,283 @@ export function PhysicalAuditWorkspace({
     </main>
   );
 }
-function CustodyList({ rows }: { rows: StockItem[] }) {
+function CustodyList({
+  rows,
+  capturedAt,
+}: {
+  rows: StockItem[];
+  capturedAt: string;
+}) {
+  const groups = useMemo(
+    () => auditCustodyGroups(rows, capturedAt),
+    [rows, capturedAt],
+  );
   const [search, setSearch] = useState(""),
     [page, setPage] = useState(1),
-    [selected, setSelected] = useState<string[]>([]);
-  const searched = rows.filter((r) =>
-    `${r.displayTid || r.tid} ${r.driverName || r.driverId || "Unassigned"} ${r.state} ${r.shipmentType || ""}`
-      .toLowerCase()
-      .includes(search.toLowerCase()),
+    [category, setCategory] = useState<string>("all"),
+    [periods, setPeriods] = useState<string[]>([]);
+  const searched = groups
+    .map((g) => ({
+      ...g,
+      rows: g.rows.filter((r) =>
+        `${g.name} ${g.driverId || ""} ${r.displayTid || r.tid} ${r.state} ${r.shipmentType || ""} ${r.label}`
+          .toLowerCase()
+          .includes(search.toLowerCase()),
+      ),
+    }))
+    .filter((g) => g.rows.length);
+  const choices = [
+    ...new Set([
+      ...searched
+        .filter((g) => category === "all" || g.category === category)
+        .flatMap((g) => g.rows.map((r) => r.period)),
+      ...periods,
+    ]),
+  ];
+  const byPeriod = searched
+    .map((g) => ({
+      ...g,
+      rows: g.rows.filter((r) => !periods.length || periods.includes(r.period)),
+    }))
+    .filter((g) => g.rows.length);
+  const filtered = byPeriod.filter(
+    (g) => category === "all" || g.category === category,
   );
-  const choices = [...new Set([...searched.map(custodyLabel), ...selected])],
-    filtered = searched.filter(
-      (r) => !selected.length || selected.includes(custodyLabel(r)),
-    );
   useEffect(
     () =>
-      setPage((p) => Math.min(p, Math.max(1, Math.ceil(filtered.length / 15)))),
+      setPage((p) => Math.min(p, Math.max(1, Math.ceil(filtered.length / 10)))),
     [filtered.length],
   );
+  const choose = (value: string) => {
+    setCategory(value);
+    setPage(1);
+  };
   if (!rows.length)
-    return <p>No unresolved route or source records in this capture.</p>;
+    return <p>No parcels pending with associates in this capture.</p>;
   return (
     <div className={styles.custody}>
+      <div className={styles.custodyCards}>
+        {(
+          [
+            ["road", "Out on road"],
+            ["rts", "RTS pending"],
+          ] as const
+        ).map(([key, label]) => {
+          const matching = byPeriod.filter((g) => g.category === key);
+          const count = matching.reduce((n, g) => n + g.rows.length, 0);
+          const old = matching
+            .flatMap((g) => g.rows)
+            .filter((r) => r.age !== null && r.age > 0).length;
+          const associates = matching.filter(
+            (g) => !g.key.endsWith(":unassigned"),
+          ).length;
+          return (
+            <button
+              key={key}
+              type="button"
+              aria-pressed={category === key}
+              className={key === "road" ? styles.roadCard : styles.rtsCard}
+              onClick={() => choose(category === key ? "all" : key)}
+            >
+              <span>{label}</span>
+              <strong>
+                {associates} associates <small>· {count} shipments</small>
+              </strong>
+              <small className={old ? styles.overdue : undefined}>
+                {old
+                  ? `${old} from previous days`
+                  : key === "road"
+                    ? "Current-day road scans"
+                    : "Awaiting station receipt"}
+                {matching.some((g) => g.key.endsWith(":unassigned"))
+                  ? " · includes unassigned parcels"
+                  : ""}
+              </small>
+            </button>
+          );
+        })}
+      </div>
       <div className={styles.toolbar}>
         <input
-          placeholder="Find associate, shipment or state"
+          aria-label="Search associate custody"
+          placeholder="Find associate or shipment"
           value={search}
           onChange={(e) => {
             setSearch(e.target.value);
             setPage(1);
           }}
         />
+        <button
+          type="button"
+          aria-pressed={category === "all"}
+          onClick={() => choose("all")}
+        >
+          All
+        </button>
+        {(choices.includes("Previous days") ||
+          periods.includes("Previous days")) && (
+          <button
+            type="button"
+            aria-pressed={
+              periods.length === 1 && periods[0] === "Previous days"
+            }
+            className={styles.overdue}
+            onClick={() => {
+              setPeriods(
+                periods.length === 1 && periods[0] === "Previous days"
+                  ? []
+                  : ["Previous days"],
+              );
+              setPage(1);
+            }}
+          >
+            Previous days
+          </button>
+        )}
+        {(byPeriod.some((g) => g.category === "review") ||
+          category === "review") && (
+          <button
+            type="button"
+            aria-pressed={category === "review"}
+            onClick={() => choose("review")}
+          >
+            Needs verification
+          </button>
+        )}
         <details>
-          <summary>Custody filters</summary>
-          {choices.map((c) => (
-            <label className={styles.preference} key={c}>
+          <summary>Pending from{periods.length ? " · selected" : ""}</summary>
+          {choices.map((value) => (
+            <label className={styles.preference} key={value}>
               <input
                 type="checkbox"
-                checked={selected.includes(c)}
+                checked={periods.includes(value)}
                 onChange={() => {
-                  setSelected(
-                    selected.includes(c)
-                      ? selected.filter((s) => s !== c)
-                      : [...selected, c],
+                  setPeriods(
+                    periods.includes(value)
+                      ? periods.filter((p) => p !== value)
+                      : [...periods, value],
                   );
                   setPage(1);
                 }}
               />
-              {c}
+              {value}
             </label>
           ))}
         </details>
-        <span>{filtered.length} records</span>
+        {(search || category !== "all" || periods.length > 0) && (
+          <button
+            type="button"
+            onClick={() => {
+              setSearch("");
+              setPeriods([]);
+              choose("all");
+            }}
+          >
+            Reset
+          </button>
+        )}
       </div>
-      {filtered.slice((page - 1) * 15, page * 15).map((r) => (
-        <details key={r.tid} className={styles.custodyRow}>
-          <summary>
-            <strong>
-              {r.driverName || r.driverId || "Associate not supplied"}
-            </strong>
-            <span>{custodyLabel(r)}</span>
-            <span>{r.displayTid || r.tid}</span>
-          </summary>
-          <div className={styles.inline}>
-            {r.state} · {r.shipmentType || "Shipment type not supplied"}
-            <p>Last source update: {when(r.updatedAt || "")} IST</p>
-            <small>
-              A failed / rejected scan is not proof of an RTS receipt. Receive
-              the parcel at the station and recheck.
-            </small>
-          </div>
-        </details>
+      <small>
+        Heads-up only · you can continue scanning. Last checked{" "}
+        {when(capturedAt)} IST.
+      </small>
+      {filtered.slice((page - 1) * 10, page * 10).map((g) => (
+        <CustodyAssociate key={g.key} group={g} />
       ))}
-      <div className={styles.pagination}>
-        <button disabled={page <= 1} onClick={() => setPage(page - 1)}>
-          Previous
-        </button>
-        <span>
-          {page} / {Math.max(1, Math.ceil(filtered.length / 15))}
-        </span>
-        <button
-          disabled={page * 15 >= filtered.length}
-          onClick={() => setPage(page + 1)}
-        >
-          Next
-        </button>
-      </div>
+      {!filtered.length && <p>No associates match these filters.</p>}
+      {filtered.length > 10 && (
+        <div className={styles.pagination}>
+          <button
+            type="button"
+            disabled={page <= 1}
+            onClick={() => setPage(page - 1)}
+          >
+            Previous
+          </button>
+          <span>
+            {page} / {Math.ceil(filtered.length / 10)}
+          </span>
+          <button
+            type="button"
+            disabled={page * 10 >= filtered.length}
+            onClick={() => setPage(page + 1)}
+          >
+            Next
+          </button>
+        </div>
+      )}
     </div>
+  );
+}
+function CustodyAssociate({
+  group: g,
+}: {
+  group: ReturnType<typeof auditCustodyGroups>[number];
+}) {
+  const [expanded, setExpanded] = useState(false),
+    [limit, setLimit] = useState(20);
+  const older = g.rows.filter((r) => r.age !== null && r.age > 0).length;
+  return (
+    <details
+      className={styles.custodyRow}
+      onToggle={(e) => setExpanded(e.currentTarget.open)}
+    >
+      <summary>
+        <ChevronDown size={15} />
+        <strong>{g.name}</strong>
+        <span>
+          {g.category === "road"
+            ? "Out on road"
+            : g.category === "rts"
+              ? "RTS pending"
+              : "Verify source"}
+        </span>
+        <b>{g.rows.length} shipments</b>
+        {older > 0 && (
+          <span className={styles.overdue}>{older} from previous days</span>
+        )}
+      </summary>
+      {expanded && (
+        <div className={styles.inline}>
+          {g.driverId && g.name !== g.driverId && (
+            <small>Amazon ID · {g.driverId}</small>
+          )}
+          {g.rows.slice(0, limit).map((r) => (
+            <details key={r.tid} className={styles.custodyParcel}>
+              <summary>
+                <span>{r.displayTid || r.tid}</span>
+                <span>{r.label}</span>
+                <small
+                  className={
+                    r.age !== null && r.age > 0 ? styles.overdue : undefined
+                  }
+                >
+                  {r.age === null
+                    ? "Date unavailable"
+                    : r.age === 0
+                      ? "Today"
+                      : `${r.age}d since last scan`}
+                </small>
+              </summary>
+              <p>
+                {r.state} · {r.shipmentType || "Shipment type not supplied"}
+                <br />
+                Last source update: {when(r.updatedAt || "")} IST
+              </p>
+            </details>
+          ))}
+          {g.rows.length > limit && (
+            <button type="button" onClick={() => setLimit(limit + 20)}>
+              Show more shipments
+            </button>
+          )}
+          <small>
+            Station receipt must be confirmed in the source; scanning here does
+            not complete RTS.
+          </small>
+        </div>
+      )}
+    </details>
   );
 }
 function PackageDetail({

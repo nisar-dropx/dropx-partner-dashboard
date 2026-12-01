@@ -745,7 +745,15 @@ export function ShipmentInspection({
                 })}{" "}
                 IST · counts locked to scan evidence
               </small>
-              {Boolean(source.custody || source.movements || source.labels) && (
+              {source.custody > 0 && (
+                <small>
+                  {source.custody} route / return / source records are shown in
+                  the linked audit, separately from the station count.
+                </small>
+              )}
+              {Boolean(
+                source.sourceConflicts || source.movements || source.labels,
+              ) && (
                 <label className={styles.scanException} key={source.id}>
                   <input
                     type="checkbox"
@@ -753,7 +761,7 @@ export function ShipmentInspection({
                     value="yes"
                     required
                   />
-                  Acknowledge {source.custody} custody / source records ·{" "}
+                  Acknowledge {source.sourceConflicts || 0} source conflicts ·{" "}
                   {source.movements} movements · {source.labels} label issues.
                   These are not a clean shipment clearance.
                 </label>
@@ -864,8 +872,14 @@ export function ShipmentInspection({
             </p>
           </>
         )}
-        <div className={styles.reconciliationGrid} hidden={mode === "scan" && !source}
-          style={{gridTemplateColumns: mode === "scan" ? "minmax(0, 1fr)" : undefined, display: mode === "scan" && !source ? "none" : undefined}}>
+        <div
+          className={styles.reconciliationGrid}
+          hidden={mode === "scan" && !source}
+          style={{
+            gridTemplateColumns: mode === "scan" ? "minmax(0, 1fr)" : undefined,
+            display: mode === "scan" && !source ? "none" : undefined,
+          }}
+        >
           {mode === "manual" && (
             <>
               <div>

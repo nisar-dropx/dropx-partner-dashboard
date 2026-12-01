@@ -215,11 +215,11 @@ export async function POST(request: Request) {
         )
           throw Error("Recheck station shipments before completing.");
         if (
-          lastCheck.data.capture.rows.some((r: any) => r.kind !== "expected") &&
+          lastCheck.data.capture.rows.some((r: any) => r.kind === "review") &&
           input.acknowledgeCustody !== true
         )
           throw Error(
-            "Acknowledge the unresolved route / custody records before closing with exceptions.",
+            "Acknowledge the source conflicts before closing with exceptions.",
           );
       }
       await recordPhysicalEvent(

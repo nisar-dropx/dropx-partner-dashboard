@@ -35,6 +35,19 @@
 .scanner:focus { outline:3px solid #168766; outline-offset:3px; }
 .preference { display:flex; align-items:center; gap:8px; margin:12px 0; font-size:12px; }
 .custody { margin-top:12px; }
+.custodyCards { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; margin-bottom:12px; }
+.custodyCards button { display:flex; flex-direction:column; gap:5px; text-align:left; padding:12px; border-radius:12px; }
+.custodyCards button[aria-pressed="true"] { outline:2px solid currentColor; outline-offset:1px; }
+.custodyCards strong { font-size:17px; }
+.custodyCards small { font-size:12px; font-weight:400; }
+.custodyCards .roadCard { background:#eff6ff; border:1px solid #bfdbfe; color:#1e40af; }
+.custodyCards .rtsCard { background:#fffbeb; border:1px solid #fde68a; color:#92400e; }
+.custody .overdue { background:#fee2e2; color:#991b1b; border-radius:6px; padding:2px 6px; }
+.custodyRow summary strong { flex:1; min-width:130px; }
+.custodyRow summary b { font-size:12px; }
+.custodyParcel { padding:8px 0; border-bottom:1px solid #e6ebf2; }
+.custodyParcel summary { justify-content:space-between; font-size:12px; }
+@media(max-width:600px) { .custodyCards strong { font-size:14px; } .custodyCards strong small { display:block; } }
 .custodyRow { border-bottom:1px solid #e6ebf2; padding:10px 0; }
 .custodyRow summary { display:flex; gap:12px; flex-wrap:wrap; cursor:pointer; }
 .custodyRow summary span { color:#90600b; font-size:12px; }

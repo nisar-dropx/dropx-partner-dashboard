@@ -37,6 +37,7 @@ export type ShipmentAuditSource = {
   missing: number;
   extra: number;
   custody: number;
+  sourceConflicts?: number;
   movements: number;
   labels: number;
 };
@@ -99,6 +100,9 @@ export function shipmentAuditReconciliation(
     extra: summary.extra.length,
     custody: check.data.capture.rows.filter(
       (r: StockItem) => r.kind !== "expected",
+    ).length,
+    sourceConflicts: check.data.capture.rows.filter(
+      (r: StockItem) => r.kind === "review",
     ).length,
     movements: check.data.changes?.moved?.length || 0,
     labels: view.events.filter((e) => e.kind === "label").length,
@@ -177,6 +181,104 @@ export function custodyLabel(item: StockItem) {
     return "Return with associate";
   return "On road / custody pending";
 }
+/** Classify against the capture's IST date, never the date a historical audit is opened. */
+export function auditCustodyStatus(item: StockItem, capturedAt: string) {
+  const stamp = Date.parse(item.updatedAt || ""),
+    cutoff = Date.parse(capturedAt);
+  const day = (v: number) => Math.floor((v + 19800000) / 86400000);
+  const age =
+    Number.isFinite(stamp) && Number.isFinite(cutoff) && stamp <= cutoff
+      ? day(cutoff) - day(stamp)
+      : null;
+  const state = item.state
+    .trim()
+    .replace(/\s*\([^)]*\)\s*$/, "")
+    .toUpperCase()
+    .replace(/[ -]+/g, "_");
+  const period =
+    age === null ? "Date unavailable" : age === 0 ? "Today" : "Previous days";
+  if (item.kind === "review")
+    return {
+      category: "review" as const,
+      label: "Source needs review",
+      age,
+      period,
+    };
+  if (
+    /^(DELIVERY_FAILED|DELIVERY_ATTEMPTED|UNDELIVERABLE|DELIVERY_REJECTED|REJECTED|IN_TRANSIT_CUSTOMER_TO_DS|PICKUP_DONE)$/.test(
+      state,
+    )
+  )
+    return {
+      category: "rts" as const,
+      label: "RTS receipt pending",
+      age,
+      period,
+    };
+  if (
+    /^(IN_TRANSIT|DEPARTED|OUT_FOR_DELIVERY|IN_TRANSIT_TO_CUSTOMER|ON_ROAD_WITH_DELIVERY_ASSOCIATE)$/.test(
+      state,
+    )
+  ) {
+    if (age === 0)
+      return { category: "road" as const, label: "Out on road", age, period };
+    if (age !== null)
+      return {
+        category: "rts" as const,
+        label: "Prior-day route · return unconfirmed",
+        age,
+        period,
+      };
+  }
+  return {
+    category: "review" as const,
+    label: "Route / return needs verification",
+    age,
+    period,
+  };
+}
+export function auditCustodyGroups(rows: StockItem[], capturedAt: string) {
+  const groups = new Map<
+    string,
+    {
+      key: string;
+      name: string;
+      driverId: string | null;
+      category: "road" | "rts" | "review";
+      rows: (StockItem & ReturnType<typeof auditCustodyStatus>)[];
+    }
+  >();
+  for (const row of new Map(rows.map((r) => [r.tid, r])).values()) {
+    if (row.kind === "expected") continue;
+    const status = auditCustodyStatus(row, capturedAt);
+    const driverId = row.driverId?.trim().toUpperCase() || null;
+    const name = row.driverName?.trim() || driverId || "Associate not supplied";
+    const key = `${status.category}:${driverId || (row.driverName?.trim().toLowerCase() ? `name:${row.driverName.trim().toLowerCase()}` : "unassigned")}`;
+    const group = groups.get(key) || {
+      key,
+      name,
+      driverId,
+      category: status.category,
+      rows: [],
+    };
+    if (row.driverName?.trim()) group.name = row.driverName.trim();
+    group.rows.push({ ...row, ...status });
+    groups.set(key, group);
+  }
+  return [...groups.values()]
+    .map((g) => ({
+      ...g,
+      rows: g.rows.sort(
+        (a, b) => (b.age ?? -1) - (a.age ?? -1) || a.tid.localeCompare(b.tid),
+      ),
+    }))
+    .sort(
+      (a, b) =>
+        (b.rows[0]?.age ?? -1) - (a.rows[0]?.age ?? -1) ||
+        b.rows.length - a.rows.length ||
+        a.name.localeCompare(b.name),
+    );
+}
 export function auditFinding(
   summary: ReturnType<typeof stockSummary>,
   labels: number,
@@ -185,7 +287,6 @@ export function auditFinding(
   return summary.missing.length ||
     summary.extra.length ||
     labels ||
-    changes.openRoutes.length ||
     changes.review.length ||
     changes.moved.length
     ? "discrepancies"
