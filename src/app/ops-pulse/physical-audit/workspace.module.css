@@ -48,7 +48,7 @@
 .custodyParcel { padding:8px 0; border-bottom:1px solid #e6ebf2; }
 .custodyParcel summary { justify-content:space-between; font-size:12px; }
 @media(max-width:600px) { .custodyCards strong { font-size:14px; } .custodyCards strong small { display:block; } }
-.custodyRow { border-bottom:1px solid #e6ebf2; padding:10px 0; }
+.custodyRow { border-bottom:1px solid #e6ebf2; padding:9px 8px; }
 .custodyRow summary { display:flex; gap:12px; flex-wrap:wrap; cursor:pointer; }
 .custodyRow summary span { color:#90600b; font-size:12px; }
 .header,
@@ -148,12 +148,34 @@
   padding: 16px;
 }
 .start {
-  padding: 28px;
-  max-width: 920px;
+  padding: 16px;
+  max-width: 1040px;
 }
 .start .toolbar {
-  margin: 18px 0;
+  margin: 10px 0;
 }
+.startHeading { display:flex; align-items:center; justify-content:space-between; gap:12px; }
+.startHeading h2 { display:flex; align-items:center; gap:8px; }
+.readinessBar { display:flex; align-items:center; flex-wrap:wrap; gap:12px; padding:12px 0 0; }
+.readinessBar>div { display:flex; align-items:baseline; gap:8px; }
+.readinessBar strong { font-size:25px; font-variant-numeric:tabular-nums; }
+.readinessBar span { font-size:12px; color:#61718a; }
+.readinessBar button { margin-left:auto; }
+.readinessBar .conflictBadge { background:#fff1f2; color:#9f1239; padding:4px 8px; border-radius:6px; }
+.custodyCards button { align-items:flex-start; gap:3px; padding:9px 12px; }
+.custodyCards strong { font-size:22px; font-variant-numeric:tabular-nums; }
+.custodyCards strong small { font-size:12px; }
+.custody .toolbar input { flex:1; min-width:160px; padding:7px 10px; }
+.custody .toolbar button { padding:6px 9px; font-size:12px; }
+.custody .toolbar details { font-size:12px; }
+.custodyRow>summary { gap:8px; align-items:center; min-height:24px; }
+.custodyRow>summary strong { font-size:12px; overflow-wrap:anywhere; }
+.custodyRow>summary svg { flex-shrink:0; transition:transform .15s; }
+.custodyRow:not([open])>summary svg { transform:rotate(-90deg); }
+.custody .olderRow { border-left:3px solid #ef4444; background:#fffafa; }
+.custody .olderRow>summary .overdue { color:#991b1b; font-size:11px; font-weight:650; margin-left:0; }
+.custody .pagination { justify-content:flex-end; padding:8px 0; font-size:11px; }
+@media(max-width:600px) { .startHeading {align-items:flex-start;} .startHeading small {font-size:10px;} .readinessBar strong {font-size:21px;} .custodyRow>summary strong {flex-basis:60%;} .readinessBar button {margin-left:0;} }
 .toolbar {
   flex-wrap: wrap;
 }
@@ -399,7 +421,7 @@
   animation: turn 1.5s linear infinite;
 }
 .preflight {
-  margin-top: 18px;
+  margin-top: 10px;
   border-top: 1px solid #e5eaf1;
 }
 .preflight summary span {

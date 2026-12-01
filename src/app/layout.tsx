@@ -61,7 +61,7 @@ export default function RootLayout({ children }: Readonly<{ children: ReactNode 
   return (
     <html lang="en">
       <body>
-        {opsHost ? <OpsPwaRegister /> : null}
+        {opsHost ? <OpsPwaRegister release={process.env.VERCEL_GIT_COMMIT_SHA || null} /> : null}
         {children}
       </body>
     </html>

@@ -588,15 +588,10 @@ export function PhysicalAuditWorkspace({
       {!showHistory &&
         (!view ? (
           <section className={styles.start}>
-            <Barcode size={32} />
-            <h2>
-              1 · Check custody &nbsp; 2 · Scan parcels &nbsp; 3 · Close &
-              export
-            </h2>
-            <p>
-              Check what is at the station and still with associates. Pause
-              shipment movement while counting.
-            </p>
+            <div className={styles.startHeading}>
+              <h2><Barcode size={18} /> Station readiness</h2>
+              <small>Check → Scan → Reconcile</small>
+            </div>
             <div className={styles.toolbar}>
               <label>
                 Station
@@ -620,12 +615,11 @@ export function PhysicalAuditWorkspace({
                 onClick={() => void start(true)}
                 disabled={readOnly || Boolean(busy) || !station}
               >
-                {busy || "Check station readiness"}
+                {busy || (preflight ? "Recheck station" : "Check station readiness")}
               </button>
             </div>
             <small>
-              Includes fresh receipts, inducted shipments, holds and returns.
-              Source errors block the audit; they never become zero shipments.
+              Includes today's receipts and returns. Pause shipment movement while scanning.
             </small>
             {history
               .filter(
@@ -649,29 +643,24 @@ export function PhysicalAuditWorkspace({
               ))}
             {preflight && (
               <div className={styles.preflight}>
-                <h3>Before you scan</h3>
-                <p>
-                  {preflight.rows.filter((r) => r.kind === "expected").length}{" "}
-                  station shipments ·{" "}
-                  {preflight.rows.filter((r) => r.kind === "review").length}{" "}
-                  source conflicts
-                </p>
+                <div className={styles.readinessBar}>
+                  <div><strong>{preflight.rows.filter((r) => r.kind === "expected").length}</strong><span>Expected at station</span></div>
+                  {preflight.rows.some((r) => r.kind === "review") && (
+                    <span className={styles.conflictBadge}>{preflight.rows.filter((r) => r.kind === "review").length} source conflicts</span>
+                  )}
                 <button
                   className={styles.primary}
                   disabled={readOnly || Boolean(busy)}
                   onClick={() => void start()}
                 >
-                  <Barcode size={18} /> Start scanning station shipments
+                  <Barcode size={18} /> Start scanning
                 </button>
+                </div>
                 <CustodyList
                   rows={preflight.rows.filter((r) => r.kind !== "expected")}
                   capturedAt={preflight.capturedAt}
                 />
-                <p>
-                  You can continue the audit. Parcels with associates stay
-                  outside the station count; returns received during scanning
-                  are added on recheck.
-                </p>
+                <small>Parcels with associates are excluded from the station count. New returns are checked at closure.</small>
               </div>
             )}
           </section>
@@ -1281,7 +1270,7 @@ function CustodyList({
   );
   useEffect(
     () =>
-      setPage((p) => Math.min(p, Math.max(1, Math.ceil(filtered.length / 10)))),
+      setPage((p) => Math.min(p, Math.max(1, Math.ceil(filtered.length / 6)))),
     [filtered.length],
   );
   const choose = (value: string) => {
@@ -1317,7 +1306,7 @@ function CustodyList({
             >
               <span>{label}</span>
               <strong>
-                {associates} associates <small>· {count} shipments</small>
+                {count} <small>shipments · {associates} associates</small>
               </strong>
               <small className={old ? styles.overdue : undefined}>
                 {old
@@ -1414,14 +1403,14 @@ function CustodyList({
         )}
       </div>
       <small>
-        Heads-up only · you can continue scanning. Last checked{" "}
+        Does not block the audit · checked{" "}
         {when(capturedAt)} IST.
       </small>
-      {filtered.slice((page - 1) * 10, page * 10).map((g) => (
+      {filtered.slice((page - 1) * 6, page * 6).map((g) => (
         <CustodyAssociate key={g.key} group={g} />
       ))}
       {!filtered.length && <p>No associates match these filters.</p>}
-      {filtered.length > 10 && (
+      {filtered.length > 6 && (
         <div className={styles.pagination}>
           <button
             type="button"
@@ -1431,11 +1420,11 @@ function CustodyList({
             Previous
           </button>
           <span>
-            {page} / {Math.ceil(filtered.length / 10)}
+            {page} / {Math.ceil(filtered.length / 6)} · {filtered.length} associate groups
           </span>
           <button
             type="button"
-            disabled={page * 10 >= filtered.length}
+            disabled={page * 6 >= filtered.length}
             onClick={() => setPage(page + 1)}
           >
             Next
@@ -1455,7 +1444,7 @@ function CustodyAssociate({
   const older = g.rows.filter((r) => r.age !== null && r.age > 0).length;
   return (
     <details
-      className={styles.custodyRow}
+      className={`${styles.custodyRow} ${older ? styles.olderRow : ""}`}
       onToggle={(e) => setExpanded(e.currentTarget.open)}
     >
       <summary>
@@ -1470,7 +1459,7 @@ function CustodyAssociate({
         </span>
         <b>{g.rows.length} shipments</b>
         {older > 0 && (
-          <span className={styles.overdue}>{older} from previous days</span>
+          <span className={styles.overdue}>{older} previous days · oldest scan {Math.max(...g.rows.map((r) => r.age ?? 0))}d ago</span>
         )}
       </summary>
       {expanded && (
