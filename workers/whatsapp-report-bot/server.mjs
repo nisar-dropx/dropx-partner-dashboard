@@ -14,6 +14,7 @@ import {
   DisconnectReason,
   downloadMediaMessage,
   fetchLatestBaileysVersion,
+  fetchLatestWaWebVersion,
   makeCacheableSignalKeyStore,
   makeWASocket,
   normalizeMessageContent,
@@ -410,12 +411,22 @@ async function startSocket({ method, phone = null }) {
   session.manualStop = false;
   session.pairingPhone = method === "code" ? phone : null;
   const { state: authState, saveCreds, registered } = await useRemoteAuthState(authCall);
+  // Prefer live web.whatsapp.com revision. fetchLatestBaileysVersion() can report
+  // isLatest:true while returning a stale build that WhatsApp rejects (405 / no QR).
   let version;
+  let versionSource = "bundled";
   try {
-    ({ version } = await fetchLatestBaileysVersion());
+    ({ version } = await fetchLatestWaWebVersion());
+    versionSource = "wa-web";
   } catch {
-    version = undefined; // fall back to the library's bundled version
+    try {
+      ({ version } = await fetchLatestBaileysVersion());
+      versionSource = "baileys-manifest";
+    } catch {
+      version = undefined;
+    }
   }
+  if (version) logger.info({ version: version.join("."), versionSource }, "whatsapp web version");
   const sock = makeWASocket({
     ...(version ? { version } : {}),
     // Cache keys in memory so every message doesn't round-trip to the portal.
@@ -484,6 +495,7 @@ async function startSocket({ method, phone = null }) {
     }
     if (connection === "close") {
       const code = lastDisconnect?.error?.output?.statusCode;
+      const boomMsg = String(lastDisconnect?.error?.message || "");
       const wasRegistered = Boolean(sock.authState?.creds?.registered || sock.authState?.creds?.me?.id);
       session.sock = null;
       if (code === DisconnectReason.loggedOut) {
@@ -495,7 +507,13 @@ async function startSocket({ method, phone = null }) {
         // Normal right after linking: WhatsApp asks for a fresh connection.
         startSocket({ method: "qr" }).catch(() => scheduleReconnect());
       } else if (!wasRegistered) {
-        setState("idle", "Linking timed out. Click Link again in the portal.");
+        const tooOld = code === 405 || /405|client.?too.?old|outdated/i.test(boomMsg);
+        setState(
+          "idle",
+          tooOld
+            ? "WhatsApp rejected this worker build (client too old). Redeploy Report Bot, then click Link again."
+            : "Linking timed out. Click Link again in the portal."
+        );
       } else if (!session.manualStop) {
         setState("closed", lastDisconnect?.error?.message ?? "Connection lost.");
         scheduleReconnect();
