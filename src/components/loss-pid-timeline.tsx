@@ -1,4 +1,6 @@
 'use client';
+import {EvidencePreview} from './evidence-preview';
+import {finalResponseFileUrl} from './loss-final-response-file';
 import {useEffect,useState} from 'react';
 import type {PidEvent} from '@/lib/ops-pulse/loss-pid-history';
 import {historyColumns,historyRows} from '@/lib/ops-pulse/loss-pid-history';
@@ -19,7 +21,7 @@ export function LossPidTimeline({month,caseKey,revision=0,initiallyOpen=false,em
   const contents=loading?<small role="status">Loading timeline…</small>:error?<p role="alert">{error} <button className={styles.button} onClick={()=>setRetry(n=>n+1)}>Retry</button></p>:<>
       {!embedded?<div className={styles.timelineTools}><small>Recorded changes · times in IST</small><button className={styles.button} onClick={()=>void download()} disabled={!events.length}>Export history</button></div>:null}
       <ol>{events.slice(0,shown).map(e=><li key={e.id}><details><summary><strong>{e.action.replaceAll('_',' ')}</strong><span>{e.actor} · {e.source}</span><time dateTime={e.at}>{new Date(e.at).toLocaleString('en-IN',{timeZone:'Asia/Kolkata'})} IST</time></summary>
-        {e.note?<p>{e.note}</p>:null}<dl>{e.changes.map((c,j)=><div key={j}><dt>{c.field}</dt><dd><del>{c.before}</del> → {c.after}</dd></div>)}</dl>
+        {e.note?<p>{e.note}</p>:null}{e.responseAttachment?<EvidencePreview href={finalResponseFileUrl(e.month,e.case_key,e.responseAttachment.id)} fileName={e.responseAttachment.fileName} contentType={e.responseAttachment.contentType} label="Amazon final response" className={styles.button}/>:null}<dl>{e.changes.map((c,j)=><div key={j}><dt>{c.field}</dt><dd><del>{c.before}</del> → {c.after}</dd></div>)}</dl>
       </details></li>)}</ol>
       {!events.length?<small>No recorded changes for this tracking ID.</small>:null}{shown<events.length?<button className={styles.button} onClick={()=>setShown(n=>n+20)}>Show older changes ({events.length-shown})</button>:null}
     </>;

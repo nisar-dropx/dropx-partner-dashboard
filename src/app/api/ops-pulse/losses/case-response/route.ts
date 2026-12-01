@@ -67,7 +67,7 @@ export async function GET(request: Request) {
     );
   }
 }
-async function transition(b: Record<string, any>) {
+async function transition(b: Record<string, any>, attachments = new Map<string, any>()) {
   const ctx = await recoveryContext(
     String(b.month || ""),
     String(b.case_key || ""),
@@ -95,10 +95,23 @@ async function transition(b: Record<string, any>) {
     throw Error(
       "Only SLP Manager, National Head, Finance Manager or Managing Partner can manage redisputes.",
     );
+  let responseFile: any = null;
+  if (["won","lost"].includes(b.action) && b.response_attachment_id) {
+    const id = String(b.response_attachment_id);
+    if (!/^[0-9a-f-]{36}$/i.test(id)) throw Error("Invalid response attachment.");
+    const cacheKey = `${ctx.scope.company}|${ctx.auth.userId}|${id}`;
+    responseFile = attachments.get(cacheKey);
+    if (!responseFile) {
+      const result = await supabaseAdmin!.from("nl_recovery_attachments").select("id,file_name,content_type,storage_path").eq("company_id",ctx.scope.company).eq("id",id).eq("created_by",ctx.auth.userId).maybeSingle();
+      if (result.error || !result.data || !result.data.storage_path.includes('/nl-redispute/')) throw Error("Upload the response screenshot again before saving.");
+      responseFile = result.data; attachments.set(cacheKey,responseFile);
+    }
+  }
   const details = {
-    note: String(b.note || "").trim(),
+    note: String(b.note || "").trim() || (responseFile ? "Amazon final response attached." : ""),
     reason: String(b.reason || "").trim(),
     evidence_url: String(b.evidence_url || "").trim(),
+    ...(responseFile ? {response_attachment_id:responseFile.id,response_file_name:responseFile.file_name,response_content_type:responseFile.content_type} : {}),
     ...(b.action === "response" ? {
       cctv_url: b.cctv_not_required === true ? "" : String(b.cctv_url || "").trim(),
       cctv_not_required: b.cctv_not_required === true,
@@ -186,6 +199,11 @@ export async function POST(request: Request) {
         const error = lscTicketError(ticketDetails);
         if (error) return reply({error}, 400);
       }
+      if (b.action === 'bulk_outcome') b.rows = b.rows.map((row:any) => row && typeof row === 'object' ? {...row,
+        ...(b.shared_response_note ? {note:String(b.shared_response_note).trim()} : {}),
+        ...(b.response_attachment_id ? {response_attachment_id:b.response_attachment_id} : {}),
+      } : row);
+      const attachments = new Map<string, any>();
       const seen = new Set<string>();
       for (const row of b.rows) {
         if (
@@ -209,7 +227,7 @@ export async function POST(request: Request) {
         if (!(b.action === 'bulk_outcome' ? ['won','lost'] : b.action === 'bulk_tracking' ? ['tracking'] : ["activate","revoke"]).includes(action)) return reply({error:b.action === 'bulk_outcome'?"Choose Recoverable or Non-recoverable for each shipment.":"Choose Enable or Disable for each shipment."},400);
         if (action === "revoke" && (typeof row.note !== "string" || row.note.trim().length < 10 || row.note.length > 4000)) return reply({error:"Disabling requires a reason (10–4000 characters)."},400);
         if(b.action === "bulk_outcome") {
-          const error=finalOutcomeError({action:row.action,note:String(row.note||""),tt_reference:String(row.tt_reference||""),outcome_on:String(row.outcome_on||""),recovery_month:String(row.recovery_month||"")});
+          const error=finalOutcomeError({action:row.action,note:String(row.note||""),tt_reference:String(row.tt_reference||""),outcome_on:String(row.outcome_on||""),recovery_month:String(row.recovery_month||""),response_attachment_id:row.response_attachment_id});
           if(error)return reply({error},400);
         }
         const key = `${row.month}|${row.case_key}`;
@@ -225,7 +243,7 @@ export async function POST(request: Request) {
         try {
           const saved = await transition(b.action === 'bulk_tracking'
             ? {month: row.month, case_key: row.case_key, version: row.version, ...ticketDetails, action: 'tracking'}
-            : { ...row, action: b.action === "bulk_activate" ? "activate" : row.action });
+            : { ...row, action: b.action === "bulk_activate" ? "activate" : row.action }, attachments);
           companies.add(saved.company);
           return {
             month: row.month,

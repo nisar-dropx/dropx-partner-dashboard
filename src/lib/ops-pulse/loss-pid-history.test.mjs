@@ -32,3 +32,10 @@ test('transient source refresh toggles, baselines and exact duplicates are not u
  assert.equal(visible[0].actor,'Amazon source import (system)');
  assert.deepEqual(visible[0].changes,[{field:'amount',before:'100',after:'120'}]);
 });
+
+test('stations see final response evidence and actor without internal review or salary changes',async()=>{
+ const {stationVisiblePidEvents,pidEvent}=await import('./loss-pid-history.ts');
+ const final=pidEvent('Redispute',{id:'1',month:'2026-09',case_key:'T1',action:'lost',actor_name:'SLP reviewer',created_at:'2026-12-01T10:00:00Z',note:'Amazon confirmed recoverable',tracking:{details:{response_attachment_id:'file',response_file_name:'response.png',response_content_type:'image/png'},after:{workflow_status:'lost',tt_reference:'private-ticket'}}});
+ const visible=stationVisiblePidEvents([final,{...final,id:'2',action:'approve'},{...final,id:'3',source:'Exception'}]);
+ assert.equal(visible.length,1);assert.equal(visible[0].source,'Final response');assert.equal(visible[0].actor,'SLP reviewer');assert.equal(visible[0].responseAttachment.id,'file');assert.equal(visible[0].note,'Amazon confirmed recoverable');assert.deepEqual(visible[0].changes,[]);assert.equal(visible[0].ticket,undefined);
+});

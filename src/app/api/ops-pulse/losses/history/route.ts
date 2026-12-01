@@ -4,6 +4,7 @@ import { getAuthorization, hasPermission } from '@/lib/authorization';
 import { nlStationScope } from '@/lib/ops-pulse/nl-loss';
 import { supabaseAdmin } from '@/lib/supabase-admin';
 import { readAllRows } from '@/lib/supabase-pagination';
+import { stationVisiblePidEvents } from '@/lib/ops-pulse/loss-pid-history';
 import { loadPidHistory } from '@/lib/ops-pulse/loss-pid-history-data';
 export const dynamic='force-dynamic';
 const reply=(body:unknown,status=200)=>Response.json(body,{status,headers:{'Cache-Control':'private, no-store'}});
@@ -31,7 +32,7 @@ export async function GET(request:Request) {
     const row = selected.data;
     const requestData = requestResult.data;
     const ticket = ticketResult.data;
-    const visibleEvents = mayViewRedisputeBreakdown(auth) ? events : events.filter(e => !['Redispute','Exception'].includes(e.source));
+    const visibleEvents = mayViewRedisputeBreakdown(auth) ? events : stationVisiblePidEvents(events);
     return reply({events:visibleEvents,tid:tid||key, detail:{
       month:row.month, station:row.station_code, amount:row.amount, sourceUpdatedAt:row.source_updated_at,
       status:responseLabel({...row,request:requestData}), decision:row.source_status,

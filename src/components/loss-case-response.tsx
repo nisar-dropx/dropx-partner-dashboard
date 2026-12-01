@@ -3,6 +3,8 @@ import { useEffect, useId, useState } from "react";
 import { TrackingDetailModal } from "./tracking-detail-modal";
 import { ImproveRedisputeRemark } from "./improve-redispute-remark";
 import { LossPidTimeline } from "./loss-pid-timeline";
+import {LossFinalResponseFile,type FinalResponseFile,finalResponseFileUrl} from './loss-final-response-file';
+import {EvidencePreview} from './evidence-preview';
 import { LossEvidencePreview } from "./loss-evidence-preview";
 import type { RedisputeWindow } from "./loss-redispute-desk";
 import styles from "./nl-loss.module.css";
@@ -19,7 +21,7 @@ type Data = {
     recovery_month?: string;
     final_note?: string;
     outcome_on?: string;
-    response_details?: Partial<StationEvidence>;
+    response_details?: Partial<StationEvidence> & {response_attachment_id?:string;response_file_name?:string;response_content_type?:string};
   };
   events: {
     id: string;
@@ -28,7 +30,7 @@ type Data = {
     evidence_url?: string;
     actor_name: string;
     created_at: string;
-    tracking?: { details?: Partial<StationEvidence> };
+    tracking?: { details?: Partial<StationEvidence> & {response_attachment_id?:string;response_file_name?:string;response_content_type?:string} };
   }[];
   canActivate: boolean;
   readOnly: boolean;
@@ -71,6 +73,8 @@ export function LossCaseResponse({
   initialAction?: "" | "return";
   onSaved?: (window: RedisputeWindow) => void;
 }) {
+  const [responseFile,setResponseFile]=useState<FinalResponseFile|null>(null),[responseUploading,setResponseUploading]=useState(false);
+  useEffect(()=>setResponseFile(null),[month,caseKey]);
   const [view, setView] = useState<"case" | "history">(initialView);
   useEffect(()=>setView(initialView),[initialView,viewRequest]);
   const paneId = useId();
@@ -138,7 +142,8 @@ export function LossCaseResponse({
           action: selectedAction,
           note,
           reason,
-          evidence_url: evidence,
+          evidence_url: selectedAction === "response" ? evidence : "",
+          response_attachment_id: ["won","lost"].includes(selectedAction) ? responseFile?.id : undefined,
           cctv_url: cctvNotRequired ? "" : cctv,
           cctv_not_required: cctvNotRequired,
           tt_reference: ticket,
@@ -169,10 +174,10 @@ export function LossCaseResponse({
   const selectedAction = actions.includes(action) ? action : actions[0] || "";
   const evidenceError = stationEvidenceError({ reason, note, tt_reference: ticket,
     evidence_url: evidence, cctv_url: cctv, cctv_not_required: cctvNotRequired });
-  const validNote = note.trim().length >= 10 && note.trim().length <= 4000;
-  const canSubmit = selectedAction === "response" ? !evidenceError : !!selectedAction && validNote
+  const validNote = (note.trim().length >= 10 && note.trim().length <= 4000) || (!!responseFile && !note.trim() && ["won","lost"].includes(selectedAction));
+  const canSubmit = !responseUploading && (selectedAction === "response" ? !evidenceError : !!selectedAction && validNote
     && (selectedAction !== "tracking" || (ticket.trim().length >= 3 && ticket.trim().length <= 160 && (!ticketUrl || (ticketUrl.startsWith("https://") && ticketUrl.length <= 2000))))
-    && (selectedAction !== "tracking" || !!due);
+    && (selectedAction !== "tracking" || !!due));
   const returnEvent = state === "returned" ? data?.events.find((event) => event.action === "return") : null;
   const actionNames: Record<string, string> = {
     activate: "Activate redispute",
@@ -360,6 +365,7 @@ export function LossCaseResponse({
                           />
                         </label>
                       ) : null}
+                      {["won","lost"].includes(selectedAction)?<LossFinalResponseFile anchor={{month,case_key:caseKey}} value={responseFile} onChange={setResponseFile} disabled={busy} onBusy={setResponseUploading}/>:null}
                       {["won","lost"].includes(selectedAction)?<label>Amazon final response date<input type="date" required max={new Date().toLocaleDateString("en-CA",{timeZone:"Asia/Kolkata"})} value={outcomeOn} onChange={e=>setOutcomeOn(e.target.value)}/></label>:null}
                       {selectedAction === "lost" ? (
                         <label>
@@ -380,7 +386,7 @@ export function LossCaseResponse({
                       rows={2}
                       minLength={10}
                       maxLength={4000}
-                      required
+                      required={!responseFile || !["won","lost"].includes(selectedAction)}
                       placeholder={selectedAction === "response" ? "Explain why the loss should be reconsidered and what the evidence shows." : selectedAction === "return" ? "Tell the station exactly what to correct before resubmitting." : undefined}
                     />
                   </label>
@@ -415,6 +421,7 @@ export function LossCaseResponse({
                 </small>
                 {e.action === "response" && e.tracking?.details?.reason ? <strong>{e.tracking.details.reason}</strong> : null}
                 <p>{e.note}</p>
+                {e.tracking?.details?.response_attachment_id?<EvidencePreview href={finalResponseFileUrl(month,caseKey,e.tracking.details.response_attachment_id)} fileName={e.tracking.details.response_file_name} contentType={e.tracking.details.response_content_type} label="Amazon final response" className={styles.button}/>:null}
                 {e.action === "response" && e.tracking?.details ? <EvidenceLinks details={e.tracking.details} /> : e.evidence_url ? (
                   <LossEvidencePreview href={e.evidence_url} label="Evidence" className={styles.button}/>
                 ) : null}

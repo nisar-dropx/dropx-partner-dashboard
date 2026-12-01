@@ -2,7 +2,7 @@ import { lossCorrespondence, type LossCorrespondence } from './loss-corresponden
 /** Shared, salary-safe history representation for the tracking timeline and Excel export. */
 export type PidEvent = {
   id: string; month: string; case_key: string; source: string; action: string;
-  actor: string; at: string; note: string; correspondence?: LossCorrespondence[]; ticket?: {reference:string;stationReference:string;status:string;url:string}; changes: { field: string; before: string; after: string }[];
+  actor: string; at: string; note: string; responseAttachment?: {id:string;fileName:string;contentType:string}; correspondence?: LossCorrespondence[]; ticket?: {reference:string;stationReference:string;status:string;url:string}; changes: { field: string; before: string; after: string }[];
 };
 const privateKeys = new Set(['salary_payable','salary_gross','salary_source','recovery_limit','override_limit','reserved']);
 // Import bookkeeping is not a business change. In particular, every refresh briefly
@@ -43,6 +43,7 @@ export function pidEvent(source: string, row: Record<string, any>): PidEvent {
     action:row.action || (after.is_deleted ? 'Plan removed' : after.outcome_label ? `Recovery · ${after.outcome_label}` : 'Recovery updated'),
     actor, at:row.created_at,
     note:row.note || after.remarks || '', changes:historyChanges(before,after),
+    ...(source === 'Redispute' && row.tracking?.details?.response_attachment_id ? {responseAttachment:{id:String(row.tracking.details.response_attachment_id),fileName:String(row.tracking.details.response_file_name||''),contentType:String(row.tracking.details.response_content_type||'')}} : {}),
     ...(source === 'Redispute' ? { ticket: {reference:String(after.tt_reference || ''),stationReference:String(after.response_details?.tt_reference || ''),status:String(after.workflow_status || ''),url:String(after.tt_url || '')} } : {}),
     ...(source === 'Source' ? { correspondence: [lossCorrespondence(after.details?.extra), lossCorrespondence(before.details?.extra)] } : {})};
 }
@@ -68,4 +69,14 @@ export function historyRows(events: PidEvent[], tidByCase: Map<string,string>) {
     const base=[tidByCase.get(key)||e.case_key,e.month,e.case_key,new Date(e.at).toLocaleString('en-IN',{timeZone:'Asia/Kolkata',hour12:false}),e.actor,e.source,e.action,e.note];
     return (e.changes.length ? e.changes : [{field:'',before:'',after:''}]).map(c=>[...base,c.field,c.before,c.after]);
   });
+}
+
+/** Stations see final evidence and remarks without internal exception/review details. */
+export function stationVisiblePidEvents(events:PidEvent[]):PidEvent[]{
+ return events.flatMap(e=>{
+  if(e.source==='Exception')return [];
+  if(e.source!=='Redispute')return [e];
+  if(!['won','lost'].includes(e.action))return [];
+  return [{id:e.id,month:e.month,case_key:e.case_key,source:'Final response',action:e.action==='won'?'Final outcome · Non-recoverable':'Final outcome · Recoverable',actor:e.actor,at:e.at,note:e.note,responseAttachment:e.responseAttachment,changes:[]}];
+ });
 }
