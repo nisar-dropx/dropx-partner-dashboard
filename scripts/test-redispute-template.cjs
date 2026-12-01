@@ -1,0 +1,34 @@
+const ts=require('typescript'),fs=require('fs'),path=require('path'),assert=require('node:assert/strict');
+function load(file){file=path.resolve(file);if(!path.extname(file))file+='.ts';const m={exports:{}};new Function('require','module','exports',ts.transpileModule(fs.readFileSync(file,'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,esModuleInterop:true}}).outputText)(id=>id.startsWith('.')?load(path.join(path.dirname(file),id)):require(id),m,m.exports);return m.exports;}
+(async()=>{
+ const {buildOutcomeWorkbook}=load('src/lib/ops-pulse/loss-outcome-workbook');
+ const {parseFinalOutcomeRows}=load('src/lib/ops-pulse/loss-final-outcome');
+ const {submitOutcomeBatches}=load('src/lib/ops-pulse/loss-outcome-batches');
+ const {redisputeProgress,emptyQueueFilters,queueFacetOptions,matchesQueueFilters}=load('src/lib/ops-pulse/loss-redispute-queue');
+ const entries=Array.from({length:251},(_,i)=>({station:i%2?'KOZA':'PEUA',month:'2026-09',tid:'000'+i,status:i%3?'Approved':'Awaiting review'}));
+ const bytes=await buildOutcomeWorkbook(entries),XLSX=require('xlsx'),book=XLSX.read(bytes,{type:'array'});
+ assert.deepEqual(book.SheetNames,['Final outcomes','README']);
+ const data=XLSX.utils.sheet_to_json(book.Sheets['Final outcomes'],{header:1,raw:false,defval:''});
+ assert.equal(data.length,252,'No silent 100-row cap');assert.equal(data[251][2],'000250');assert.equal(book.Sheets['Final outcomes'].C2.t,'s');
+ const zip=await require('jszip').loadAsync(bytes),xml=await zip.file('xl/worksheets/sheet1.xml').async('string');
+ assert.match(xml,/sqref="E2:E252"/);assert.match(xml,/errorStyle="stop"/);assert.match(xml,/Recoverable,Non-recoverable/);assert.match(xml,/state="frozen"/);
+ assert.throws(()=>parseFinalOutcomeRows(data),/No final outcomes/);
+ const today=new Date().toLocaleDateString('en-CA',{timeZone:'Asia/Kolkata'});
+ data[1][4]='Recoverable';data[1][5]=today;data[1][6]='Amazon rejected the redispute';
+ data[251][4]='Non-recoverable';data[251][5]=today;data[251][6]='Amazon accepted the redispute';
+ let parsed=parseFinalOutcomeRows(data);assert.equal(parsed.length,2);assert.equal(parsed[1].action,'won');assert.equal(parsed[0].station,'PEUA');assert.equal(parsed[0].error,'');
+ data[2][4]='recoevrable';parsed=parseFinalOutcomeRows(data);assert.match(parsed[1].inputError,/Choose Recoverable/);assert.match(parsed[1].error,/Row 3/);
+ const identities=entries.map(e=>({month:e.month,case_key:e.tid}));let calls=[],saved=[];
+ let result=await submitOutcomeBatches(identities,async batch=>{calls.push(batch.length);return {results:batch.map((r,i)=>({...r,ok:!(r.case_key==='000101'),window:r,error:'Stale version'}))};},w=>saved.push(...w));
+ assert.deepEqual(calls,[100,100,51]);assert.equal(saved.length,250);assert.equal(result.results.filter(r=>!r.ok).length,1);
+ calls=[];saved=[];result=await submitOutcomeBatches(identities,async batch=>{calls.push(batch.length);if(calls.length===2)throw Error('Network interrupted');return {results:batch.map(r=>({...r,ok:true,window:r}))};},w=>saved.push(...w));
+ assert.deepEqual(calls,[100,100]);assert.equal(saved.length,100);assert.match(result.results[100].error,/may have saved/);assert.match(result.results[200].error,/Not submitted/);
+ const states=['awaiting_station','awaiting_review','returned','approved','with_vendor','won','lost'];
+ const progress=states.map(workflow_status=>redisputeProgress({enabled:!['won','lost'].includes(workflow_status),workflow_status,followup_status:'',response_details:workflow_status==='awaiting_station'?{}:{reason:'Evidence supplied'}}));
+ assert.equal(progress[0].submission,'Not submitted');assert.equal(progress[1].amazon,'Awaiting station / review');assert.equal(progress[2].submission,'Correction requested');assert.equal(progress[3].readyForTicket,true);assert.equal(progress[4].readyForTicket,false);assert.equal(progress[5].amazon,'Non-recoverable');assert.equal(progress[6].amazon,'Recoverable');
+ const facts=progress.map((p,i)=>({station:[i<4?'KOZA':'PEUA'],submission:[p.submission],amazon:[p.amazon]})),filters={...emptyQueueFilters(),station:['KOZA'],submission:['Submitted']};
+ assert.deepEqual(queueFacetOptions(facts,filters,'amazon'),['Awaiting station / review','Ready to raise TT']);
+ assert.equal(facts.filter(f=>matchesQueueFilters(f,filters)).length,2);
+ assert.ok(queueFacetOptions(facts,{...filters,amazon:['Non-recoverable']},'amazon').includes('Non-recoverable'),'Preserve zero-match selections');
+ console.log('PASS: 251-row workbook, literal TIDs, dropdown and README, blank outcome skip, typo validation, partial batches, uncertain response stop, stage separation and cascading filters');
+})().catch(e=>{console.error(e);process.exit(1)});

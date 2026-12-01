@@ -1,3 +1,33 @@
+## Redispute stages, Excel and NL recovery cycle — 1 December 2026
+
+Redispute has separate station-submission and Amazon-stage filters. All-results
+export includes every matching case; Download for TT includes only approved
+station submissions awaiting filing, with station reasons and evidence. Download
+never changes ticket state. Existing ticket recording remains optional and final
+outcomes still require an authorised reviewer and approved station evidence.
+
+Outcome workbooks contain every selected/filtered TID (no 100-row truncation),
+station, original month and current status, a README sheet, and a validated outcome
+dropdown. Blank outcomes are skipped. Uploaded station identifiers are checked;
+legacy templates remain supported. Up to 10,000 rows / 2 MB are previewed and sent
+in batches of 100. Row failures remain visible; ambiguous network results stop
+later batches and require refresh rather than an automatic retry.
+
+`recovery_cycle_month` is the operational NL period, independent of `recovery_month`
+(the existing payroll target). A final rejected NL redispute is projected into the
+latest published final NL period open for its station, even without an allocation.
+Original month/case keys, deductions, approval guards and source rows stay intact.
+Original-month cohorts in the monthly summary remain historical. Both NL loaders
+use composite month/TID keys so repeated TIDs cannot inherit another month's plan.
+No open NL cycle is shown as awaiting an open period; a read-only fallback resolves
+it once a period is available. Closed original-period edits still require the
+existing controlled review; this release does not unlock historical records.
+
+Migration: `20261201160000_redispute_nl_recovery_cycle.sql`. Tests cover real SQL
+transitions with no payroll/allocation, closed and pending-source periods, audit,
+permission grants, month projections, repeated TIDs, workbook validation, all-row
+exports, cascading filters, and partial/uncertain uploads.
+
 ## Redispute final outcomes and recovery follow-up — 30 November 2026
 
 Recovery → All-month follow-up and Monthly / YTD summary are available to scoped

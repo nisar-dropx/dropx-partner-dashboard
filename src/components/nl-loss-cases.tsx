@@ -156,6 +156,7 @@ export function NlLossCases({
               value={money(c.amount)} date={(redisputeOf(c)?c.redispute?.updated_at:c.recovery?.updated_at)||undefined} updatedBy={(redisputeOf(c)?c.redispute?.updated_by_name:c.recovery?.updated_by_name)||undefined} historyCase={{month:c.month,caseKey:c.case_key}} open={active === c.month+":"+c.case_key}
               onTrack={() => setTracking({id:c.details.tid!,station:c.station_code})} onToggle={() => setActive(active===c.month+":"+c.case_key?null:c.month+":"+c.case_key)}
               status={<span className={showRedisputeBreakdown&&redisputeOf(c)?styles.done:caseUpdated(c)?styles.done:styles.pending}>{c.period_closed?"Closed · ":""}{showRedisputeBreakdown&&redisputeOf(c)?`Redispute · ${redisputeStatus({enabled:!!c.redispute?.enabled,workflow_status:c.redispute?.workflow_status||undefined,followup_status:c.redispute?.followup_status||"legacy"})}`:recoveryNeedsReview(c)?"Review needed":caseUpdated(c)?"Details updated":"Pending update"}{c.recovery&&!c.recovery.is_deleted?" · "+c.recovery.outcome_label:""}</span>}/>
+            {c.redispute?.workflow_status==='lost'?<div className={styles.hint}><strong>{c.month} loss · redispute rejected</strong> · NL recovery: {c.redispute.recovery_cycle_month||'Awaiting open NL period'}{c.redispute.final_note?<span> · {c.redispute.outcome_on}: {c.redispute.final_note}</span>:null}</div>:null}
             {active === `${c.month}:${c.case_key}` ? (
               <RecoveryForm
                 row={c}

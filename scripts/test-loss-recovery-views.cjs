@@ -42,6 +42,18 @@ data={stations:[{id:'a',company_id:'co',station_code:'ERSE',station_name:'Statio
  v=await loadRecoveryView(auth,'slp_initial',{station:'SPBE',period:'Aug-Sep'});assert.deepEqual(v.cases.map(c=>c.case_key),['slp:open']);assert.deepEqual(v.overviewRows.map(c=>c.case_key),['slp:open']);
  data.nl_loss_month_cases.pop();
  v=await loadRecoveryView(auth,'nl',{cluster:'aom:aom1',station:'SPBE'});assert.equal(v.cases.length,1);assert.equal(v.cases[0].station_code,'SPBE');
+ // Rejected old losses appear in the open NL cycle with their original keys intact.
+ data.nl_loss_month_cases.push({...row('nl:1','ERSE',500),month:'2026-10'});
+ data.nl_case_response_windows=[{company_id:'co',month:'2026-09',case_key:'nl:1',workflow_status:'lost',enabled:false,recovery_cycle_month:'2026-10',recovery_month:'2026-12',final_note:'Amazon rejected September redispute'}];
+ const carried=await loadNlLive(auth,{station:'ERSE',month:'2026-10'},'final');
+ assert.equal(carried.cases.length,2,'Both native October and September carry-forward appear once');
+ assert.equal(carried.totals[0].amount,27500);assert.equal(carried.overviewRows.length,2);
+ assert.equal(carried.cases.find(r=>r.month==='2026-09').redispute.recovery_cycle_month,'2026-10');
+ assert.equal(carried.cases.find(r=>r.month==='2026-10').redispute,null,'Repeated TID in another month must not inherit an outcome');
+ assert.ok(carried.cases.find(r=>r.month==='2026-09').recovery);assert.equal(carried.cases.find(r=>r.month==='2026-10').recovery,null,'Original recovery plan stays on original key');
+ assert.equal((await loadNlLive(auth,{station:'ERSE',month:'2026-09'},'final')).cases.some(r=>r.case_key==='nl:1'),false,'Active recovery is not stranded in the old month');
+ assert.equal((await loadRecoveryView(auth,'nl',{station:'ERSE',month:'2026-10'})).cases.length,2);
+ data.nl_loss_month_cases.pop();data.nl_case_response_windows=[];
  const {loadRecoveryPayables}=load('src/lib/ops-pulse/nl-recovery-payables.ts');data.workforce=[{id:'w1',company_id:'co',is_active:true,date_of_join:'2020-01-01'}];data.nl_loss_recoveries=[];
  const people=await loadRecoveryPayables(auth,'co','b','2026-09','slp:1',policy,'2026-10-25');assert.deepEqual(people[0].station_codes,['SPBE','JUGD']);assert.deepEqual(payoutCalls[0][4],{workforceIds:['w1'],includeLossRecoveries:false});assert.equal(payoutCalls[0][1].hasAllLocationAccess,true,'All-location pay for selected people remains included');assert.equal(people[0].recovery_limit,10000);assert.equal(people[0].salary_gross,12000);assert.equal(people[0].salary_month,'2026-10');assert.equal(payoutCalls[0][2],'2026-10-01');
  data.nl_loss_recoveries=[{company_id:'co',month:'2026-09',case_key:'OTHER',is_deleted:false,approval_status:'approved',allocations:[{ref:'workforce:w1',salary_month:'2026-10',amount:3000}]}];

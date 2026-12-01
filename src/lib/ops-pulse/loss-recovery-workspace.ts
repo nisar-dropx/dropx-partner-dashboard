@@ -13,7 +13,7 @@ export async function loadRecoveryWorkspace(auth: AuthorizationContext, includeA
   codes.length ? readAllRows(supabaseAdmin!.from('nl_loss_month_cases').select('*').eq('company_id',company).in('station_code',codes).order('month').order('case_key')) : {data:[],error:null},
   readAllRows(supabaseAdmin!.from('nl_loss_recoveries').select('*').eq('company_id',company).eq('is_deleted',false).order('month').order('case_key')),
   includeAllCases ? {ready:true,lines:[]} : loadRecoveryLedger(auth),
-  readAllRows(supabaseAdmin!.from("nl_case_response_windows").select("month,case_key,enabled,workflow_status,recovery_month,final_note,outcome_on,final_recorded_at,updated_at,tt_reference,followup_on").eq("company_id",company).order("month").order("case_key")),
+  readAllRows(supabaseAdmin!.from("nl_case_response_windows").select("month,case_key,enabled,workflow_status,recovery_month,recovery_cycle_month,final_note,outcome_on,final_recorded_at,updated_at,tt_reference,followup_on").eq("company_id",company).order("month").order("case_key")),
  ]);
  if(redisputes.error || cases.error || plans.error || !ledger.ready) throw Error('The recovery queue could not be loaded completely. Retry.');
  const pending=(redisputes.data||[]).some(w=>w.workflow_status==='lost'&&!w.recovery_month);
@@ -22,6 +22,12 @@ export async function loadRecoveryWorkspace(auth: AuthorizationContext, includeA
   if(targets.error)throw Error('Open recovery payrolls could not be loaded. Retry.');
   const byCase=new Map<string,string>((targets.data||[]).map((t:{month:string;case_key:string;recovery_month:string})=>[`${t.month}|${t.case_key}`,t.recovery_month]));
   for(const w of redisputes.data||[])if(w.workflow_status==='lost'&&!w.recovery_month)w.recovery_month=byCase.get(`${w.month}|${w.case_key}`)||null;
+ }
+ if((redisputes.data||[]).some(w=>w.workflow_status==='lost'&&!w.recovery_cycle_month)){
+  const targets=await supabaseAdmin!.rpc('nl_redispute_cycle_targets',{p_company:company});
+  if(targets.error)throw Error('Open NL recovery periods could not be loaded. Retry.');
+  const byCase=new Map<string,string>((targets.data||[]).map((w:{month:string;case_key:string;recovery_cycle_month:string})=>[`${w.month}|${w.case_key}`,w.recovery_cycle_month]));
+  for(const w of redisputes.data||[])if(w.workflow_status==='lost'&&!w.recovery_cycle_month)w.recovery_cycle_month=byCase.get(`${w.month}|${w.case_key}`)||null;
  }
  const responseByKey=new Map((redisputes.data||[]).map(w=>[`${w.month}|${w.case_key}`,w]));
  const byKey=new Map((plans.data||[]).map(p=>[`${p.month}|${p.case_key}`,p as Recovery]));

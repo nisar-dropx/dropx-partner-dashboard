@@ -239,8 +239,19 @@ export async function loadRecoveryView(
   const all = ((meta.data ?? []) as MetaRow[]).filter((r) =>
     slp ? inStage(r) : hasFinalLossOutcome(isRecoverable(r.source_status, accepted), r.source_status, r.status, r.stage),
   );
-  const periodOf = (r: { month: string; period: string | null }) =>
-    slp ? r.period || r.month : r.month;
+  const responseWindows = slp ? {data:[],error:null} : await readAllRows(supabaseAdmin.from("nl_case_response_windows")
+    .select("month,case_key,enabled,workflow_status,recovery_month,recovery_cycle_month,final_note,outcome_on,followup_status,updated_at,updated_by_name,tt_reference,response_details")
+    .eq("company_id",company).order("month").order("case_key"));
+  if(responseWindows.error)throw Error("Redispute outcomes could not be loaded completely. Retry.");
+  if(!slp && (responseWindows.data||[]).some(w=>w.workflow_status==='lost'&&!w.recovery_cycle_month)){
+    const targets=await supabaseAdmin.rpc('nl_redispute_cycle_targets',{p_company:company});
+    if(targets.error)throw Error('Open NL recovery periods could not be loaded. Retry.');
+    const byCase=new Map<string,string>((targets.data||[]).map((w:{month:string;case_key:string;recovery_cycle_month:string})=>[`${w.month}|${w.case_key}`,w.recovery_cycle_month]));
+    for(const w of responseWindows.data||[])if(w.workflow_status==='lost'&&!w.recovery_cycle_month)w.recovery_cycle_month=byCase.get(`${w.month}|${w.case_key}`)||null;
+  }
+  const redisputeByKey=new Map((responseWindows.data||[]).map(r=>[`${r.month}|${r.case_key}`,r]));
+  const periodOf = (r: { month: string; period: string | null; case_key:string }) =>
+    slp ? r.period || r.month : redisputeByKey.get(`${r.month}|${r.case_key}`)?.recovery_cycle_month || r.month;
   // Newest first. An SLP period ("Aug-Sep") is ordered by the latest month it contains.
   const latest = new Map<string, string>();
   for (const r of all) {
@@ -285,15 +296,9 @@ export async function loadRecoveryView(
       lossFilterMatches(reason, r.reason || "Unspecified"),
   );
   const overviewMonths = [...new Set(filtered.map((r) => r.month))];
-  const [overviewPlans, responseWindows] = await Promise.all([
-    readAllRows(supabaseAdmin.from("nl_loss_recoveries").select("month,case_key,is_deleted,approval_status,outcome_code,recovery_details,source_amount,source_status,allocations,updated_at").eq("company_id",company).in("month",overviewMonths.length?overviewMonths:["__NONE__"]).order("month").order("case_key")),
-    slp
-      ? Promise.resolve({ data: [], error: null })
-      : readAllRows(supabaseAdmin.from("nl_case_response_windows").select("month,case_key,enabled,workflow_status,recovery_month,followup_status,updated_at,updated_by_name,tt_reference,response_details").eq("company_id", company).in("month", overviewMonths.length ? overviewMonths : ["__NONE__"]).order("month").order("case_key")),
-  ]);
-  if(overviewPlans.error || responseWindows.error) throw Error("Recovery update totals could not be loaded.");
+  const overviewPlans=await readAllRows(supabaseAdmin.from("nl_loss_recoveries").select("month,case_key,is_deleted,approval_status,outcome_code,recovery_details,source_amount,source_status,allocations,updated_at").eq("company_id",company).in("month",overviewMonths.length?overviewMonths:["__NONE__"]).order("month").order("case_key"));
+  if(overviewPlans.error) throw Error("Recovery update totals could not be loaded.");
   const overviewByKey=new Map((overviewPlans.data||[]).map(p=>[`${p.month}|${p.case_key}`,p]));
-  const redisputeByKey=new Map((responseWindows.data||[]).map(r=>[`${r.month}|${r.case_key}`,r]));
   const totals = matchingStations
     .map((s) => {
       const rows = filtered.filter((r) => r.station_code === s.source_code);
@@ -352,7 +357,7 @@ export async function loadRecoveryView(
           recoverable(r) && (slp || hasFinalLossOutcome(true, r.source_status, r.details?.case_status, r.details?.extra?.current_sla_stage)) &&
           (!slp || inStage(r.details ?? {})) &&
           (month === ALL_PERIODS ||
-            lossFilterMatches(month || "", slp ? r.details?.period || r.month : r.month)) &&
+            lossFilterMatches(month || "", periodOf({...r,period:r.details?.period||null}))) &&
           lossFilterMatches(reason, r.details?.category || "Unspecified"),
       )
       .map((r) => ({
@@ -362,7 +367,7 @@ export async function loadRecoveryView(
       })) as NlCase[];
   }
   const closureStations = matchingStations.filter(s => lossFilterMatches(station, s.source_code) && all.some(r => r.station_code===s.source_code && inPeriod(r))).map(s=>s.source_code);
-  cases = cases.map(c=>({...c, period_closed:closures.some(l=>l.station_code===c.station_code && l.period===(slp ? c.details?.period || c.month : c.month))}));
+  cases = cases.map(c=>({...c, period_closed:closures.some(l=>l.station_code===c.station_code && (l.period===(slp ? c.details?.period || c.month : c.month)||(!slp&&l.period===c.redispute?.recovery_cycle_month)))}));
   const canEdit = !auth.readOnly && hasPermission(auth, "ops_losses", "edit");
   return {
     kind,

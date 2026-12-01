@@ -72,4 +72,22 @@ assert.equal((await act('mixed-refs','lost',{recovery_month:''})).recovery_month
 await db.query('update test_payroll set payroll_open=true where salary_month=$1',[dates.prior]);
 assert.equal((await db.query("select nl_redispute_recovery_target($1,$2,'mixed-refs') m",[company,dates.loss])).rows[0].m,dates.prior);
 for(const fn of ['nl_redispute_recovery_target(uuid,text,text)','nl_redispute_pending_targets(uuid)'])assert.equal((await db.query("select has_function_privilege('authenticated',$1,'execute') allowed",[fn])).rows[0].allowed,false);
+
+// Operational NL period is independent of payroll, including unallocated cases.
+await db.exec("alter table nl_loss_month_cases add column station_code text default 'A';alter table nl_loss_month_cases add column details jsonb default '{}';create table nl_loss_period_closures(company_id uuid,report text,period text,station_code text);");
+await db.exec("create or replace function nl_loss_assert_period_open(p_company uuid,p_month text,p_case text) returns void language plpgsql as $$ begin if p_case='closed' then raise exception 'Period closed';end if;end $$;");
+const cycle=fs.readFileSync('supabase/migrations/20261201160000_redispute_nl_recovery_cycle.sql','utf8');await db.exec(cycle);await db.exec(cycle);
+await db.query("insert into nl_loss_month_cases(company_id,month,case_key,report,source_status,station_code) values($1,$2,'oct-final','nl','Recoverable','B')",[company,dates.prior]);
+await db.query("insert into nl_loss_month_cases(company_id,month,case_key,report,source_status,station_code,details) values($1,$2,'new-initial','nl','Recoverable','A',$3)",[company,dates.current,{extra:{current_sla_stage:'NL1'},case_status:'pending'}]);
+await seed('nl-cycle');await db.exec("delete from nl_loss_recoveries where case_key='nl-cycle'");
+const cycled=await act('nl-cycle','lost',{tt_reference:'',recovery_month:''});assert.equal(cycled.recovery_cycle_month,dates.prior,'Use newest published final NL month, even without an allocation');assert.equal(cycled.month,dates.loss,'Original loss key stays unchanged');assert.equal(cycled.recovery_month,null,'NL routing does not invent payroll');
+const event=(await db.query("select tracking from nl_case_response_events where case_key='nl-cycle' order by action limit 1")).rows[0].tracking;assert.equal(event.after.recovery_cycle_month,dates.prior,'Final audit includes the NL cycle');
+await db.query("insert into nl_loss_period_closures values($1,'nl',$2,'A'),($1,'nl',$3,'A')",[company,dates.prior,dates.loss]);
+await assert.rejects(()=>db.query("select nl_loss_assert_period_open($1,$2,'nl-cycle')",[company,dates.loss]),/NL recovery period.*closed/);
+await seed('nl-no-open');const noCycle=await act('nl-no-open','lost',{tt_reference:''});assert.equal(noCycle.recovery_cycle_month,null,'Never route into a closed NL period');
+await db.exec("update nl_loss_month_cases set details='{\"case_status\":\"resolved\"}' where case_key='new-initial'");
+assert.equal((await db.query("select recovery_cycle_month from nl_redispute_cycle_targets($1) where case_key='nl-no-open'",[company])).rows[0].recovery_cycle_month,dates.current,'Pending case becomes visible when a final NL month opens');
+assert.equal((await db.query("select recovery_cycle_month from nl_redispute_cycle_targets($1) where case_key='nl-cycle'",[company])).rows[0].recovery_cycle_month,dates.prior,'Recorded cycle stays auditable');
+await seed('cycle-win');assert.equal((await act('cycle-win','won',{tt_reference:''})).recovery_cycle_month,null);
+for(const fn of ['nl_redispute_cycle_target(uuid,text,text)','nl_redispute_cycle_targets(uuid)','nl_redispute_set_cycle()'])assert.equal((await db.query("select has_function_privilege('authenticated',$1,'execute') allowed",[fn])).rows[0].allowed,false);
 await db.close();console.log('PASS: unified ticket-free outcomes, latest open prior month, pending without payroll, later resumption, mixed allocations, approval gates, idempotency and access');

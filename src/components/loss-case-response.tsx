@@ -369,7 +369,7 @@ export function LossCaseResponse({
                       {["won","lost"].includes(selectedAction)?<label>Amazon final response date<input type="date" required max={new Date().toLocaleDateString("en-CA",{timeZone:"Asia/Kolkata"})} value={outcomeOn} onChange={e=>setOutcomeOn(e.target.value)}/></label>:null}
                       {selectedAction === "lost" ? (
                         <label>
-                          Recovery: latest eligible open payroll
+                          Recovery: latest open NL recovery month
                           <small>Only the unpaid balance returns to recovery. If no payroll is eligible, the case stays pending. Original loss month and prior deductions remain unchanged.</small>
                         </label>
                       ) : null}

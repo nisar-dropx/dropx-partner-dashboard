@@ -148,6 +148,7 @@ export type NlCase = {
     enabled: boolean;
     workflow_status: string;
     recovery_month: string | null;
+    recovery_cycle_month?: string | null;
     final_note?: string | null;
     outcome_on?: string | null;
     final_recorded_at?: string | null;

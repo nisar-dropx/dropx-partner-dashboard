@@ -8,7 +8,7 @@ import type { LscTicketDetails } from "@/lib/ops-pulse/loss-lsc-ticket";
 import { FleetMultiSelect } from "./fleet-multi-select";
 import "./loss-list-controls.css";
 import { useOpsReportExport } from "./ops-design-context";
-import { redisputeStage, redisputeStatus, isLscFollowup, emptyQueueFilters, matchesQueueFilters, queueFacetOptions, type QueueDimension, type QueueFacts } from "@/lib/ops-pulse/loss-redispute-queue";
+import { redisputeStage, redisputeStatus, redisputeProgress, isLscFollowup, emptyQueueFilters, matchesQueueFilters, queueFacetOptions, type QueueDimension, type QueueFacts } from "@/lib/ops-pulse/loss-redispute-queue";
 import { compareReportValues } from "@/lib/report-table-values";
 import type { ExcelReport } from "@/lib/download-report-excel";
 import type { NlCase } from "@/lib/ops-pulse/nl-loss-policy";
@@ -23,6 +23,7 @@ export type RedisputeWindow = {
   version: number;
   workflow_status?: string;
   recovery_month?: string;
+  recovery_cycle_month?: string;
   final_note?: string;
   outcome_on?: string;
   month: string;
@@ -61,7 +62,6 @@ export function LossRedisputeDesk({rows,windows,canActivate,stations=[],clusterO
   const applying=useRef(false);
   const byKey=useMemo(()=>new Map(rows.map(r=>[keyOf(r),r])),[rows]);
   const current=useMemo(()=>windows.map(w=>overrides[keyOf(w)]||w),[windows,overrides]);
-  const submitted=(w:RedisputeWindow)=>!!w.response_details?.reason;
   const today=new Date().toLocaleDateString('en-CA',{timeZone:'Asia/Kolkata'});
   const candidates=useMemo(()=>current.filter(w=>{
     const row=byKey.get(keyOf(w));
@@ -70,7 +70,7 @@ export function LossRedisputeDesk({rows,windows,canActivate,stations=[],clusterO
   const facts=useMemo(()=>candidates.map(w=>{const row=byKey.get(keyOf(w)),meta=stationByCode.get(row?.station_code||'');return {
     station:[row?.station_code||'Unmapped'],cluster:meta?.clusterKeys.length?meta.clusterKeys:['Unmapped'],region:[meta?.region||'Unmapped'],
     status:[w.enabled?w.workflow_status||w.followup_status:['won','lost'].includes(w.workflow_status||w.followup_status)?w.workflow_status||w.followup_status:'cancelled'],
-    month:[w.month],type:[row?.report?.toUpperCase()||'NL'],due:[!w.enabled?'Closed':!w.followup_on?'Not scheduled':w.followup_on<today?'Overdue':w.followup_on===today?'Due today':'Upcoming']
+    submission:[redisputeProgress(w).submission],amazon:[redisputeProgress(w).amazon],month:[w.month],type:[row?.report?.toUpperCase()||'NL'],due:[!w.enabled?'Closed':!w.followup_on?'Not scheduled':w.followup_on<today?'Overdue':w.followup_on===today?'Due today':'Upcoming']
   } satisfies QueueFacts;}),[candidates,byKey,stationByCode,today]);
   const searched=useMemo(()=>candidates.filter((_,i)=>matchesQueueFilters(facts[i],filters)),[candidates,facts,filters]);
   const facets=useMemo(()=>Object.fromEntries((Object.keys(filters) as QueueDimension[]).map(key=>[key,queueFacetOptions(facts,filters,key)])) as Record<QueueDimension,string[]>,[facts,filters]);
@@ -80,15 +80,15 @@ export function LossRedisputeDesk({rows,windows,canActivate,stations=[],clusterO
   };
   const shown=[...searched].sort((a,b)=>compareReportValues(sortValue(a,sorting.key),sortValue(b,sorting.key),sorting.direction));
   const paged=usePaged(shown,25,`${query}|${JSON.stringify(filters)}|${sorting.key}|${sorting.direction}`);
-  function exportReport():ExcelReport{return {
-    title,scope:`All ${shown.length} matching records; filters: ${JSON.stringify(filters)}; search: ${query||'none'}`,
-    headers:['Shipment ID','Station','Cluster / AOM','Region','Loss type','Loss month','Shipment value (INR)','Status','Station submission','Reason','Description','Cloak ticket ID','Supporting files','CCTV not required','CCTV link','LSC ticket ID','LSC ticket URL','Follow-up date','Updated by','Updated at (IST)','Recovery payroll month'],
-    rows:shown.map(w=>{const row=byKey.get(keyOf(w)),meta=stationByCode.get(row?.station_code||''),e=w.response_details;return [String(row?.details.tid||w.case_key),row?.station_code||'',meta?.clusterKeys.map(k=>clusterLabels.get(k)||k).join(', ')||'',meta?.region||'',row?.report?.toUpperCase()||'',w.month,row?.amount??null,redisputeStatus(w),submitted(w)?'Submitted':'Pending',e?.reason||'',e?.note||'',e?.tt_reference||'',e?.evidence_url||'',e?.cctv_not_required?'Yes':'No',e?.cctv_url||'',isLscFollowup(w)?w.tt_reference||'':'',isLscFollowup(w)?w.tt_url||'':'',w.followup_on||'',w.updated_by_name||'',new Date(w.updated_at).toLocaleString('en-IN',{timeZone:'Asia/Kolkata'}),w.recovery_month||''];})
+  function exportReport(forTicket=false):ExcelReport{const exportRows=forTicket?shown.filter(w=>redisputeProgress(w).readyForTicket):shown;return {
+    title:forTicket?'Redispute - Ready to raise TT':title,scope:`All ${exportRows.length} matching records; filters: ${JSON.stringify(filters)}; search: ${query||'none'}`,
+    headers:['Shipment ID','Station','Cluster / AOM','Region','Loss type','Loss month','Shipment value (INR)','Review status','Station submission','Amazon stage / outcome','Reason','Description','Cloak ticket ID','Supporting files','CCTV not required','CCTV link','LSC ticket ID','LSC ticket URL','Follow-up date','Updated by','Updated at (IST)','NL recovery month','Recovery payroll month','Amazon response date','Amazon final response'],
+    rows:exportRows.map(w=>{const row=byKey.get(keyOf(w)),meta=stationByCode.get(row?.station_code||''),e=w.response_details;return [String(row?.details.tid||w.case_key),row?.station_code||'',meta?.clusterKeys.map(k=>clusterLabels.get(k)||k).join(', ')||'',meta?.region||'',row?.report?.toUpperCase()||'',w.month,row?.amount??null,redisputeStatus(w),redisputeProgress(w).submission,redisputeProgress(w).amazon,e?.reason||'',e?.note||'',e?.tt_reference||'',e?.evidence_url||'',e?.cctv_not_required?'Yes':'No',e?.cctv_url||'',isLscFollowup(w)?w.tt_reference||'':'',isLscFollowup(w)?w.tt_url||'':'',w.followup_on||'',w.updated_by_name||'',new Date(w.updated_at).toLocaleString('en-IN',{timeZone:'Asia/Kolkata'}),w.recovery_cycle_month||'',w.recovery_month||'',w.outcome_on||'',w.final_note||''];})
   };}
   const selectable=paged.rows.filter(w=>w.enabled);
   const chosen=shown.filter(w=>w.enabled&&selected.includes(keyOf(w)));
   function open(w:RedisputeWindow,view:'case'|'history'='case',action:''|'return'='') { setActive(previous=>({key:keyOf(w),view,action,request:(previous?.request||0)+1})); }
-  async function download(){if(!mayExport||exporting)return;setExporting(true);try{const {downloadReportExcel}=await import('@/lib/download-report-excel');await downloadReportExcel(exportReport());}catch{setMessage('Export unavailable. Please retry.');}finally{setExporting(false);}}
+  async function download(forTicket=false){if(!mayExport||exporting)return;setExporting(true);try{const {downloadReportExcel}=await import('@/lib/download-report-excel');await downloadReportExcel(exportReport(forTicket));}catch{setMessage('Export unavailable. Please retry.');}finally{setExporting(false);}}
   function clearSelection(){setSelected([]);setConfirm(false);setTicketEntry(false);}
   async function saveTickets(details:LscTicketDetails){
     if(!canActivate||!chosen.length||applying.current)return;
@@ -131,11 +131,12 @@ export function LossRedisputeDesk({rows,windows,canActivate,stations=[],clusterO
   return <section className={`${styles.panel} ${ui.desk} ${cards.desk}`} aria-busy={busy}>
     <div className={styles.panelHead}><div><h2>{title}</h2><small>{shown.length} shipments · ₹{shown.reduce((sum,w)=>sum+(byKey.get(keyOf(w))?.amount||0),0).toLocaleString('en-IN',{maximumFractionDigits:2})}</small></div>
       <input className={cards.search} aria-label="Find redispute or Shipment ID" placeholder="Search Shipment ID, station or ticket" value={query} disabled={busy} onChange={e=>{setQuery(e.target.value);clearSelection();}}/>
-      {mayExport?<button type="button" className={styles.button} disabled={exporting} onClick={()=>void download()}>{exporting?'Preparing…':'Excel · all results'}</button>:null}
+      {mayExport?<button type="button" className={styles.button} disabled={exporting} onClick={()=>void download()}>{exporting?'Preparing…':'Download all results'}</button>:null}
     </div>
-    <p className={styles.hint}>Review and record final outcomes here. Recoverable balances return to the latest eligible open payroll; non-recoverable cases stop further recovery.</p>
+    {mayExport?<div className={styles.toolbar}><button type="button" className={styles.button} disabled={exporting||!shown.some(w=>redisputeProgress(w).readyForTicket)} onClick={()=>void download(true)}>Download for TT · {shown.filter(w=>redisputeProgress(w).readyForTicket).length} ready</button><small>Approved station submissions, with reasons and evidence. Exporting does not mark a TT as filed.</small></div>:null}
+    <p className={styles.hint}>Track station submissions and Amazon outcomes separately. Recoverable cases return to the latest open NL recovery month; non-recoverable cases stop further recovery.</p>
     <div className={`${ui.controls} ${cards.filters}`}>
-      {([['status','Status'],['region','Region'],['cluster','Cluster / AOM'],['station','Station'],['type','Loss type'],['month','Loss period'],['due','Follow-up']] as [QueueDimension,string][]).map(([key,label])=><div className="loss-multi-filter" key={key}><FleetMultiSelect label={label} allLabel={`All ${label.toLowerCase()}`} alwaysSearch values={filters[key]} disabled={busy} options={facets[key].map(value=>({value,label:key==='cluster'?clusterLabels.get(value)||value:key==='status'?redisputeStatus({enabled:value!=='cancelled',workflow_status:value,followup_status:value}):value}))} onChange={values=>{setFilters(f=>({...f,[key]:values}));clearSelection();}}/></div>)}
+      {([['submission','Station submission'],['amazon','Amazon stage / outcome'],['status','Review status'],['region','Region'],['cluster','Cluster / AOM'],['station','Station'],['type','Loss type'],['month','Loss period'],['due','Follow-up']] as [QueueDimension,string][]).map(([key,label])=><div className="loss-multi-filter" key={key}><FleetMultiSelect label={label} allLabel={`All ${label.toLowerCase()}`} alwaysSearch values={filters[key]} disabled={busy} options={facets[key].map(value=>({value,label:key==='cluster'?clusterLabels.get(value)||value:key==='status'?redisputeStatus({enabled:value!=='cancelled',workflow_status:value,followup_status:value}):value}))} onChange={values=>{setFilters(f=>({...f,[key]:values}));clearSelection();}}/></div>)}
       <button type="button" className={styles.button} disabled={busy} onClick={()=>{setFilters(defaultFilters());setQuery('');clearSelection();}}>Reset</button>
     </div>
     <div className={cards.listTools}>
@@ -145,7 +146,7 @@ export function LossRedisputeDesk({rows,windows,canActivate,stations=[],clusterO
       <label className={cards.sort}>Sort<select aria-label="Sort redisputes" value={sorting.key} onChange={e=>setSorting(s=>({...s,key:e.target.value as SortKey}))}>{[['updated','Last updated'],['station','Station'],['cluster','Cluster / AOM'],['region','Region'],['due','Follow-up date'],['value','Value'],['shipment','Shipment ID'],['status','Status'],['evidence','Station reason'],['ticket','LSC ticket ID']].map(([value,label])=><option key={value} value={value}>{label}</option>)}</select></label>
       <button type="button" className={styles.button} aria-label={sorting.direction==='desc'?'Sort ascending':'Sort descending'} onClick={()=>setSorting(s=>({...s,direction:s.direction==='desc'?'asc':'desc'}))}>{sorting.direction==='desc'?'↓ Descending':'↑ Ascending'}</button>
     </div>
-    {canActivate?<LossFinalOutcomeBatch selected={chosen} windows={shown} rows={rows} onSaved={saved=>{setOverrides(prev=>({...prev,...Object.fromEntries(saved.map(w=>[keyOf(w),w]))}));setSelected(prev=>prev.filter(k=>!saved.some(w=>keyOf(w)===k)));}}/>:null}
+    {canActivate?<LossFinalOutcomeBatch canExport={mayExport} selected={chosen} windows={shown} rows={rows} onSaved={saved=>{setOverrides(prev=>({...prev,...Object.fromEntries(saved.map(w=>[keyOf(w),w]))}));setSelected(prev=>prev.filter(k=>!saved.some(w=>keyOf(w)===k)));}}/>:null}
     {ticketEntry&&chosen.length?<LossLscTicketBatch count={chosen.length} busy={busy} onSave={details=>void saveTickets(details)} onCancel={()=>setTicketEntry(false)}/>:null}
     {confirm&&chosen.length?<div className={styles.redisputeRemove}><strong>Disable {chosen.length} redisputes?</strong><select aria-label="Disable reason" value={note} disabled={busy} onChange={e=>setNote(e.target.value)}>{['No longer required','Enabled by mistake','Continue with recovery','Duplicate redispute'].map(n=><option key={n}>{n}</option>)}</select><button type="button" className={styles.primary} disabled={busy} onClick={()=>void disable()}>{busy?'Disabling…':'Confirm disable'}</button><button type="button" className={styles.button} disabled={busy} onClick={()=>setConfirm(false)}>Cancel</button><small>Station submissions close and eligible recovery resumes. Evidence and history remain available.</small></div>:null}
     {message?<div role="status" className={ui.result}>{message}{errors.length?<ul>{errors.map((e,i)=><li key={i}>{e}</li>)}</ul>:null}</div>:null}
@@ -157,7 +158,7 @@ export function LossRedisputeDesk({rows,windows,canActivate,stations=[],clusterO
         <strong className={cards.amount}>₹{(row?.amount||0).toLocaleString('en-IN',{minimumFractionDigits:2,maximumFractionDigits:2})}</strong>
         <div className={cards.cardActions}><button type="button" className={styles.button} onClick={()=>isOpen?setActive(null):open(w)} aria-expanded={isOpen} aria-controls={id}>{isOpen?'Close ↑':redisputeStage(w)==='review'?'Review ↓':redisputeStage(w)==='ticket'?'Update ↓':'Details ↓'}</button><button type="button" className={styles.button} onClick={()=>open(w,'history')}>History</button></div>
       </div>
-      <div className={cards.meta}>{isLscFollowup(w)?<strong>LSC: {w.tt_reference||'Not recorded'}</strong>:null}{w.workflow_status==='lost'?<strong>{w.month} loss · redispute rejected</strong>:null}{w.recovery_month?<span>Recovery payroll: {w.recovery_month}</span>:w.workflow_status==='lost'?<span>Pending eligible open payroll / allocation</span>:null}{w.final_note?<span title={w.final_note}>Final response · {w.outcome_on}: {w.final_note}</span>:null}<span className={cards.reason} title={response?.reason}>{response?.reason||'Station evidence pending'}</span>{w.followup_on?<span>Follow-up {w.followup_on}</span>:null}<span>{w.updated_by_name||'Updated'} · {new Date(w.updated_at).toLocaleString('en-IN',{timeZone:'Asia/Kolkata',dateStyle:'medium',timeStyle:'short'})} IST</span></div>
+      <div className={cards.meta}><span>Station: {redisputeProgress(w).submission}</span><span>Amazon: {redisputeProgress(w).amazon}</span>{isLscFollowup(w)?<strong>LSC: {w.tt_reference||'Not recorded'}</strong>:null}{w.workflow_status==='lost'?<strong>{w.month} loss · redispute rejected</strong>:null}{w.workflow_status==='lost'?<span>NL recovery: {w.recovery_cycle_month||'Awaiting open NL period'}</span>:null}{w.recovery_month?<span>Recovery payroll: {w.recovery_month}</span>:w.workflow_status==='lost'?<span>Pending eligible open payroll / allocation</span>:null}{w.final_note?<span title={w.final_note}>Final response · {w.outcome_on}: {w.final_note}</span>:null}<span className={cards.reason} title={response?.reason}>{response?.reason||'Station evidence pending'}</span>{w.followup_on?<span>Follow-up {w.followup_on}</span>:null}<span>{w.updated_by_name||'Updated'} · {new Date(w.updated_at).toLocaleString('en-IN',{timeZone:'Asia/Kolkata',dateStyle:'medium',timeStyle:'short'})} IST</span></div>
       {isOpen?<div id={id} className={cards.expanded}>
         <div className={cards.files}>{isLscFollowup(w)&&w.tt_url&&/^https:\/\//i.test(w.tt_url)?<a href={w.tt_url} target="_blank" rel="noopener noreferrer">LSC ticket {w.tt_reference} ↗</a>:isLscFollowup(w)&&w.tt_reference?<small>LSC ticket {w.tt_reference}</small>:null}</div>
         <LossCaseResponse key={w.version} month={w.month} caseKey={w.case_key} inline allowTicketEntry initialView={active.view} viewRequest={active.request} initialAction={active.action} onSaved={saved=>{setOverrides(prev=>({...prev,[keyOf(w)]:saved}));setMessage(`${row?.details.tid||w.case_key}: ${saved.workflow_status==='approved'?'approved. Record the final outcome here when received.':'update saved.'}`);}}/>

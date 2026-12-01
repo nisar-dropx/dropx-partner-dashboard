@@ -7,7 +7,7 @@ export type RecoveryFollowup = {
  key:string;caseKey:string;tid:string;station:string;month:string;reason:string;amount:number;
  recovered:number;draft:number;waived:number;outstanding:number;paused:number;cleared:number;
  status:string;statusLabel:string;redispute:string;redisputeActive:boolean;finalNote:string;outcomeOn:string;ticket:string;
- payrollMonth:string;originalPayrollMonth:string;unassigned:boolean;earlier:boolean;needsAction:boolean;
+ recoveryCycleMonth:string;payrollMonth:string;originalPayrollMonth:string;unassigned:boolean;earlier:boolean;needsAction:boolean;
 };
 /** One row per NL loss; allocations and ledger lines are never counted as separate cases. */
 export function recoveryFollowup(rows:NlCase[],lines:LedgerLine[],period:string):RecoveryFollowup[] {
@@ -27,7 +27,7 @@ export function recoveryFollowup(rows:NlCase[],lines:LedgerLine[],period:string)
    amount:row.amount,recovered,draft:entries.reduce((sum,l)=>sum+cents(l.in_payroll),0)/100,waived:s.waived,outstanding:s.outstanding,
    paused:w?.enabled?s.outstanding:0,cleared:w?.workflow_status==='won'||row.source_final_nonrecoverable?Math.max(0,row.amount-recovered-s.waived):0,
    status:s.status,statusLabel,redisputeActive:!!w?.enabled,redispute:w?.workflow_status==='lost'?`${row.month} loss · redispute rejected`:w?redisputeStatus({enabled:w.enabled,workflow_status:w.workflow_status,followup_status:w.followup_status||''}):'No redispute',
-   finalNote:w?.final_note||'',outcomeOn:w?.outcome_on||'',ticket:w?.tt_reference||'',payrollMonth,originalPayrollMonth:plan?.deduction_month||'',unassigned,
+   finalNote:w?.final_note||'',outcomeOn:w?.outcome_on||'',ticket:w?.tt_reference||'',recoveryCycleMonth:w?.recovery_cycle_month||'',payrollMonth,originalPayrollMonth:plan?.deduction_month||'',unassigned,
    earlier:row.month<(payrollMonth||period),needsAction:s.outstanding>0||s.status==='review'||reviewPrior,
   }];
  }).sort((a,b)=>b.outstanding-a.outstanding||a.key.localeCompare(b.key));

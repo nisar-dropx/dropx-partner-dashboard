@@ -119,46 +119,29 @@ export async function loadNlLive(auth: AuthorizationContext, filters: NlFilters,
     return stageView === "all" || (stageView === "final" ? final : !final);
   };
   const all = ((meta.data ?? []) as LiveMeta[]).filter(r => inStage(r.source_status, r.status, r.stage));
-  const months = [...new Set(all.map((r) => r.month))].sort().reverse();
-  const month =
-    filters.month && months.includes(filters.month)
-      ? filters.month
-      : (months[0] ?? null);
-  // Cloak publishes deadlines for the month it is currently deciding (the newest live month).
-  const latestLiveMonth = ((meta.data ?? []) as LiveMeta[]).filter(r => r.data_source === "live").map(r => r.month).sort().at(-1);
-  const window = month === latestLiveMonth ? storedWindow(source.data?.live_window) : {};
-  const [requests, responseWindows] = month
-    ? await Promise.all([
-        readAllRows(
-        db
-          .from("nl_dispute_requests")
-          .select("*")
-          .eq("company_id", company)
-          .eq("month", month)
-          .order("case_key"),
-        ),
-        stageView === "final"
-          ? readAllRows(
-              db
-                .from("nl_case_response_windows")
-                .select(
-                  "month,case_key,enabled,workflow_status,recovery_month,followup_status,updated_at,updated_by_name,tt_reference,response_details",
-                )
-                .eq("company_id", company)
-                .eq("month", month)
-                .order("case_key"),
-            )
-          : Promise.resolve({ data: [], error: null }),
-      ])
-    : [{ data: [], error: null }, { data: [], error: null }];
-  if (requests.error || responseWindows.error)
-    throw Error("Dispute requests could not be loaded.");
-  const requestByCase = new Map(
-    (requests.data ?? []).map((r) => [r.case_key as string, r as DisputeRequest]),
-  );
-  const redisputeByCase = new Map(
-    (responseWindows.data ?? []).map((r) => [r.case_key as string, r]),
-  );
+  const caseId=(r:{month:string;case_key:string})=>`${r.month}|${r.case_key}`;
+  const responseWindows=stageView==='final'?await readAllRows(db.from('nl_case_response_windows')
+    .select('month,case_key,enabled,workflow_status,recovery_month,recovery_cycle_month,final_note,outcome_on,followup_status,updated_at,updated_by_name,tt_reference,response_details')
+    .eq('company_id',company).order('month').order('case_key')):{data:[],error:null};
+  if(responseWindows.error)throw Error('Redispute outcomes could not be loaded. Retry.');
+  if((responseWindows.data||[]).some(w=>w.workflow_status==='lost'&&!w.recovery_cycle_month)){
+    const targets=await db.rpc('nl_redispute_cycle_targets',{p_company:company});
+    if(targets.error)throw Error('Open NL recovery periods could not be loaded. Retry.');
+    const byCase=new Map<string,string>((targets.data||[]).map((w:{month:string;case_key:string;recovery_cycle_month:string})=>[caseId(w),w.recovery_cycle_month]));
+    for(const w of responseWindows.data||[])if(w.workflow_status==='lost'&&!w.recovery_cycle_month)w.recovery_cycle_month=byCase.get(caseId(w))||null;
+  }
+  const redisputeByCase=new Map((responseWindows.data||[]).map(r=>[caseId(r),r]));
+  const periodOf=(r:{month:string;case_key:string})=>redisputeByCase.get(caseId(r))?.recovery_cycle_month||r.month;
+  const months = [...new Set(all.map(periodOf))].sort().reverse();
+  const month=filters.month&&months.includes(filters.month)?filters.month:(months[0]??null);
+  const sourceMonths=[...new Set(all.filter(r=>periodOf(r)===month).map(r=>r.month))];
+  // Original source month remains the identifier for evidence and recovery plans.
+  const latestLiveMonth=((meta.data??[]) as LiveMeta[]).filter(r=>r.data_source==='live').map(r=>r.month).sort().at(-1);
+  const window=month===latestLiveMonth?storedWindow(source.data?.live_window):{};
+  const requests=month?await readAllRows(db.from('nl_dispute_requests').select('*').eq('company_id',company)
+    .in('month',sourceMonths.length?sourceMonths:['__NONE__']).order('month').order('case_key')):{data:[],error:null};
+  if(requests.error)throw Error('Dispute requests could not be loaded.');
+  const requestByCase=new Map((requests.data??[]).map(r=>[caseId(r),r as DisputeRequest]));
   const cluster = lossFilterValue(lossFilterValues(filters.cluster).filter(v => clusterOptions.some(o => o.value === v)));
   const matchingStations = stations.filter(
     (s) => !cluster || s.clusterKeys.some((k: string) => lossFilterValues(cluster).includes(k)),
@@ -170,7 +153,7 @@ export async function loadNlLive(auth: AuthorizationContext, filters: NlFilters,
     ? filters.phase!
     : "";
   const monthRows = all
-    .filter((r) => r.month === month)
+    .filter((r) => periodOf(r) === month)
     .map((r) => {
       const phase = casePhase({
         case_status: r.status,
@@ -180,7 +163,7 @@ export async function loadNlLive(auth: AuthorizationContext, filters: NlFilters,
       // Station already sent this stage: treat as with Amazon until Cloak's hourly pull catches up.
       const sent =
         (phase === "action" || phase === "respond") &&
-        requestSent(requestByCase.get(r.case_key), r.stage);
+        requestSent(requestByCase.get(caseId(r)), r.stage);
       return { ...r, phase: sent ? ("amazon" as PhaseKey) : phase };
     });
   const reasons = [
@@ -194,23 +177,23 @@ export async function loadNlLive(auth: AuthorizationContext, filters: NlFilters,
       lossFilterMatches(station, r.station_code) &&
       lossFilterMatches(reason, r.reason || "Unspecified"),
   );
-  const finalPlans=stageView==='final' && month ? await readAllRows(db.from("nl_loss_recoveries").select("month,case_key,is_deleted,approval_status,outcome_code,recovery_details,source_amount,source_status,allocations,updated_at").eq("company_id",company).eq("month",month).order("case_key")) : {data:[],error:null};
+  const finalPlans=stageView==='final' && month ? await readAllRows(db.from("nl_loss_recoveries").select("month,case_key,is_deleted,approval_status,outcome_code,recovery_details,source_amount,source_status,allocations,updated_at").eq("company_id",company).in("month",sourceMonths.length?sourceMonths:["__NONE__"]).order("month").order("case_key")) : {data:[],error:null};
   if(finalPlans.error) throw Error("Recovery update totals could not be loaded.");
-  const finalPlanByKey=new Map((finalPlans.data||[]).map(p=>[p.case_key,p]));
+  const finalPlanByKey=new Map((finalPlans.data||[]).map(p=>[caseId(p),p]));
   const tally = (rows: typeof filtered) => {
     const by = (keys: PhaseKey[]) => rows.filter((r) => keys.includes(r.phase));
     const sum = (list: typeof rows) =>
       list.reduce((v, r) => v + Number(r.amount || 0), 0);
     const mine = by(["action", "respond"]);
     return {
-      ...finalRecoverySummary(rows.map(r=>({...r,recoverable:isRecoverable(r.source_status,recoveryContext.settings?.recoverable_statuses??[]),updated:recoveryDetailsUpdated(r,finalPlanByKey.get(r.case_key)),redispute:isRedisputeSummaryCase(redisputeByCase.get(r.case_key))}))),
+      ...finalRecoverySummary(rows.map(r=>({...r,recoverable:isRecoverable(r.source_status,recoveryContext.settings?.recoverable_statuses??[]),updated:recoveryDetailsUpdated(r,finalPlanByKey.get(caseId(r))),redispute:isRedisputeSummaryCase(redisputeByCase.get(caseId(r)))}))),
       count: rows.length,
       amount: sum(rows),
       pending: mine.length,
       pendingAmount: sum(mine),
       // A request the station already sent to the desk is no longer waiting on the station.
       unsent: mine.filter(
-        (r) => !requestSent(requestByCase.get(r.case_key), r.stage),
+        (r) => !requestSent(requestByCase.get(caseId(r)), r.stage),
       ).length,
       withAmazon: by(["amazon"]).length,
       withAmazonAmount: sum(by(["amazon"])),
@@ -242,30 +225,30 @@ export async function loadNlLive(auth: AuthorizationContext, filters: NlFilters,
         .select("*")
         .eq("company_id", company)
         .eq("report", "nl")
-        .eq("month", month)
+        .in("month", sourceMonths.length?sourceMonths:["__NONE__"])
         .in("station_code", wantedStations)
         .eq("source_present", true)
         .order("amount", { ascending: false })
         .order("case_key"),
     );
     if (rows.error) throw Error("Live cases could not be loaded.");
-    const plans = await readAllRows(db.from("nl_loss_recoveries").select("*").eq("company_id", company).eq("month", month).order("case_key"));
+    const plans = await readAllRows(db.from("nl_loss_recoveries").select("*").eq("company_id", company).in("month", sourceMonths.length?sourceMonths:["__NONE__"]).order("case_key"));
     if (plans.error) throw Error("Recovery plans could not be loaded.");
-    const planByKey = new Map((plans.data ?? []).map(r => [r.case_key, r as Recovery]));
+    const planByKey = new Map((plans.data ?? []).map(r => [caseId(r), r as Recovery]));
     cases = (rows.data ?? [])
       .filter(
-        (r) => inStage(r.source_status, r.details?.case_status, r.details?.extra?.current_sla_stage) && lossFilterMatches(reason, r.details?.category || "Unspecified"),
+        (r) => periodOf(r)===month && inStage(r.source_status, r.details?.case_status, r.details?.extra?.current_sla_stage) && lossFilterMatches(reason, r.details?.category || "Unspecified"),
       )
       .map((r) => ({
         ...r,
-        period_closed: closures.some(c => c.station_code === r.station_code && c.period === r.month),
-        request: requestByCase.get(r.case_key) ?? null,
-        recovery: planByKey.get(r.case_key) ?? null,
-        redispute: redisputeByCase.get(r.case_key) ?? null,
+        period_closed: closures.some(c => c.station_code === r.station_code && (c.period === r.month || c.period === periodOf(r))),
+        request: requestByCase.get(caseId(r)) ?? null,
+        recovery: planByKey.get(caseId(r)) ?? null,
+        redispute: redisputeByCase.get(caseId(r)) ?? null,
         recoverable: isRecoverable(r.source_status, recoveryContext.settings?.recoverable_statuses ?? []) && hasFinalLossOutcome(true, r.source_status, r.details?.case_status, r.details?.extra?.current_sla_stage),
       })) as LiveCase[];
   }
-  const inScope = new Set(filtered.map((r) => r.case_key));
+  const inScope = new Set(filtered.map(caseId));
   return {
     closures,
     // Closing covers the selected period/stations, including cases hidden by reason/status.
@@ -287,8 +270,8 @@ export async function loadNlLive(auth: AuthorizationContext, filters: NlFilters,
     overviewRows: filtered.map(r => ({ ...r, report: "nl", source_present: true,
       source_updated_at: r.last_seen_at, source_file: "", amount: Number(r.amount || 0),
       details: { case_status: r.status, category: r.reason, extra: { current_sla_stage: r.stage } },
-      recovery: finalPlanByKey.get(r.case_key) || null,
-      redispute: redisputeByCase.get(r.case_key) || null })) as NlCase[],
+      recovery: finalPlanByKey.get(caseId(r)) || null,
+      redispute: redisputeByCase.get(caseId(r)) || null })) as NlCase[],
     totals: sortLossRows(totals, filters.sort),
     sort: filters.sort || "value_desc",
     outcomes: recoveryContext.outcomes,
@@ -298,7 +281,7 @@ export async function loadNlLive(auth: AuthorizationContext, filters: NlFilters,
     summary: tally(filtered),
     cases,
     deskQueue: (requests.data ?? []).filter(
-      (r) => r.status === "submitted" && inScope.has(r.case_key),
+      (r) => r.status === "submitted" && inScope.has(caseId(r)),
     ).length,
     checked: runResult.data?.checked_at || runResult.data?.finished_at || null,
     canDispute: !auth.readOnly && hasPermission(auth, "ops_losses", "edit"),

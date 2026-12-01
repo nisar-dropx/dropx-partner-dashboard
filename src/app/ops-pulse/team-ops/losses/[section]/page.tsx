@@ -141,6 +141,8 @@ export default async function LossesSectionPage({
     const scopedWindows=(windows.data||[]).filter(w=>scope.has(w.month+'|'+w.case_key));
     const resolvedMonths=new Map(view.rows.map(r=>[r.month+'|'+r.case_key,r.redispute?.recovery_month]));
     for(const w of scopedWindows)if(w.workflow_status==='lost'&&!w.recovery_month)w.recovery_month=resolvedMonths.get(w.month+'|'+w.case_key)||null;
+    const resolvedCycles=new Map(view.rows.map(r=>[r.month+'|'+r.case_key,r.redispute?.recovery_cycle_month]));
+    for(const w of scopedWindows)if(w.workflow_status==='lost'&&!w.recovery_cycle_month)w.recovery_cycle_month=resolvedCycles.get(w.month+'|'+w.case_key)||null;
     return <main className={styles.workspace}>
       <LossHeader title="Exceptions" intro="Enable shipment exceptions and review station submissions." tabs={tabs} active="exceptions"/>
       <nav className={styles.toolbar} aria-label="Exception views" style={{justifyContent:'flex-start'}}>{[['enable','Manage exceptions'],['redisputes','Redispute'],['review','Review required']].map(([key,label])=>selected===key?<span key={key} className={`${styles.chip} ${styles.activeChip}`} aria-current="page">{label}</span>:<Link key={key} className={styles.button} href={'/team-ops/losses/exceptions?view='+key} scroll={false}>{label}</Link>)}</nav>
