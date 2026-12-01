@@ -229,10 +229,11 @@ export async function loadNlLive(auth: AuthorizationContext, filters: NlFilters,
         .in("station_code", wantedStations)
         .eq("source_present", true)
         .order("amount", { ascending: false })
+        .order("month")
         .order("case_key"),
     );
     if (rows.error) throw Error("Live cases could not be loaded.");
-    const plans = await readAllRows(db.from("nl_loss_recoveries").select("*").eq("company_id", company).in("month", sourceMonths.length?sourceMonths:["__NONE__"]).order("case_key"));
+    const plans = await readAllRows(db.from("nl_loss_recoveries").select("*").eq("company_id", company).in("month", sourceMonths.length?sourceMonths:["__NONE__"]).order("month").order("case_key"));
     if (plans.error) throw Error("Recovery plans could not be loaded.");
     const planByKey = new Map((plans.data ?? []).map(r => [caseId(r), r as Recovery]));
     cases = (rows.data ?? [])

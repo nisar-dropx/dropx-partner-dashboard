@@ -332,7 +332,7 @@ export async function loadRecoveryView(
     if (ready) caseQuery = caseQuery.eq("report", slp ? "slp" : "nl");
     const [rows, recoveries] = await Promise.all([
       readAllRows(
-        caseQuery.order("amount", { ascending: false }).order("case_key"),
+        caseQuery.order("amount", { ascending: false }).order("month").order("case_key"),
       ),
       readAllRows(
         supabaseAdmin
@@ -340,6 +340,7 @@ export async function loadRecoveryView(
           .select("*")
           .eq("company_id", company)
           .in("month", months.length ? months : ["__NONE__"])
+          .order("month")
           .order("case_key"),
       ),
     ]);
