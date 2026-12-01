@@ -1189,3 +1189,12 @@ are reported explicitly. No external LSC ticket is created by OpsPulse. Ticket-o
 updates do not run payroll resettlement; the existing redispute payroll hold remains.
 
 No migration or production data rewrite is required. Regression: `pnpm run test:lsc-followup`.
+
+
+### Unified redispute final outcomes (December 2026)
+
+Exceptions → Redispute contains review, optional shared ticket recording, and final outcomes in one queue. Legacy `view=lsc` links open this same view. Approved evidence may receive a final Recoverable or Non-recoverable decision without an LSC ticket; the response date, reason, actor and version remain required/audited. Individual updates, selected rows and the five-column Excel/CSV template share the same API and atomic transition. Legacy seven-column files remain readable.
+
+A rejected redispute resolves the latest common eligible open payroll for its unpaid allocations, including an open prior calendar month. It does not edit the original loss month, allocation or recovery keys, and never repeats an applied deduction. With no eligible payroll or approved allocation, the final outcome is saved and remains pending; the recovery queue resolves eligibility again on subsequent reads. An accepted redispute stops further recovery and preserves historical deductions.
+
+Migration: `20261201094744_unified_redispute_outcomes.sql`; run individually after committing/pushing. It adds service-role-only eligibility helpers and patches the existing recovery-due function without replacing unrelated payroll logic. Regression: `node scripts/test-unified-redispute.mjs` (also included in `test:lsc-followup`).

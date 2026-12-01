@@ -43,7 +43,7 @@ const labels: Record<string, string> = {
   awaiting_station: "Station evidence needed",
   awaiting_review: "Awaiting review",
   returned: "Returned for correction",
-  approved: "Approved · LSC ticket to file",
+  approved: "Approved · awaiting final outcome",
   with_vendor: "Pending with Amazon",
   won: "Non-recoverable · recovery stopped",
   lost: "Recoverable · recovery follow-up",
@@ -74,9 +74,6 @@ export function LossCaseResponse({
   const [view, setView] = useState<"case" | "history">(initialView);
   useEffect(()=>setView(initialView),[initialView,viewRequest]);
   const paneId = useId();
-  const istNow = new Date(Date.now() + 330 * 60_000);
-  const payrollMonth = (offset: number) => new Date(Date.UTC(istNow.getUTCFullYear(), istNow.getUTCMonth() + offset, 1)).toISOString().slice(0, 7);
-  const nextPayrollMonth = payrollMonth(0), lastPayrollMonth = payrollMonth(12);
   const [data, setData] = useState<Data | null>(null),
     [error, setError] = useState(""),
     [success, setSuccess] = useState(""),
@@ -92,8 +89,7 @@ export function LossCaseResponse({
     [ticket, setTicket] = useState(""),
     [ticketUrl, setTicketUrl] = useState(""),
     [due, setDue] = useState(""),
-    [outcomeOn,setOutcomeOn]=useState(new Date().toLocaleDateString("en-CA",{timeZone:"Asia/Kolkata"})),
-    [payMonth, setPayMonth] = useState("");
+    [outcomeOn,setOutcomeOn]=useState(new Date().toLocaleDateString("en-CA",{timeZone:"Asia/Kolkata"}));
   useEffect(()=>setAction(initialAction),[initialAction]);
   useEffect(() => {
     const controller = new AbortController();
@@ -117,14 +113,13 @@ export function LossCaseResponse({
         setTicket((embedded || !j.canActivate ? j.window.response_details?.tt_reference : ["with_vendor","won","lost"].includes(j.window.workflow_status||"") ? j.window.tt_reference : "") || "");
         setTicketUrl(j.window.tt_url || "");
         setDue(j.window.followup_on || "");
-        setPayMonth(j.window.recovery_month || nextPayrollMonth);
 
       })
       .catch((e) => {
         if (!controller.signal.aborted) setError(e.message);
       });
     return () => controller.abort();
-  }, [month, caseKey, revision, embedded, nextPayrollMonth]);
+  }, [month, caseKey, revision, embedded]);
   async function save(e: React.FormEvent) {
     e.preventDefault();
     if (!data || !selectedAction) return;
@@ -149,7 +144,7 @@ export function LossCaseResponse({
           tt_reference: ticket,
           tt_url: ticketUrl,
           followup_on: due,
-          recovery_month: payMonth,
+          recovery_month: "",
           outcome_on: outcomeOn,
         }),
       });
@@ -170,15 +165,14 @@ export function LossCaseResponse({
   const stationView = embedded || !data?.canActivate;
   const actions = responseActions({enabled: !!data?.window.enabled, state,
     canManage: !!data?.canActivate, stationView, readOnly: !data || data.readOnly})
-    .filter(value=>allowTicketEntry||!["tracking","won","lost"].includes(value));
+    .filter(value=>allowTicketEntry||value!=="tracking");
   const selectedAction = actions.includes(action) ? action : actions[0] || "";
   const evidenceError = stationEvidenceError({ reason, note, tt_reference: ticket,
     evidence_url: evidence, cctv_url: cctv, cctv_not_required: cctvNotRequired });
   const validNote = note.trim().length >= 10 && note.trim().length <= 4000;
   const canSubmit = selectedAction === "response" ? !evidenceError : !!selectedAction && validNote
-    && (!["tracking", "won", "lost"].includes(selectedAction) || (ticket.trim().length >= 3 && ticket.trim().length <= 160 && (!ticketUrl || (ticketUrl.startsWith("https://") && ticketUrl.length <= 2000))))
-    && (selectedAction !== "tracking" || !!due)
-    && (selectedAction !== "lost" || (/^\d{4}-(0[1-9]|1[0-2])$/.test(payMonth) && payMonth >= nextPayrollMonth && payMonth <= lastPayrollMonth));
+    && (selectedAction !== "tracking" || (ticket.trim().length >= 3 && ticket.trim().length <= 160 && (!ticketUrl || (ticketUrl.startsWith("https://") && ticketUrl.length <= 2000))))
+    && (selectedAction !== "tracking" || !!due);
   const returnEvent = state === "returned" ? data?.events.find((event) => event.action === "return") : null;
   const actionNames: Record<string, string> = {
     activate: "Activate redispute",
@@ -237,7 +231,7 @@ export function LossCaseResponse({
               {inline?<button type="button" onClick={()=>setTracking(true)}>Shipment tracking</button>:null}
             </div>
             <div hidden={view !== "case"} id={paneId + "-case"}>
-            {!allowTicketEntry&&state==='approved'?<p className={styles.hint}>Approved. <a href="/team-ops/losses/exceptions?view=lsc">Open LSC follow-up</a> to download or record a ticket later.</p>:null}
+            {state==='approved'?<p className={styles.hint}>Record the final outcome here when received. A ticket ID is optional.</p>:null}
             {returnEvent ? <div className={evidenceStyles.returnNote} role="status">
               <strong>Returned for correction</strong>
               <p>{returnEvent.note}</p>
@@ -335,14 +329,14 @@ export function LossCaseResponse({
                   {["tracking", "won", "lost"].includes(selectedAction) ? (
                     <>
                       <label>
-                        LSC ticket ID *
+                        {selectedAction === "tracking" ? "LSC ticket ID *" : "Ticket ID (optional)"}
                         <input
                           value={ticket}
                           readOnly={selectedAction !== "tracking"}
                           onChange={(e) => setTicket(e.target.value)}
                           minLength={3}
                           maxLength={160}
-                          required
+                          required={selectedAction === "tracking"}
                         />
                       </label>
                       <label>
@@ -369,18 +363,8 @@ export function LossCaseResponse({
                       {["won","lost"].includes(selectedAction)?<label>Amazon final response date<input type="date" required max={new Date().toLocaleDateString("en-CA",{timeZone:"Asia/Kolkata"})} value={outcomeOn} onChange={e=>setOutcomeOn(e.target.value)}/></label>:null}
                       {selectedAction === "lost" ? (
                         <label>
-                          Recovery payroll month
-                          <input
-                            type="month"
-                            value={payMonth}
-                            min={nextPayrollMonth}
-                            max={lastPayrollMonth}
-                            required
-                            onChange={(e) => setPayMonth(e.target.value)}
-                          />
-                          <small>
-                            Only the unpaid balance is scheduled. Closed or paid payrolls are not eligible.
-                          </small>
+                          Recovery: latest eligible open payroll
+                          <small>Only the unpaid balance returns to recovery. If no payroll is eligible, the case stays pending. Original loss month and prior deductions remain unchanged.</small>
                         </label>
                       ) : null}
                     </>

@@ -1,7 +1,7 @@
 import type { NlCase } from './nl-loss-policy';
 import type { LedgerLine } from './nl-recovery-ledger-view';
 export const RECOVERY_QUEUE_LABELS: Record<string, string> = {
- redispute_pending:'Redispute · recovery paused', redispute_won:'Redispute won · recovery stopped', source_cleared:'Source non-recoverable', update: 'Update required', returned: 'Returned for update', approval: 'Awaiting final approval',
+ awaiting_payroll:'Awaiting eligible open payroll', redispute_pending:'Redispute · recovery paused', redispute_won:'Redispute won · recovery stopped', source_cleared:'Source non-recoverable', update: 'Update required', returned: 'Returned for update', approval: 'Awaiting final approval',
  carried: 'Carried forward', due: 'Due this month', scheduled: 'Scheduled later', review: 'Needs review',
  exit: 'Person left · outstanding', recovered: 'Recovered', written_off: 'Written off',
 };
@@ -18,6 +18,7 @@ export function recoveryQueueState(row: NlCase, lines: LedgerLine[], period: str
    return l.last_deducted_in && nextMonth(l.last_deducted_in)>planned ? nextMonth(l.last_deducted_in) : planned;
  }).sort()[0] || plan?.deduction_month || null;
  if(row.redispute?.recovery_month && (!nextDue || row.redispute.recovery_month>nextDue))nextDue=row.redispute.recovery_month;
+ if(row.redispute?.workflow_status==='lost'&&!row.redispute.recovery_month)nextDue=null;
  let status='update';
  if(row.redispute?.workflow_status==='won') status='redispute_won';
  else if(row.redispute?.enabled) status='redispute_pending';
@@ -26,6 +27,7 @@ export function recoveryQueueState(row: NlCase, lines: LedgerLine[], period: str
  else if (!row.source_present && row.source_present!==undefined || ['needs_review','not_recoverable','rejected'].includes(row.lifecycle_status||'') || plan?.approval_status==='needs_review' || (plan && Number(plan.source_amount)!==Number(row.amount))) status='review';
  else if (plan?.approval_status==='returned' || row.lifecycle_status==='returned_to_station') status='returned';
  else if (plan?.approval_status==='proposed') status='approval';
+ else if (plan?.approval_status==='approved'&&row.redispute?.workflow_status==='lost'&&!row.redispute.recovery_month) status='awaiting_payroll';
  else if (plan?.approval_status==='approved') {
   if (row.lifecycle_status==='on_hold') status='review';
   else if (plan.outcome_code==='responsible_left' || lines.some(l=>l.status==='exit_balance')) status='exit';

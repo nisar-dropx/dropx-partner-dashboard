@@ -27,9 +27,9 @@ function load(file){file=path.resolve(file);if(!path.extname(file))file+='.ts';c
  assert.equal(refreshes,0,'Ticket-only updates must not run financial resettlement');
  const approval=await post({action:'approve',...row,note:'Verified supporting evidence',tt_reference:'',followup_on:''});assert.equal(approval.status,200);assert.equal(calls.at(-1).args.p_action,'approve');
  const current=new Date().toLocaleDateString('en-CA',{timeZone:'Asia/Kolkata'});
- const finalRow={...row,action:'lost',tt_reference:'LSC-SHARED',outcome_on:current,recovery_month:current.slice(0,7),note:'Amazon confirmed the recovery'};
+ const finalRow={...row,action:'lost',tt_reference:'',outcome_on:current,recovery_month:'',note:'Amazon confirmed the recovery'};
  const beforeFinal=calls.length;
- for(const r of [{...finalRow,action:'approve'},{...finalRow,note:'short'},{...finalRow,recovery_month:'2000-01'},{...finalRow,outcome_on:'2026-02-30'}])assert.equal((await post({action:'bulk_outcome',rows:[finalRow,{...r,case_key:'T2'}]})).status,400);
+ for(const r of [{...finalRow,action:'approve'},{...finalRow,note:'short'},{...finalRow,recovery_month:'invalid'},{...finalRow,outcome_on:'2026-02-30'}])assert.equal((await post({action:'bulk_outcome',rows:[finalRow,{...r,case_key:'T2'}]})).status,400);
  assert.equal(calls.length,beforeFinal,'Invalid final batch cannot partially write');
  auth={...base,roleCode:'LOCATION'};assert.equal((await post({action:'bulk_outcome',rows:[finalRow]})).status,403);auth=base;
  const finals=await(await post({action:'bulk_outcome',rows:[finalRow,{...finalRow,case_key:'T2',action:'won',recovery_month:''},{...finalRow,case_key:'outside'},{...finalRow,case_key:'stale'}]})).json();

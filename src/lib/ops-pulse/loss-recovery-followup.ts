@@ -26,7 +26,7 @@ export function recoveryFollowup(rows:NlCase[],lines:LedgerLine[],period:string)
    reason:[row.details.category,row.details.sub_category].filter(Boolean).join(' · ')||row.source_status,
    amount:row.amount,recovered,draft:entries.reduce((sum,l)=>sum+cents(l.in_payroll),0)/100,waived:s.waived,outstanding:s.outstanding,
    paused:w?.enabled?s.outstanding:0,cleared:w?.workflow_status==='won'||row.source_final_nonrecoverable?Math.max(0,row.amount-recovered-s.waived):0,
-   status:s.status,statusLabel,redisputeActive:!!w?.enabled,redispute:w?redisputeStatus({enabled:w.enabled,workflow_status:w.workflow_status,followup_status:w.followup_status||''}):'No redispute',
+   status:s.status,statusLabel,redisputeActive:!!w?.enabled,redispute:w?.workflow_status==='lost'?`${row.month} loss · redispute rejected`:w?redisputeStatus({enabled:w.enabled,workflow_status:w.workflow_status,followup_status:w.followup_status||''}):'No redispute',
    finalNote:w?.final_note||'',outcomeOn:w?.outcome_on||'',ticket:w?.tt_reference||'',payrollMonth,originalPayrollMonth:plan?.deduction_month||'',unassigned,
    earlier:row.month<(payrollMonth||period),needsAction:s.outstanding>0||s.status==='review'||reviewPrior,
   }];
