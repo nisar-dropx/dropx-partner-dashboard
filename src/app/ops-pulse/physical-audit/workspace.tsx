@@ -71,6 +71,7 @@ async function api(body: unknown) {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify(body),
+    signal: AbortSignal.timeout(["scan", "scan-batch"].includes(String((body as any)?.action)) ? 20000 : 180000),
   });
   const d = await r.json();
   if (!r.ok) {
@@ -97,47 +98,10 @@ export function PhysicalAuditWorkspace({
   onQueueChange?: (count: number) => void;
 }) {
   const sound = useScanSounds();
-  const [recentScans, setRecentScans] = useState<(AuditScanFeedback & { tid: string; savedAt: string; auditId: string })[]>([]);
+  const [recentScans, setRecentScans] = useState<(AuditScanFeedback & { tid: string; savedAt: string; auditId: string; eventId: string; pending?: boolean })[]>([]);
   const [scanFocus, setScanFocus] = useState(false);
   const [scanDetail, setScanDetail] = useState<string | null>(null);
   const [scanFacts, setScanFacts] = useState<Record<string, { state: "loading" | "ready" | "unavailable"; data?: any }>>({});
-  const factQueue = useRef<{ id: string; tid: string }[]>([]);
-  const factBusy = useRef(false);
-  const factSeen = useRef(new Set<string>());
-  const factAbort = useRef<AbortController | null>(null);
-  useEffect(() => () => { factQueue.current = []; factAbort.current?.abort(); }, []);
-  async function enrichScans() {
-    if (factBusy.current) return;
-    factBusy.current = true;
-    try {
-      while (factQueue.current.length) {
-        const task = factQueue.current.shift()!;
-        if (live.current?.audit.id !== task.id) continue;
-        const controller = new AbortController(); factAbort.current = controller;
-        const timeout = setTimeout(() => controller.abort(), 65000);
-        try {
-          const response = await fetch(`${endpoint}/evidence?id=${task.id}&tid=${encodeURIComponent(task.tid)}`, { cache: "no-store", signal: controller.signal });
-          const data = await response.json();
-          if (live.current?.audit.id === task.id) setScanFacts(rows => {
-            const key = `${task.id}:${task.tid}`, prior = rows[key];
-            const found = response.ok && data.status === "found" && data.trackingId === task.tid;
-            if (prior?.state === "ready" && (!found || Date.parse(prior.data?.observedAt || "") >= Date.parse(data.observedAt || ""))) return rows;
-            return { ...rows, [key]: found ? { state: "ready", data: mergeAuditLookup(prior?.data, data) } : { state: "unavailable" } };
-          });
-        } catch {
-          if (live.current?.audit.id === task.id) setScanFacts(rows => rows[`${task.id}:${task.tid}`]?.state === "ready" ? rows : ({ ...rows, [`${task.id}:${task.tid}`]: { state: "unavailable" } }));
-        } finally { clearTimeout(timeout); }
-      }
-    } finally { factBusy.current = false; }
-  }
-  function queueScanDetails(id: string, tid: string) {
-    const key = `${id}:${tid}`;
-    if (factSeen.current.has(key)) return;
-    factSeen.current.add(key);
-    setScanFacts(rows => ({ ...rows, [key]: { state: "loading" } }));
-    factQueue.current.push({id, tid});
-    void enrichScans();
-  }
   const [station, setStation] = useState(stations[0]?.code || ""),
     [view, setView] = useState<AuditView | null>(null),
     [history, setHistory] = useState<any[]>([]);
@@ -146,6 +110,7 @@ export function PhysicalAuditWorkspace({
     [notice, setNotice] = useState(""),
     [preflight, setPreflight] = useState<StockCapture | null>(null),
     [preflightFull, setPreflightFull] = useState(false);
+  const preflightTicket = useRef<string | null>(null);
   const [query, setQuery] = useState(""),
     [statuses, setStatuses] = useState<string[]>([]),
     [page, setPage] = useState(1),
@@ -210,25 +175,30 @@ export function PhysicalAuditWorkspace({
     pumping.current = true;
     try {
       while (queue.current.length) {
-        const task = queue.current[0];
-        const d = await api({ ...task, action: "scan" });
-        queue.current.shift();
+        const batch = queue.current.slice(0,20), id=batch[0].id;
+        const d = await api({ id, scans:batch, action: "scan-batch" });
+        const results = Array.isArray(d.results) ? d.results : [];
+        const saved = batch.flatMap(task => {
+          const result=results.find((r:any)=>r.eventId===task.eventId && r.event?.id===task.eventId);
+          if(!result)return [];
+          const feedback=auditScanFeedback(result.event,live.current?.items || [],live.current?.custody || [],task.tid);
+          return [{...feedback,tid:task.tid,savedAt:result.event.created_at,auditId:id,eventId:task.eventId,pending:false,event:result.event}];
+        });
+        const acknowledged=new Set(saved.map(s=>s.eventId));
+        queue.current=queue.current.filter(task=>!acknowledged.has(task.eventId));
         persistQueue();
         setView((v: AuditView | null) =>
-          v?.audit.id === task.id
+          v?.audit.id === id
             ? {
                 ...v,
-                events: v.events.some((e) => e.id === d.event.id)
-                  ? v.events
-                  : [...v.events, d.event],
+                events: [...v.events,...saved.filter(s=>!v.events.some(e=>e.id===s.eventId)).map(s=>s.event)],
               }
             : v,
         );
-        const feedback = auditScanFeedback(d.event, live.current?.items || [], live.current?.custody || [], task.tid);
-        sound.play(feedback.tone);
-        setRecentScans(rows => [{ ...feedback, tid: task.tid, savedAt: d.event.created_at, auditId: task.id }, ...rows].slice(0, 3));
-        setNotice(`${task.tid} · ${feedback.message}`);
-        if (!d.event.duplicate && (!feedback.sourceStatus || feedback.value == null || !feedback.paymentMethod)) queueScanDetails(task.id, task.tid);
+        setRecentScans(rows => rows.some(r=>r.pending) || rows.some(r=>acknowledged.has(r.eventId)) ? rows.map(r=>saved.find(s=>s.eventId===r.eventId)||r) : saved.length ? saved.slice(-3).reverse() : rows);
+        const last=saved.at(-1);
+        if(last){ sound.play(saved.some(s=>s.tone==='error')?'error':last.tone); setNotice(queue.current.length ? `${queue.current.length} scan(s) saving · continue scanning` : `${last.tid} · ${last.message}`); }
+        if(saved.length!==batch.length)throw Error(results.find((r:any)=>r.error)?.error || "Some scans were not acknowledged. Retry safely.");
       }
     } catch (e) {
       sound.play("error");
@@ -368,14 +338,18 @@ export function PhysicalAuditWorkspace({
           );
           return;
         }
+        const eventId=crypto.randomUUID();
         queue.current.push({
           id: view.audit.id,
-          eventId: crypto.randomUUID(),
+          eventId,
           tid,
           gaps,
           device: device.current,
         });
         persistQueue();
+        const source=live.current?.items.find(r=>r.tid===tid) || live.current?.custody.find(r=>r.tid===tid);
+        setRecentScans(rows=>[{tid,eventId,auditId:view.audit.id,savedAt:"",pending:true,tone:"queued" as const,message:"Captured · saving · scan next",sourceStatus:source?.state,updatedAt:source?.updatedAt,value:source?.value,paymentMethod:source?.paymentMethod,handling:source?.handling},...rows].slice(0,3));
+        setNotice(`${tid} · captured · scan next`);
         setError("");
         if (!navigator.onLine) {
           sound.play("queued");
@@ -478,8 +452,10 @@ export function PhysicalAuditWorkspace({
         action: inspect ? "inspect" : "start",
         station,
         id: crypto.randomUUID(),
+        preflightTicket: inspect ? undefined : preflightTicket.current,
       });
       if (inspect) {
+        preflightTicket.current = d.preflightTicket || null;
         setPreflightFull(d.blind === false);
         setPreflight(d.preflight);
         return;
@@ -892,18 +868,18 @@ export function PhysicalAuditWorkspace({
                 </div>
               )}
               {view.canEdit && recentScans.length > 0 && (
-                <div className={styles.scanResult} data-colour={currentScan!.tone === "error" ? "red" : currentScan!.handling?.colour || "green"} role="status" aria-live="polite" aria-atomic="true">
+                <div className={styles.scanResult} data-colour={currentScan!.pending ? "slate" : currentScan!.tone === "error" ? "red" : currentScan!.handling?.colour || "green"} role="status" aria-live="polite" aria-atomic="true">
                   <small>AMAZON SOURCE STATUS {currentScan!.shipmentType ? `· ${currentScan!.shipmentType}` : ""}</small>
                   <div className={styles.scanResultTop}><strong>{currentScan!.sourceStatus?.replaceAll("_", " ") || "Status needs checking"}</strong><b>{currentScan!.tid}</b></div>
                   <h3>{currentScan!.handling?.label || currentScan!.message}</h3>
                   <div>{currentScan!.handling?.detail || ""} <span>· {currentScan!.message}</span></div>
                   <div className={styles.scanMeta}><b>{auditPaymentLabel(currentScan!.paymentMethod)}</b><b>Value {money(currentScan!.value ?? null)}</b><span>Updated {when(currentScan!.updatedAt || "")} IST</span></div>
                   <small>{currentFact?.state === "loading" ? "Checking SCC details in background · continue scanning" : currentFact?.state === "unavailable" ? "SCC details unavailable · scan remains saved; use Details to retry" : `Source checked ${when(currentFact?.data?.observedAt || currentScan!.handling?.checkedAt || view.audit.source_at)} IST`}</small>
-                  <button type="button" onClick={() => { setScanReady(false); setScanDetail(currentScan!.tid); }}>Shipment details · SCC</button>
-                  {recentScans.length > 1 && <div className={styles.recentScans}>{recentScans.slice(1).map((s, i) => <button type="button" key={`${s.tid}-${i}`} onClick={() => { setScanReady(false); setScanDetail(s.tid); }}><b>{s.tid}</b> · {s.handling?.label || s.message}</button>)}</div>}
+                  <button type="button" disabled={currentScan!.pending} onClick={() => { setScanReady(false); setScanDetail(currentScan!.tid); }}>Shipment details · SCC</button>
+                  {recentScans.length > 1 && <div className={styles.recentScans}>{recentScans.slice(1).map((s, i) => <button type="button" key={s.eventId} disabled={s.pending} onClick={() => { setScanReady(false); setScanDetail(s.tid); }}><b>{s.tid}</b> · {s.handling?.label || s.message}</button>)}</div>}
                 </div>
               )}
-              {view.canEdit && scanFocus && recentScans.length === 0 && <div className={styles.scanWelcome}><Barcode size={64} /><h2>Ready for the first parcel</h2><p>Activate the scanner above. The shipment status appears here after saving.</p></div>}
+              {view.canEdit && scanFocus && recentScans.length === 0 && <div className={styles.scanWelcome}><Barcode size={64} /><h2>Ready for the first parcel</h2><p>Scan continuously. Captures save in the background.</p></div>}
               {scanDetail && <div className={styles.scanDetails}>
                 <div className={styles.focusHeader}><strong>Shipment details</strong><button type="button" onClick={() => { setScanDetail(null); setScanReady(true); scanZone.current?.focus(); }}>Close & resume scanning</button></div>
                 <TrackingDetailModal inline trackingId={scanDetail} stationHint={view.audit.station_code} onLookupComplete={(data) => setScanFacts(rows => ({ ...rows, [`${view.audit.id}:${data.trackingId}`]: { state: "ready", data: mergeAuditLookup(rows[`${view.audit.id}:${data.trackingId}`]?.data, { ...data, observedAt: new Date().toISOString() }) } }))} onClose={() => { setScanDetail(null); setScanReady(true); scanZone.current?.focus(); }} />

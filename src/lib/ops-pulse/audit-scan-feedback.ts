@@ -45,7 +45,7 @@ export function auditScanFeedback(event: { tracking_id: string; duplicate?: bool
   const meta = { sourceStatus: source?.handling?.sourceStatus || source?.state, updatedAt: source?.handling?.sourceUpdatedAt ?? source?.updatedAt, shipmentType: source?.shipmentType, value: source?.value, paymentMethod: source?.paymentMethod };
   if (event.duplicate) return { ...meta, tone: "error", message: "Already scanned · duplicate ignored" };
   if (!item)
-    return { ...meta, tone: "error", message: "Unexpected shipment · saved as extra, check this parcel", handling: source?.handling };
+    return { ...meta, tone: "error", message: "Excess shipment · saved as extra, not in expected list", handling: source?.handling };
   if (item.handling) {
     const h = item.handling;
     const tone: AuditScanTone = h.colour === "red" ? "return" : h.colour === "blue" ? "dispatch" : h.colour === "amber" ? "hold" : "review";
