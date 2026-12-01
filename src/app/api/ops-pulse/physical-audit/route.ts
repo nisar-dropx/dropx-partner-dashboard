@@ -1,4 +1,6 @@
 import { randomUUID } from "node:crypto";
+import { sealAuditPreflight, openAuditPreflight } from "@/lib/ops-pulse/audit-preflight-ticket";
+import { saveAuditScanBatch } from "@/lib/ops-pulse/audit-scan-batch";
 import {
   physicalAuditAccess,
   physicalAuditHeader,
@@ -80,15 +82,18 @@ export async function GET(request: Request) {
 export async function POST(request: Request) {
   try {
     const input = await request.json();
-    const access = await physicalAuditAccess(true, input.action !== "scan");
+    const access = await physicalAuditAccess(true, !["scan","scan-batch"].includes(input.action));
     if (input.action === "inspect" || input.action === "start") {
       const station = access.stations.find((s) => s.code === input.station);
       if (!station) throw Error("Station outside your access.");
       if (!uuid(input.id)) throw Error("Invalid audit request.");
+      const preflightScope = {company:access.auth.companyId!,actor:access.auth.userId,location:station.locationId,station:station.code};
+      const preflightSecret = process.env.SUPABASE_SERVICE_ROLE_KEY || "";
       if (input.action === "inspect") {
         const capture = await capturePhysicalStock(station.code);
         const full = auditOversight(access.auth);
         return Response.json({
+          preflightTicket: sealAuditPreflight(capture,preflightScope,preflightSecret),
           preflight: {
             ...capture,
             rows: capture.rows.map((r, index) =>
@@ -119,7 +124,7 @@ export async function POST(request: Request) {
             access,
           ),
         );
-      const capture = await capturePhysicalStock(station.code);
+      const capture = openAuditPreflight(input.preflightTicket,preflightScope,preflightSecret) || await capturePhysicalStock(station.code);
       const saved = await access.db.from("ops_physical_audits").insert({
         id: input.id,
         company_id: access.auth.companyId,
@@ -141,11 +146,13 @@ export async function POST(request: Request) {
       );
     }
     if (!uuid(input.id)) throw Error("Invalid audit.");
-    if (input.action === "scan") {
+    if (input.action === "scan" || input.action === "scan-batch") {
       const header = await physicalAuditHeader(input.id, access);
       if (header.created_by !== access.auth.userId)
         throw Error("Only the auditor can scan into an open audit.");
-      if (
+      const tasks = input.action === "scan" ? [input] : input.scans;
+      if(!Array.isArray(tasks)||!tasks.length||tasks.length>20)throw Error("Invalid scan batch.");
+      for(const input of tasks) if (
         !uuid(input.eventId) ||
         typeof input.tid !== "string" ||
         !Array.isArray(input.gaps) ||
@@ -154,6 +161,7 @@ export async function POST(request: Request) {
         throw Error(
           "Use the barcode scanner. Typed or pasted IDs are not accepted.",
         );
+      const save = async (input: any) => {
       // A lost response can be retried after another tab closes the audit.
       // Return only that exact saved event; never insert into a closed audit.
       if (header.status !== "scanning") {
@@ -161,12 +169,12 @@ export async function POST(request: Request) {
           .select("*").eq("company_id", access.auth.companyId!).eq("audit_id", input.id)
           .eq("id", input.eventId).eq("actor_id", access.auth.userId).eq("kind", "scan").eq("tracking_id", input.tid).maybeSingle();
         if (saved.error) throw Error("Could not verify the saved scan. Retry.");
-        if (saved.data) return Response.json({ event: auditScanResponse(saved.data, input.id, access.auth) });
+        if (saved.data) return auditScanResponse(saved.data, header.id, access.auth);
         throw Error("This audit is closed. The queued scan was not added.");
       }
       const event = await recordPhysicalEvent(
         access,
-        input.id,
+        header.id,
         input.eventId,
         "scan",
         input.tid,
@@ -176,9 +184,12 @@ export async function POST(request: Request) {
           durationMs: input.gaps.reduce((a: number, b: number) => a + b, 0),
         },
       );
-      return Response.json({
-        event: auditScanResponse(event, input.id, access.auth),
-      });
+      return auditScanResponse(event, header.id, access.auth);
+      };
+      // Scope is taken from the authorized header, never a nested client task.
+      const scopedTasks = tasks.map((task:any)=>({...task,id:header.id}));
+      if(input.action==='scan')return Response.json({event:await save(scopedTasks[0])});
+      return Response.json({results:await saveAuditScanBatch(scopedTasks,save)});
     }
     const current = await getPhysicalAudit(input.id, access);
     if (input.action === "retry-mail") {
