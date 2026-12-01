@@ -1,18 +1,40 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {auditScanFeedback,auditScanTones} from './audit-scan-feedback.ts';
+import {auditScanFeedback,auditScanTones,auditFeedbackWithLookup,auditPaymentLabel} from './audit-scan-feedback.ts';
 test('success requires a server-acknowledged match, including opaque station IDs',()=>{
   assert.equal(auditScanFeedback({tracking_id:'opaque-123'},[{tid:'opaque-123'}]).tone,'success');
   assert.equal(auditScanFeedback({tracking_id:'other'},[{tid:'opaque-123'}]).tone,'error');
   assert.match(auditScanFeedback({tracking_id:'other'},[]).message,/saved as extra/);
 });
+test('live SCC fills extra details without changing saved-as-extra result or accepting another ID',()=>{
+ const scan={tid:'000123',...auditScanFeedback({tracking_id:'000123'},[])};
+ const data={status:'found',trackingId:'000123',stationCode:'TEST',packageStatus:'READY_FOR_FC_RETURN',orderAmount:850,paymentMethod:'CASH',lastUpdatedTime:'2026-12-01T01:00:00Z',history:[],observedAt:'2026-12-01T02:00:00Z'};
+ const enriched=auditFeedbackWithLookup(scan,data,'TEST');
+ assert.equal(enriched.value,850);assert.equal(enriched.handling.code,'fc');
+ assert.equal(enriched.tone,'error');assert.match(enriched.message,/saved as extra/);
+ assert.equal(auditFeedbackWithLookup(scan,{...data,trackingId:'other'},'TEST'),scan);
+ assert.match(auditFeedbackWithLookup(scan,{...data,stationCode:'OTHER'},'TEST').handling.label,/Wrong station/);
+ assert.equal(auditPaymentLabel('cash'),'COD');assert.equal(auditPaymentLabel('PREPAY'),'Prepaid');
+ assert.equal(auditPaymentLabel('pplan'),'pplan');assert.equal(auditPaymentLabel(null),'Payment type unavailable');
+});
 test('duplicates cannot sound successful even when they belong to the expected list',()=>{
   assert.equal(auditScanFeedback({tracking_id:'123',duplicate:true},[{tid:'123'}]).tone,'error');
 });
 test('saved, rejected and queued sounds have distinct bounded patterns',()=>{
-  assert.equal(new Set(Object.values(auditScanTones).map(v=>JSON.stringify(v))).size,3);
+  assert.equal(new Set(Object.values(auditScanTones).map(v=>JSON.stringify(v))).size,Object.keys(auditScanTones).length);
   for(const notes of Object.values(auditScanTones)) for(const [frequency,duration,delay] of notes){
     assert.ok(frequency>=100 && frequency<=2000);
     assert.ok(duration>0 && duration<.5 && delay+duration<1);
   }
+});
+test('handling sounds do not confuse saving with a parcel handling exception',()=>{
+  const handling={code:'fc',colour:'red',label:'Return to FC',detail:'Return area',attempts:1,checkedAt:'2026-12-01T04:00:00Z'};
+  const result=auditScanFeedback({tracking_id:'opaque'},[{tid:'opaque',handling}]);
+  assert.equal(result.tone,'return');
+  assert.equal(result.message,'Matched · saved');
+  assert.equal(result.handling.code,'fc');
+  assert.equal(auditScanFeedback({tracking_id:'opaque',duplicate:true},[{tid:'opaque',handling}]).tone,'error');
+  const extra=auditScanFeedback({tracking_id:'other'},[],[{tid:'123',handling}],'123');
+  assert.equal(extra.tone,'error');
+  assert.equal(extra.handling.code,'fc');
 });

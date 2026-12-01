@@ -50,9 +50,9 @@ export function useScanSounds() {
     try { localStorage.setItem(preference, enabledRef.current ? "on" : "off"); } catch { /* optional preference */ }
     if (enabledRef.current) arm();
   }, [arm]);
-  const test = useCallback(async () => {
+  const test = useCallback(async (tone: AuditScanTone = "success") => {
     arm();
-    try { await context.current?.resume(); play("success"); } catch { setUnavailable(true); }
+    try { await context.current?.resume(); play(tone); } catch { setUnavailable(true); }
   }, [arm, play]);
   return { enabled, unavailable, arm, play, toggle, test };
 }

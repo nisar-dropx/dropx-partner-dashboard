@@ -51,7 +51,7 @@ const quoted = (value: string) => `"${value.replace(/[\\"]/g, "\\$&")}"`;
  * older row of the station, three of every four: ~4,000 pages from disk and
  * ~800 ms per 1,000 rows returned, for every page of every station (outage
  * 2026-10-08). */
-async function readStationLedger(code: string, columns: "full" | "counting"): Promise<LedgerRow[]> {
+async function readStationLedger(code: string, columns: "full" | "counting", signal?: AbortSignal): Promise<LedgerRow[]> {
   const since = new Date(Date.now()-7*86400000).toISOString();
   const rows = new Map<string, LedgerRow>();
   let after: { seen: string; id: string } | null = null;
@@ -62,6 +62,7 @@ async function readStationLedger(code: string, columns: "full" | "counting"): Pr
       .order("last_seen_at").order("tracking_id").limit(1000);
     // The database's own timestamp text keeps microseconds; a JS Date would not.
     if (after) query = query.or(`last_seen_at.gt.${quoted(after.seen)},tracking_id.gt.${quoted(after.id)}`);
+    if (signal) query = query.abortSignal(signal);
     const { data, error } = await query;
     if (error) throw new Error(`Unable to load verified EDD records: ${error.message}`);
     const page = (data ?? []) as unknown as Array<Record<string, unknown> & { tracking_id: string; last_seen_at: string }>;
@@ -78,12 +79,12 @@ async function readStationLedger(code: string, columns: "full" | "counting"): Pr
   return [...rows.values()].sort((a, b) => a.tracking_id < b.tracking_id ? -1 : a.tracking_id > b.tracking_id ? 1 : 0);
 }
 /** `counting` returns only the fields the EDD rules read; use it wherever packages are counted, not listed. */
-export async function loadEddLedger(codes: string[], columns: "full" | "counting" = "full") {
+export async function loadEddLedger(codes: string[], columns: "full" | "counting" = "full", signal?: AbortSignal) {
   if (!supabaseAdmin) throw new Error("EDD database is not configured.");
   const result = new Map<string, { packages: EddPackage[]; fetchedAt: string }>();
   if (!codes.length) return result;
   const rows: LedgerRow[] = [];
-  for (const code of [...new Set(codes)]) rows.push(...await readStationLedger(code, columns));
+  for (const code of [...new Set(codes)]) rows.push(...await readStationLedger(code, columns, signal));
   {
     for (const row of rows) {
       if (!codes.includes(row.station_code)) continue;

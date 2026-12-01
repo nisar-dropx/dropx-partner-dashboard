@@ -3,6 +3,8 @@ export { auditViewResponse, auditScanResponse } from "./physical-audit-privacy";
 import { getAuthorization, hasPermission } from "@/lib/authorization";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { loadEddStations } from "./edd-stations";
+import { loadEddLedger } from "./edd-ledger";
+import { auditShipmentHandling } from "./physical-audit-handling";
 import {
   validateStockCapture,
   auditOversight,
@@ -55,6 +57,10 @@ export async function capturePhysicalStock(
   const base = (process.env.EDD_WORKER_URL || "").replace(/\/$/, ""),
     key = process.env.EDD_WORKER_ADMIN_KEY;
   if (!base || !key) throw Error("Amazon shipment connection is unavailable.");
+  // Reuse station-scoped compact history while the census runs. Missing history
+  // affects guidance only; it must not block scanning or trigger per-scan fetches.
+  const history = loadEddLedger([station], "counting", AbortSignal.timeout(4000))
+    .catch(() => null);
   const response = await fetch(`${base}/api/admin/physical-audit/census`, {
     method: "POST",
     headers: { "content-type": "application/json", "x-admin-key": key },
@@ -66,6 +72,8 @@ export async function capturePhysicalStock(
   if (!response.ok)
     throw Error(data.error || "Amazon shipment could not be verified.");
   validateStockCapture(data, station);
+  const packages = new Map((await history)?.get(station)?.packages.map((p) => [p.trackingId, p]) || []);
+  data.rows = data.rows.map((r: StockItem) => ({ ...r, handling: auditShipmentHandling(r, packages.get(r.tid), data.capturedAt) }));
   return data;
 }
 export async function getPhysicalAudit(
@@ -111,8 +119,9 @@ export async function getPhysicalAudit(
   );
   for (const event of events.filter((e) => e.kind === "check"))
     for (const item of (event.data.capture?.rows || []) as StockItem[])
-      if (item.kind === "expected" && !expected.has(item.tid))
-        expected.set(item.tid, item);
+      if (item.kind === "expected" && !expected.has(item.tid)) expected.set(item.tid, item);
+      else if (expected.has(item.tid) && item.handling)
+        expected.set(item.tid, { ...expected.get(item.tid)!, handling: item.handling });
   const mail =
     audit.status === "completed"
       ? await db

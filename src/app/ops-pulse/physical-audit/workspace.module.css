@@ -406,6 +406,50 @@
   float: right;
   color: #758397;
 }
+.scanResult {
+  margin: 10px 0;
+  padding: 14px 16px;
+  border: 1px solid #c6ddf8;
+  border-left: 6px solid #2563eb;
+  border-radius: 12px;
+  background: #eff6ff;
+  color: #1e40af;
+  font-size: 12px;
+}
+.scanResult[data-colour="amber"] { background: #fffbeb; border-color: #fcd34d; color: #92400e; }
+.scanResult[data-colour="red"] { background: #fff1f2; border-color: #fb7185; color: #9f1239; }
+.scanResult[data-colour="slate"] { background: #f1f5f9; border-color: #94a3b8; color: #334155; }
+.scanResult[data-colour="green"] { background: #ecfdf5; border-color: #34d399; color: #065f46; }
+.scanResultTop { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px 16px; margin-bottom: 6px; }
+.scanResultTop strong { font-size: clamp(19px, 2.2vw, 27px); }
+.scanResultTop b { font-size: 17px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.scanResult h3 { margin: 8px 0; font-size: 18px; }
+.scanMeta { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 18px; margin-top: 14px; font-size: 14px; }
+.scanMeta b { padding: 5px 10px; background: #ffffffaa; border-radius: 7px; }
+.scanResult > button { margin-top: 12px; }
+.focusHeader { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 16px; padding: 8px 0; font-size: 13px; }
+.focusHeader > button { margin-left: auto; }
+.scanFocus { position: fixed; inset: 0; z-index: 1100; overflow-y: auto; background: #f1f5f9; padding: clamp(12px, 3vw, 40px); display: flex; flex-direction: column; }
+.scanFocus[data-colour="blue"] { background: #dbeafe; }
+.scanFocus[data-colour="red"] { background: #ffe4e6; }
+.scanFocus[data-colour="amber"] { background: #fef3c7; }
+.scanFocus .scanner { display: grid; grid-template-columns: auto minmax(180px, 1fr) auto; }
+.scanFocus .scanner > small { grid-column: 1 / -1; }
+.scanFocus .scanResult { flex: 1; display: flex; flex-direction: column; justify-content: center; min-height: 260px; }
+.scanFocus .scanResultTop { align-items: flex-start; flex-direction: column; }
+.scanFocus .scanResultTop strong { font-size: clamp(36px, 6.4vw, 100px); line-height: 1.08; overflow-wrap: anywhere; }
+.scanFocus .scanResultTop b { font-size: clamp(20px, 2.5vw, 36px); }
+.scanFocus .scanResult h3 { font-size: clamp(22px, 3vw, 38px); }
+.scanFocus .scanResult > button { align-self: flex-start; }
+.scanWelcome { flex: 1; text-align: center; display: grid; place-content: center; justify-items: center; min-height: 240px; color: #64748b; }
+.scanWelcome h2 { font-size: clamp(26px, 4vw, 50px); margin: 15px 0; }
+.scanDetails { border: 1px solid #cbd5e1; padding: 14px; border-radius: 14px; background: white; }
+.scanFocus .scanDetails { position: fixed; inset: 20px max(20px, 5vw); overflow-y: auto; z-index: 1101; box-shadow: 0 0 0 50vmax #0f172a99; }
+.scanResult small { display: block; margin-top: 5px; opacity: .8; }
+.recentScans { display: flex; flex-wrap: wrap; gap: 6px 16px; margin-top: 10px; padding-top: 8px; border-top: 1px solid currentColor; font-size: 11px; }
+.soundGuide { margin: 8px 0; font-size: 12px; }
+.soundGuide summary { cursor: pointer; color: #64748b; }
+.soundGuide .toolbar { margin-top: 8px; }
 .busy {
   position: fixed;
   bottom: 20px;
@@ -437,6 +481,8 @@
   }
 }
 @media (max-width: 800px) {
+  .scanFocus .scanner { grid-template-columns: auto 1fr; }
+  .scanFocus .scanner > .toolbar { grid-column: 1 / -1; }
   .page {
     padding: 14px;
   }

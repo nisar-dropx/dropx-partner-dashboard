@@ -7,8 +7,20 @@ export type StockItem = {
   driverId: string | null;
   displayTid?: string;
   shipmentType?: string | null;
+  sourceDirection?: string | null;
+  paymentMethod?: string | null;
   driverName?: string | null;
   lastScanBy?: string | null;
+  handling?: {
+    code: "dispatch" | "hfr" | "hcr" | "fc" | "road" | "rejected" | "review" | "return_area";
+    label: string;
+    detail: string;
+    colour: "blue" | "amber" | "red" | "slate";
+    attempts: number | null;
+    checkedAt: string;
+    sourceStatus?: string;
+    sourceUpdatedAt?: string | null;
+  };
 };
 export type StockCapture = {
   station: string;
@@ -205,7 +217,7 @@ export function auditCustodyStatus(item: StockItem, capturedAt: string) {
       period,
     };
   if (
-    /^(DELIVERY_FAILED|DELIVERY_ATTEMPTED|UNDELIVERABLE|DELIVERY_REJECTED|REJECTED|IN_TRANSIT_CUSTOMER_TO_DS|PICKUP_DONE)$/.test(
+    /^(DELIVERY_FAILED|DELIVERY_ATTEMPTED|UNDELIVERABLE|DELIVERY_REJECTED|REJECTED|IN_TRANSIT_CUSTOMER_TO_DS|PICKUP_DONE|MFN_PICKUP_DONE)$/.test(
       state,
     )
   )
@@ -379,7 +391,10 @@ export function validateStockCapture(
   for (const row of capture.rows)
     if (
       !/^[A-Z0-9][A-Z0-9_-]{3,79}$/.test(row.tid) ||
-      !["expected", "route", "review"].includes(row.kind)
+      !["expected", "route", "review"].includes(row.kind) ||
+      typeof row.state !== "string" || !row.state.trim() ||
+      (row.value !== null && (typeof row.value !== "number" || !Number.isFinite(row.value) || row.value < 0)) ||
+      (row.updatedAt !== null && (!Number.isFinite(Date.parse(row.updatedAt)) || Date.parse(row.updatedAt) > end + 10000))
     )
       throw Error("Invalid shipment in shipment source.");
 }

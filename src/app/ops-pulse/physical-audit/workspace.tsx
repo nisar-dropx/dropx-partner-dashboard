@@ -26,7 +26,7 @@ import styles from "./workspace.module.css";
 import { PhysicalAuditReports } from "./reports";
 import { TrackingDetailModal } from "@/components/tracking-detail-modal";
 import { custodyExportRows } from "@/lib/ops-pulse/physical-audit-custody-export";
-import { auditScanFeedback } from "@/lib/ops-pulse/audit-scan-feedback";
+import { auditScanFeedback, auditPaymentLabel, auditFeedbackWithLookup, type AuditScanFeedback, type AuditScanTone } from "@/lib/ops-pulse/audit-scan-feedback";
 import { useScanSounds } from "./use-scan-sounds";
 type AuditView = {
   audit: any;
@@ -97,6 +97,42 @@ export function PhysicalAuditWorkspace({
   onQueueChange?: (count: number) => void;
 }) {
   const sound = useScanSounds();
+  const [recentScans, setRecentScans] = useState<(AuditScanFeedback & { tid: string; savedAt: string; auditId: string })[]>([]);
+  const [scanFocus, setScanFocus] = useState(false);
+  const [scanDetail, setScanDetail] = useState<string | null>(null);
+  const [scanFacts, setScanFacts] = useState<Record<string, { state: "loading" | "ready" | "unavailable"; data?: any }>>({});
+  const factQueue = useRef<{ id: string; tid: string }[]>([]);
+  const factBusy = useRef(false);
+  const factSeen = useRef(new Set<string>());
+  const factAbort = useRef<AbortController | null>(null);
+  useEffect(() => () => { factQueue.current = []; factAbort.current?.abort(); }, []);
+  async function enrichScans() {
+    if (factBusy.current) return;
+    factBusy.current = true;
+    try {
+      while (factQueue.current.length) {
+        const task = factQueue.current.shift()!;
+        if (live.current?.audit.id !== task.id) continue;
+        const controller = new AbortController(); factAbort.current = controller;
+        const timeout = setTimeout(() => controller.abort(), 65000);
+        try {
+          const response = await fetch(`${endpoint}/evidence?id=${task.id}&tid=${encodeURIComponent(task.tid)}`, { cache: "no-store", signal: controller.signal });
+          const data = await response.json();
+          if (live.current?.audit.id === task.id) setScanFacts(rows => ({ ...rows, [`${task.id}:${task.tid}`]: response.ok && data.status === "found" && data.trackingId === task.tid ? { state: "ready", data } : { state: "unavailable" } }));
+        } catch {
+          if (live.current?.audit.id === task.id) setScanFacts(rows => ({ ...rows, [`${task.id}:${task.tid}`]: { state: "unavailable" } }));
+        } finally { clearTimeout(timeout); }
+      }
+    } finally { factBusy.current = false; }
+  }
+  function queueScanDetails(id: string, tid: string) {
+    const key = `${id}:${tid}`;
+    if (factSeen.current.has(key)) return;
+    factSeen.current.add(key);
+    setScanFacts(rows => ({ ...rows, [key]: { state: "loading" } }));
+    factQueue.current.push({id, tid});
+    void enrichScans();
+  }
   const [station, setStation] = useState(stations[0]?.code || ""),
     [view, setView] = useState<AuditView | null>(null),
     [history, setHistory] = useState<any[]>([]);
@@ -183,9 +219,11 @@ export function PhysicalAuditWorkspace({
               }
             : v,
         );
-        const feedback = auditScanFeedback(d.event, live.current?.items || []);
+        const feedback = auditScanFeedback(d.event, live.current?.items || [], live.current?.custody || [], task.tid);
         sound.play(feedback.tone);
+        setRecentScans(rows => [{ ...feedback, tid: task.tid, savedAt: d.event.created_at, auditId: task.id }, ...rows].slice(0, 3));
         setNotice(`${task.tid} · ${feedback.message}`);
+        if (!d.event.duplicate && (!feedback.sourceStatus || feedback.value == null || !feedback.paymentMethod)) queueScanDetails(task.id, task.tid);
       }
     } catch (e) {
       sound.play("error");
@@ -259,6 +297,9 @@ export function PhysicalAuditWorkspace({
     setPhoto(null);
     setPhotoNote("");
     setNotice("");
+    setRecentScans(rows => rows.filter(r => r.auditId === view?.audit.id));
+    setScanDetail(null);
+    setScanFocus(Boolean(view?.canEdit));
     if (!view) return;
     const controller = new AbortController();
     fetch(`${endpoint}/evidence?id=${view.audit.id}`, {
@@ -366,6 +407,8 @@ export function PhysicalAuditWorkspace({
   }, [view?.audit.id, view?.canEdit, scanReady, busy]);
   const scans = view?.events.filter((e) => e.kind === "scan") || [],
     summary = useMemo(() => stockSummary(view?.items || [], scans), [view]);
+  const currentFact = recentScans[0] ? scanFacts[`${view?.audit.id}:${recentScans[0].tid}`] : undefined;
+  const currentScan = recentScans[0] ? auditFeedbackWithLookup(recentScans[0], currentFact?.data, view?.audit.station_code || station) : undefined;
   const scanned = new Map(scans.map((e) => [e.tracking_id, e]));
   const rows = useMemo(() => {
     if (!view) return [];
@@ -789,6 +832,13 @@ export function PhysicalAuditWorkspace({
                   assigned auditor can scan.
                 </p>
               )}
+              <div className={view.canEdit && scanFocus ? styles.scanFocus : undefined} role={view.canEdit && scanFocus ? "dialog" : undefined} aria-modal={view.canEdit && scanFocus ? true : undefined} aria-label={view.canEdit && scanFocus ? "Focused shipment scanning" : undefined} data-colour={currentScan?.tone === "error" ? "red" : currentScan?.handling?.colour || "slate"}>
+              {view.canEdit && <div className={styles.focusHeader}>
+                <strong>{view.audit.station_code} · Shipment scan</strong>
+                <span>{summary.matched}/{summary.expected} matched · {summary.missing.length} left · {summary.extra.length} extra</span>
+                <button type="button" onClick={() => { setScanFocus(!scanFocus); scanZone.current?.focus(); }}>{scanFocus ? "Back to audit" : "Focus view"}</button>
+              </div>}
+              {scanFocus && error && <p className={styles.warning} role="alert">{error}</p>}
               {view.canEdit && (
                 <div
                   ref={scanZone}
@@ -817,8 +867,8 @@ export function PhysicalAuditWorkspace({
                     <small>
                       USB / Bluetooth · Enter suffix · no typing or paste
                     </small>
-                    <span role="status">
-                      {notice || "Scan the first parcel"}
+                    <span>
+                      {notice || (recentScans.length ? "Last scan saved · continue scanning" : "Scan the first parcel")}
                     </span>
                   </div>
                   <div className={styles.toolbar}>
@@ -836,6 +886,26 @@ export function PhysicalAuditWorkspace({
                   {sound.unavailable && sound.enabled && <small>Click Test sound to enable audio. Check device volume if silent.</small>}
                 </div>
               )}
+              {view.canEdit && recentScans.length > 0 && (
+                <div className={styles.scanResult} data-colour={currentScan!.tone === "error" ? "red" : currentScan!.handling?.colour || "green"} role="status" aria-live="polite" aria-atomic="true">
+                  <small>AMAZON SOURCE STATUS {currentScan!.shipmentType ? `· ${currentScan!.shipmentType}` : ""}</small>
+                  <div className={styles.scanResultTop}><strong>{currentScan!.sourceStatus?.replaceAll("_", " ") || "Status needs checking"}</strong><b>{currentScan!.tid}</b></div>
+                  <h3>{currentScan!.handling?.label || currentScan!.message}</h3>
+                  <div>{currentScan!.handling?.detail || ""} <span>· {currentScan!.message}</span></div>
+                  <div className={styles.scanMeta}><b>{auditPaymentLabel(currentScan!.paymentMethod)}</b><b>Value {money(currentScan!.value ?? null)}</b><span>Updated {when(currentScan!.updatedAt || "")} IST</span></div>
+                  <small>{currentFact?.state === "loading" ? "Checking SCC details in background · continue scanning" : currentFact?.state === "unavailable" ? "SCC details unavailable · scan remains saved; use Details to retry" : `Source checked ${when(currentFact?.data?.observedAt || currentScan!.handling?.checkedAt || view.audit.source_at)} IST`}</small>
+                  <button type="button" onClick={() => { setScanReady(false); setScanDetail(currentScan!.tid); }}>Shipment details · SCC</button>
+                  {recentScans.length > 1 && <div className={styles.recentScans}>{recentScans.slice(1).map((s, i) => <button type="button" key={`${s.tid}-${i}`} onClick={() => { setScanReady(false); setScanDetail(s.tid); }}><b>{s.tid}</b> · {s.handling?.label || s.message}</button>)}</div>}
+                </div>
+              )}
+              {view.canEdit && scanFocus && recentScans.length === 0 && <div className={styles.scanWelcome}><Barcode size={64} /><h2>Ready for the first parcel</h2><p>Activate the scanner above. The shipment status appears here after saving.</p></div>}
+              {scanDetail && <div className={styles.scanDetails}>
+                <div className={styles.focusHeader}><strong>Shipment details</strong><button type="button" onClick={() => { setScanDetail(null); setScanReady(true); scanZone.current?.focus(); }}>Close & resume scanning</button></div>
+                <TrackingDetailModal inline trackingId={scanDetail} stationHint={view.audit.station_code} onLookupComplete={(data) => setScanFacts(rows => ({ ...rows, [`${view.audit.id}:${data.trackingId}`]: { state: "ready", data: { ...data, observedAt: new Date().toISOString() } } }))} onClose={() => { setScanDetail(null); setScanReady(true); scanZone.current?.focus(); }} />
+              </div>}
+              {view.canEdit && <details className={styles.soundGuide}><summary>Handling colours & sounds</summary><div className={styles.toolbar}>
+                {([['dispatch', 'Blue · delivery'], ['hold', 'Amber · HCR aside'], ['return', 'Red · return / route check'], ['review', 'Grey · check history'], ['error', 'Duplicate / extra'], ['queued', 'Not saved yet']] as [AuditScanTone, string][]).map(([tone, label]) => <button key={tone} type="button" disabled={!sound.enabled} onClick={() => { void sound.test(tone); scanZone.current?.focus(); }}>{label} ♪</button>)}
+              </div></details>}
               {queueCount > 0 && (
                 <div className={styles.warning}>
                   <WifiOff size={16} /> {queueCount} scan(s) waiting to save{" "}
@@ -876,6 +946,7 @@ export function PhysicalAuditWorkspace({
                   </button>
                 </div>
               )}
+              </div>
             </section>
             <section className={styles.panel}>
               <details open={view.custody.length > 0}>
@@ -1578,6 +1649,7 @@ function PackageDetail({
 }) {
   const [data, setData] = useState<any>(null),
     [error, setError] = useState("");
+  const [tracking, setTracking] = useState(false);
   useEffect(() => {
     const controller = new AbortController();
     fetch(`${endpoint}/evidence?id=${auditId}&tid=${encodeURIComponent(tid)}`, {
@@ -1599,10 +1671,11 @@ function PackageDetail({
       });
     return () => controller.abort();
   }, [tid, station, auditId]);
-  if (error) return <p className={styles.warning}>{error}</p>;
-  if (!data) return <p>Loading shipment details…</p>;
   return (
     <div className={styles.detail}>
+      <button type="button" onClick={() => setTracking(!tracking)}>{tracking ? "Close SCC tracking" : "SCC tracking"}</button>
+      {tracking && <div className={styles.custodyTracking}><TrackingDetailModal inline trackingId={tid} stationHint={station} onClose={() => setTracking(false)} /></div>}
+      {error ? <p className={styles.warning}>{error}</p> : !data ? <p>Loading shipment details…</p> : <>
       <dl>
         {[
           ["Customer", data.customerName],
@@ -1645,6 +1718,7 @@ function PackageDetail({
           </p>
         ))}
       </details>
+      </>}
     </div>
   );
 }

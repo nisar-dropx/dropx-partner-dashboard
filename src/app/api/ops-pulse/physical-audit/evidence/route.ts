@@ -26,7 +26,8 @@ async function handle(request: Request, write: boolean) {
       auditOversight(access.auth) || view.audit.status === "completed";
     const items = auditShipments(view);
     if (input.tid) {
-      if (!full)
+      const physicallyScanned = view.events.some(e => e.kind === "scan" && e.tracking_id === input.tid);
+      if (!full && !physicallyScanned)
         return Response.json(
           {
             error: "Detailed expected shipments unlock after audit completion.",
@@ -44,6 +45,7 @@ async function handle(request: Request, write: boolean) {
       );
     }
     if (write) {
+      if (!full) return Response.json({ error: "Bulk details unlock after audit completion." }, { status: 403 });
       const offset = Number(input.offset);
       if (!Number.isInteger(offset) || offset < 0)
         throw Error("Invalid evidence page.");

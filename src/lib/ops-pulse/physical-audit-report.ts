@@ -11,6 +11,7 @@ import {
 } from "./physical-audit-policy.ts";
 import type { AuditData } from "./physical-audit-evidence";
 import { auditShipments } from "./physical-audit-policy.ts";
+import { auditPaymentLabel } from "./audit-scan-feedback.ts";
 import {
   auditReportDays,
   auditReportTotals,
@@ -54,7 +55,10 @@ export function physicalAuditWorkbook(
           : auditCustodyStatus(r, capturedAt).label,
       "Source status": r.state,
       "Shipment type": r.shipmentType || f?.shipOption || "Not supplied",
-      "Value INR": r.value ?? "Unknown",
+      "Value INR": r.value ?? f?.orderAmount ?? "Unknown",
+      "Payment type": auditPaymentLabel(f?.paymentMethod || r.paymentMethod),
+      "SCC status": f?.packageStatus || "Not checked",
+      "SCC last update": date(f?.lastUpdatedTime),
       "Inducted at": date(f?.inductedAt),
       "Station receipt": date(f?.stationReceivedAt),
       "Station age days": f?.ageDays ?? "Unverified",

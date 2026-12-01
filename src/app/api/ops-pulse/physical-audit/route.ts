@@ -143,10 +143,7 @@ export async function POST(request: Request) {
     if (!uuid(input.id)) throw Error("Invalid audit.");
     if (input.action === "scan") {
       const header = await physicalAuditHeader(input.id, access);
-      if (
-        header.created_by !== access.auth.userId ||
-        header.status !== "scanning"
-      )
+      if (header.created_by !== access.auth.userId)
         throw Error("Only the auditor can scan into an open audit.");
       if (
         !uuid(input.eventId) ||
@@ -157,6 +154,16 @@ export async function POST(request: Request) {
         throw Error(
           "Use the barcode scanner. Typed or pasted IDs are not accepted.",
         );
+      // A lost response can be retried after another tab closes the audit.
+      // Return only that exact saved event; never insert into a closed audit.
+      if (header.status !== "scanning") {
+        const saved = await access.db.from("ops_physical_audit_events")
+          .select("*").eq("company_id", access.auth.companyId!).eq("audit_id", input.id)
+          .eq("id", input.eventId).eq("actor_id", access.auth.userId).eq("kind", "scan").eq("tracking_id", input.tid).maybeSingle();
+        if (saved.error) throw Error("Could not verify the saved scan. Retry.");
+        if (saved.data) return Response.json({ event: auditScanResponse(saved.data, input.id, access.auth) });
+        throw Error("This audit is closed. The queued scan was not added.");
+      }
       const event = await recordPhysicalEvent(
         access,
         input.id,
