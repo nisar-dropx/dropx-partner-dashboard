@@ -174,7 +174,7 @@ export function LossCaseResponse({
   const selectedAction = actions.includes(action) ? action : actions[0] || "";
   const evidenceError = stationEvidenceError({ reason, note, tt_reference: ticket,
     evidence_url: evidence, cctv_url: cctv, cctv_not_required: cctvNotRequired });
-  const validNote = (note.trim().length >= 10 && note.trim().length <= 4000) || (!!responseFile && !note.trim() && ["won","lost"].includes(selectedAction));
+  const validNote = (note.trim().length >= 10 && note.trim().length <= 4000);
   const canSubmit = !responseUploading && (selectedAction === "response" ? !evidenceError : !!selectedAction && validNote
     && (selectedAction !== "tracking" || (ticket.trim().length >= 3 && ticket.trim().length <= 160 && (!ticketUrl || (ticketUrl.startsWith("https://") && ticketUrl.length <= 2000))))
     && (selectedAction !== "tracking" || !!due));
@@ -379,14 +379,14 @@ export function LossCaseResponse({
                 <label className={evidenceStyles.remark}>
                     {selectedAction === "response"
                       ? "Detailed description *"
-                      : selectedAction === "return" ? "Correction note to station *" : "Decision / update"}
+                      : selectedAction === "return" ? "Correction note to station *" : ["won","lost"].includes(selectedAction) ? "Amazon response / SLP remark (required)" : "Decision / update"}
                     <textarea
                       value={note}
                       onChange={(e) => setNote(e.target.value)}
                       rows={2}
                       minLength={10}
                       maxLength={4000}
-                      required={!responseFile || !["won","lost"].includes(selectedAction)}
+                      required
                       placeholder={selectedAction === "response" ? "Explain why the loss should be reconsidered and what the evidence shows." : selectedAction === "return" ? "Tell the station exactly what to correct before resubmitting." : undefined}
                     />
                   </label>

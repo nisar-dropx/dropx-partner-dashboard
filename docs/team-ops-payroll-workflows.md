@@ -1,3 +1,18 @@
+## Redispute month and optional response files — 1 December 2026
+
+Loss month is the first filter and defaults to the latest permission-scoped NL
+source month, independently of the calendar and payroll months. An explicit month
+in a case link takes precedence; Reset returns to the latest source month. Empty
+months remain selected with an explicit all-month option. Each card labels the
+original loss month, separately from the NL recovery month. Exports use the same
+filtered rows.
+
+Final outcomes require a response / SLP remark (10–4000 characters). Attachments
+are optional for individual and bulk updates; users can choose a file or paste a
+copied image into the attachment area. The same 4 MB/type and access checks apply
+on both upload paths. One shared file remains linked to each selected TID's history.
+Station-evidence approval remains a separate prerequisite.
+
 ## Redispute stages, Excel and NL recovery cycle — 1 December 2026
 
 Redispute has separate station-submission and Amazon-stage filters. All-results

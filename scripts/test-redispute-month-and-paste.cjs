@@ -1,0 +1,55 @@
+const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),ts=require('typescript'),React=require('react');
+const {renderToStaticMarkup}=require('react-dom/server');
+let search='';
+function load(file,hookReact){
+ if(!path.extname(file))file+='.ts';
+ const m={exports:{}};
+ const code=ts.transpileModule(fs.readFileSync(file,'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX,esModuleInterop:true}}).outputText;
+ new Function('require','module','exports',code)(id=>{
+  if(id==='react')return hookReact||React;
+  if(id==='next/navigation')return {useSearchParams:()=>new URLSearchParams(search)};
+  if(id.endsWith('.css'))return {__esModule:true,default:new Proxy({},{get:(_,k)=>String(k)})};
+  if(id==='./ops-design-context')return {useOpsReportExport:()=>true};
+  if(id==='./list-pager')return {usePaged:rows=>({rows,total:rows.length}),ListPager:()=>null};
+  if(id==='./fleet-multi-select')return {FleetMultiSelect:p=>React.createElement('label',null,p.label,React.createElement('select',{'aria-label':p.label,multiple:true,defaultValue:p.values},p.options.map(o=>React.createElement('option',{key:o.value,value:o.value},o.label))))};
+  if(id.startsWith('@/'))return load(path.join('src',id.slice(2)),hookReact);
+  if(id.startsWith('.')&&file.includes('src/lib/'))return load(path.join(path.dirname(file),id),hookReact);
+  if(id.startsWith('.'))return new Proxy({},{get:()=>()=>null});
+  return require(id);
+ },m,m.exports);return m.exports;
+}
+(async()=>{
+ const {latestNlLossMonth,initialRedisputeMonths}=load('src/lib/ops-pulse/loss-redispute-month');
+ const rows=[{month:'2026-09',report:'nl',case_key:'OLD',station_code:'KOZA',amount:100,details:{tid:'OLD'}},{month:'2026-10',report:'nl',case_key:'NEW',station_code:'KOZA',amount:200,details:{tid:'NEW'}},{month:'2026-11',report:'slp',case_key:'SLP',details:{}}];
+ const windows=[{month:'2026-09',case_key:'OLD',enabled:true,workflow_status:'approved',updated_at:'2026-12-01T00:00:00Z',version:1}];
+ assert.equal(latestNlLossMonth(rows,windows),'2026-10');
+ assert.deepEqual(initialRedisputeMonths('2026-10',null),['2026-10']);
+ assert.deepEqual(initialRedisputeMonths('2026-10','2026-09'),['2026-09']);
+ assert.deepEqual(initialRedisputeMonths('2026-10','all'),[]);
+ assert.deepEqual(initialRedisputeMonths('2026-10','2026-99'),['2026-10']);
+ assert.equal(latestNlLossMonth([],[]),'');
+ const {LossRedisputeDesk}=load('src/components/loss-redispute-desk.tsx');
+ const render=()=>renderToStaticMarkup(React.createElement(LossRedisputeDesk,{rows,windows,canActivate:true}));
+ let html=render();assert.match(html,/<option value="2026-10" selected="">October 2026/);assert.match(html,/No redisputes match October 2026/);assert.match(html,/Show all loss months/);assert.doesNotMatch(html,/<article/);assert.ok(html.indexOf('aria-label="Loss month"')<html.indexOf('aria-label="Station submission"'));
+ search='month=2026-09&q=OLD';html=render();assert.match(html,/Loss month: September 2026/);assert.match(html,/<article/);
+ search='month=all';html=render();assert.match(html,/Loss month: September 2026/);
+ const hooks={...React,useRef:value=>({current:value}),useState:value=>[value,()=>{}]};
+ const {LossFinalResponseFile}=load('src/components/loss-final-response-file.tsx',hooks);
+ let uploads=[],changed=[],busy=[];
+ global.fetch=async(url,options)=>{uploads.push(options.body);return {ok:true,json:async()=>({attachment:{id:'saved',file_name:'clipboard.png',content_type:'image/png'}})}};
+ const props={anchor:{month:'2026-09',case_key:'OLD'},value:null,onChange:v=>changed.push(v),onBusy:v=>busy.push(v)};
+ const group=tree=>tree.props.children[0];
+ const file=new File(['pngbytes'],'clipboard.png',{type:'image/png'});
+ let prevented=0;const event={clipboardData:{items:[{kind:'file',type:'image/png',getAsFile:()=>file}]},preventDefault:()=>prevented++};
+ group(LossFinalResponseFile(props)).props.onPaste(event);
+ await new Promise(setImmediate);
+ assert.equal(uploads.length,1);assert.equal(prevented,1);assert.equal(uploads[0].get('file').name,'clipboard.png');assert.equal(uploads[0].get('month'),'2026-09');assert.equal(changed[0].case_key,'OLD');assert.deepEqual(busy,[true,false]);
+ group(LossFinalResponseFile({...props,disabled:true})).props.onPaste(event);
+ group(LossFinalResponseFile({...props,anchor:undefined})).props.onPaste(event);
+ group(LossFinalResponseFile(props)).props.onPaste({clipboardData:{items:[{kind:'string',type:'text/plain'}]},preventDefault:()=>{throw Error('Text paste should be untouched')}});
+ assert.equal(uploads.length,1);
+ const large=new File([new Uint8Array(4*1024*1024+1)],'large.png',{type:'image/png'});
+ group(LossFinalResponseFile(props)).props.onPaste({...event,clipboardData:{items:[{kind:'file',type:'image/png',getAsFile:()=>large}]}});
+ assert.equal(uploads.length,1,'Oversized clipboard images cannot upload');
+ console.log('PASS: latest source month, original-month links, zero-match and all-month views, readable filter/cards, clipboard upload, size/disabled/anchor guards and normal text paste');
+})().catch(e=>{console.error(e);process.exit(1)});

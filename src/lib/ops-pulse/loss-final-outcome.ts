@@ -2,7 +2,7 @@ export type FinalOutcome = {action:'won'|'lost';note:string;outcome_on:string;re
 export function finalOutcomeError(value:FinalOutcome, today=new Date().toLocaleDateString('en-CA',{timeZone:'Asia/Kolkata'})) {
  if(!['won','lost'].includes(value.action))return 'Choose Recoverable or Non-recoverable.';
  if(value.response_attachment_id&&!/^[0-9a-f-]{36}$/i.test(value.response_attachment_id))return 'Invalid response attachment.';
- if((value.note.trim().length<10&&!(value.response_attachment_id&&!value.note.trim()))||value.note.length>4000)return 'Enter the final Amazon response / reason (10–4000 characters).';
+ if(value.note.trim().length<10||value.note.length>4000)return 'Enter the final Amazon response / reason (10–4000 characters).';
  if(value.tt_reference && (value.tt_reference.trim().length<3||value.tt_reference.length>160))return 'Ticket ID must be 3–160 characters when supplied.';
  if(!/^\d{4}-\d{2}-\d{2}$/.test(value.outcome_on)||!Number.isFinite(Date.parse(value.outcome_on))||new Date(value.outcome_on).toISOString().slice(0,10)!==value.outcome_on||value.outcome_on>today)return 'Enter a valid final response date, not in the future.';
  const max=`${Number(today.slice(0,4))+1}${today.slice(4,7)}`;

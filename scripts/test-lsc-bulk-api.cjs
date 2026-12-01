@@ -35,9 +35,10 @@ function load(file){file=path.resolve(file);if(!path.extname(file))file+='.ts';c
  const finals=await(await post({action:'bulk_outcome',rows:[finalRow,{...finalRow,case_key:'T2',action:'won',recovery_month:''},{...finalRow,case_key:'outside'},{...finalRow,case_key:'stale'}]})).json();
  assert.deepEqual(finals.results.map(r=>r.ok),[true,true,false,false]);assert.equal(refreshes,1,'Refresh payroll once after the batch');assert.equal(calls.at(-3).args.p_details.outcome_on,current);
  const attachment='00000000-0000-0000-0000-000000000099';const beforeShared=calls.length;
- const shared=await(await post({action:'bulk_outcome',response_attachment_id:attachment,rows:[{...finalRow,note:''},{...finalRow,case_key:'T2',note:''}]})).json();
+ assert.equal((await post({action:'bulk_outcome',response_attachment_id:attachment,rows:[{...finalRow,note:''}]})).status,400,'Remark remains required even with a file');
+ const shared=await(await post({action:'bulk_outcome',shared_response_note:'Amazon confirmed this outcome',response_attachment_id:attachment,rows:[{...finalRow,note:''},{...finalRow,case_key:'T2',note:''}]})).json();
  assert.deepEqual(shared.results.map(r=>r.ok),[true,true]);assert.equal(attachmentReads,1,'Read one shared file once per batch');
- for(const c of calls.slice(beforeShared)){assert.equal(c.args.p_details.response_attachment_id,attachment);assert.equal(c.args.p_details.response_file_name,'response.png');assert.equal(c.args.p_details.note,'Amazon final response attached.');}
+ for(const c of calls.slice(beforeShared)){assert.equal(c.args.p_details.response_attachment_id,attachment);assert.equal(c.args.p_details.response_file_name,'response.png');assert.equal(c.args.p_details.note,'Amazon confirmed this outcome');}
  const bad=await(await post({action:'bulk_outcome',response_attachment_id:'00000000-0000-0000-0000-000000000098',rows:[finalRow]})).json();assert.equal(bad.results[0].ok,false);assert.equal(calls.length,beforeShared+2,'Unowned attachment cannot be associated with a case');
  const noteOnly=await(await post({action:'bulk_outcome',shared_response_note:'SLP reviewed the shared Amazon reply',rows:[{...finalRow,note:''},{...finalRow,case_key:'T2',note:''}]})).json();assert.deepEqual(noteOnly.results.map(r=>r.ok),[true,true]);assert.equal(calls.at(-1).args.p_details.note,'SLP reviewed the shared Amazon reply');
  console.log('PASS: shared tickets, role/access/read-only/origin guards, validation before writes, scoped partial failures, concurrency, forced tracking action and ticket-free approval');

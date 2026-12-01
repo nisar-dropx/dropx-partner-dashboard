@@ -11,7 +11,7 @@ import { useOpsReportExport } from "./ops-design-context";
 import { redisputeStage, redisputeStatus, redisputeProgress, isLscFollowup, emptyQueueFilters, matchesQueueFilters, queueFacetOptions, type QueueDimension, type QueueFacts } from "@/lib/ops-pulse/loss-redispute-queue";
 import { compareReportValues } from "@/lib/report-table-values";
 import type { ExcelReport } from "@/lib/download-report-excel";
-import type { NlCase } from "@/lib/ops-pulse/nl-loss-policy";
+import { monthLabel, type NlCase } from "@/lib/ops-pulse/nl-loss-policy";
 import type { StationEvidence } from "@/lib/ops-pulse/loss-station-evidence";
 import { ListPager, usePaged } from "./list-pager";
 import styles from "./nl-loss.module.css";
@@ -37,6 +37,8 @@ export type RedisputeWindow = {
   updated_at: string;
 };
 
+import {latestNlLossMonth,initialRedisputeMonths} from "@/lib/ops-pulse/loss-redispute-month";
+
 const keyOf=(w:{month:string;case_key:string})=>`${w.month}|${w.case_key}`;
 
 type Station = { station: string; clusterKeys: string[]; region: string };
@@ -53,8 +55,9 @@ export function LossRedisputeDesk({rows,windows,canActivate,stations=[],clusterO
   const [errors,setErrors]=useState<string[]>([]);
   const params=useSearchParams();
   const [query,setQuery]=useState(params.get('q')||'');
-  const defaultFilters=()=>({...emptyQueueFilters(),status:[]});
-  const [filters,setFilters]=useState(defaultFilters);
+  const latestMonth=useMemo(()=>latestNlLossMonth(rows,windows),[rows,windows]);
+  const defaultFilters=()=>({...emptyQueueFilters(),month:initialRedisputeMonths(latestMonth,null)});
+  const [filters,setFilters]=useState(()=>({...defaultFilters(),month:initialRedisputeMonths(latestMonth,params.get('month'))}));
   const title='Redispute';
   const [sorting,setSorting]=useState<{key:SortKey;direction:'asc'|'desc'}>({key:'updated',direction:'desc'});
   const stationByCode=useMemo(()=>new Map(stations.map(s=>[s.station,s])),[stations]);
@@ -136,7 +139,7 @@ export function LossRedisputeDesk({rows,windows,canActivate,stations=[],clusterO
     {mayExport?<div className={styles.toolbar}><button type="button" className={styles.button} disabled={exporting||!shown.some(w=>redisputeProgress(w).readyForTicket)} onClick={()=>void download(true)}>Download for TT · {shown.filter(w=>redisputeProgress(w).readyForTicket).length} ready</button><small>Approved station submissions, with reasons and evidence. Exporting does not mark a TT as filed.</small></div>:null}
     <p className={styles.hint}>Track station submissions and Amazon outcomes separately. Recoverable cases return to the latest open NL recovery month; non-recoverable cases stop further recovery.</p>
     <div className={`${ui.controls} ${cards.filters}`}>
-      {([['submission','Station submission'],['amazon','Amazon stage / outcome'],['status','Review status'],['region','Region'],['cluster','Cluster / AOM'],['station','Station'],['type','Loss type'],['month','Loss period'],['due','Follow-up']] as [QueueDimension,string][]).map(([key,label])=><div className="loss-multi-filter" key={key}><FleetMultiSelect label={label} allLabel={`All ${label.toLowerCase()}`} alwaysSearch values={filters[key]} disabled={busy} options={facets[key].map(value=>({value,label:key==='cluster'?clusterLabels.get(value)||value:key==='status'?redisputeStatus({enabled:value!=='cancelled',workflow_status:value,followup_status:value}):value}))} onChange={values=>{setFilters(f=>({...f,[key]:values}));clearSelection();}}/></div>)}
+      {([['month','Loss month'],['submission','Station submission'],['amazon','Amazon stage / outcome'],['status','Review status'],['region','Region'],['cluster','Cluster / AOM'],['station','Station'],['type','Loss type'],['due','Follow-up']] as [QueueDimension,string][]).map(([key,label])=><div className="loss-multi-filter" key={key}><FleetMultiSelect label={label} allLabel={key==='month'?'All loss months':`All ${label.toLowerCase()}`} alwaysSearch values={filters[key]} disabled={busy} options={(key==='month'?[...facets[key]].reverse():facets[key]).map(value=>({value,helper:key==='month'?value:undefined,label:key==='month'?monthLabel(value):key==='cluster'?clusterLabels.get(value)||value:key==='status'?redisputeStatus({enabled:value!=='cancelled',workflow_status:value,followup_status:value}):value}))} onChange={values=>{setFilters(f=>({...f,[key]:values}));clearSelection();}}/></div>)}
       <button type="button" className={styles.button} disabled={busy} onClick={()=>{setFilters(defaultFilters());setQuery('');clearSelection();}}>Reset</button>
     </div>
     <div className={cards.listTools}>
@@ -153,18 +156,18 @@ export function LossRedisputeDesk({rows,windows,canActivate,stations=[],clusterO
     <div className={cards.list}>{paged.rows.map(w=>{const row=byKey.get(keyOf(w)),response=w.response_details,isOpen=active?.key===keyOf(w),id=`redispute-${encodeURIComponent(keyOf(w))}`;return <article key={keyOf(w)} className={cards.card} data-open={isOpen} aria-label={`${row?.station_code||''} ${row?.details.tid||w.case_key}`}>
       <div className={cards.cardHead}>
         {canActivate?<input type="checkbox" aria-label={`Select ${w.case_key}, ${w.month}`} checked={selected.includes(keyOf(w))&&w.enabled} disabled={busy||!w.enabled||(!selected.includes(keyOf(w))&&chosen.length>=100)} onChange={e=>{setSelected(prev=>e.target.checked?[...prev,keyOf(w)]:prev.filter(k=>k!==keyOf(w)));setConfirm(false);}}/>:null}
-        <button type="button" className={cards.identity} aria-expanded={isOpen} aria-controls={id} onClick={()=>isOpen?setActive(null):open(w)}><strong>{row?.station_code} · {row?.details.tid||w.case_key}</strong><small>{row?.report?.toUpperCase()||'NL'} · {w.month}</small></button>
+        <button type="button" className={cards.identity} aria-expanded={isOpen} aria-controls={id} onClick={()=>isOpen?setActive(null):open(w)}><strong>{row?.station_code} · {row?.details.tid||w.case_key}</strong><small>{row?.report?.toUpperCase()||'NL'} · Loss month: {monthLabel(w.month)}</small></button>
         <span className={cards.status} data-stage={redisputeStage(w)}>{redisputeStatus(w)}</span>
         <strong className={cards.amount}>₹{(row?.amount||0).toLocaleString('en-IN',{minimumFractionDigits:2,maximumFractionDigits:2})}</strong>
         <div className={cards.cardActions}><button type="button" className={styles.button} onClick={()=>isOpen?setActive(null):open(w)} aria-expanded={isOpen} aria-controls={id}>{isOpen?'Close ↑':redisputeStage(w)==='review'?'Review ↓':redisputeStage(w)==='ticket'?'Update ↓':'Details ↓'}</button><button type="button" className={styles.button} onClick={()=>open(w,'history')}>History</button></div>
       </div>
-      <div className={cards.meta}><span>Station: {redisputeProgress(w).submission}</span><span>Amazon: {redisputeProgress(w).amazon}</span>{isLscFollowup(w)?<strong>LSC: {w.tt_reference||'Not recorded'}</strong>:null}{w.workflow_status==='lost'?<strong>{w.month} loss · redispute rejected</strong>:null}{w.workflow_status==='lost'?<span>NL recovery: {w.recovery_cycle_month||'Awaiting open NL period'}</span>:null}{w.recovery_month?<span>Recovery payroll: {w.recovery_month}</span>:w.workflow_status==='lost'?<span>Pending eligible open payroll / allocation</span>:null}{w.final_note?<span title={w.final_note}>Final response · {w.outcome_on}: {w.final_note}</span>:null}<span className={cards.reason} title={response?.reason}>{response?.reason||'Station evidence pending'}</span>{w.followup_on?<span>Follow-up {w.followup_on}</span>:null}<span>{w.updated_by_name||'Updated'} · {new Date(w.updated_at).toLocaleString('en-IN',{timeZone:'Asia/Kolkata',dateStyle:'medium',timeStyle:'short'})} IST</span></div>
+      <div className={cards.meta}><span>Station: {redisputeProgress(w).submission}</span><span>Amazon: {redisputeProgress(w).amazon}</span>{isLscFollowup(w)?<strong>LSC: {w.tt_reference||'Not recorded'}</strong>:null}{w.workflow_status==='lost'?<strong>{monthLabel(w.month)} loss · redispute rejected</strong>:null}{w.workflow_status==='lost'?<span>NL recovery: {w.recovery_cycle_month?monthLabel(w.recovery_cycle_month):'Awaiting open NL period'}</span>:null}{w.recovery_month?<span>Recovery payroll: {w.recovery_month}</span>:w.workflow_status==='lost'?<span>Pending eligible open payroll / allocation</span>:null}{w.final_note?<span title={w.final_note}>Final response · {w.outcome_on}: {w.final_note}</span>:null}<span className={cards.reason} title={response?.reason}>{response?.reason||'Station evidence pending'}</span>{w.followup_on?<span>Follow-up {w.followup_on}</span>:null}<span>{w.updated_by_name||'Updated'} · {new Date(w.updated_at).toLocaleString('en-IN',{timeZone:'Asia/Kolkata',dateStyle:'medium',timeStyle:'short'})} IST</span></div>
       {isOpen?<div id={id} className={cards.expanded}>
         <div className={cards.files}>{isLscFollowup(w)&&w.tt_url&&/^https:\/\//i.test(w.tt_url)?<a href={w.tt_url} target="_blank" rel="noopener noreferrer">LSC ticket {w.tt_reference} ↗</a>:isLscFollowup(w)&&w.tt_reference?<small>LSC ticket {w.tt_reference}</small>:null}</div>
         <LossCaseResponse key={w.version} month={w.month} caseKey={w.case_key} inline allowTicketEntry initialView={active.view} viewRequest={active.request} initialAction={active.action} onSaved={saved=>{setOverrides(prev=>({...prev,[keyOf(w)]:saved}));setMessage(`${row?.details.tid||w.case_key}: ${saved.workflow_status==='approved'?'approved. Record the final outcome here when received.':'update saved.'}`);}}/>
       </div>:null}
     </article>;})}</div>
-    {!shown.length?<p className={styles.empty}>No redisputes match this view.</p>:null}
+    {!shown.length?<p className={styles.empty}>No redisputes match {filters.month.length?filters.month.map(monthLabel).join(', '):'all loss months'} and the selected filters. {filters.month.length?<button type="button" className={styles.button} onClick={()=>{setFilters(f=>({...f,month:[]}));clearSelection();}}>Show all loss months</button>:null}</p>:null}
     <ListPager page={paged.page} pages={paged.pages} size={paged.size} total={paged.total} onPage={paged.setPage} onSize={paged.setSize} label="redisputes"/>
   </section>;
 }

@@ -108,7 +108,7 @@ async function transition(b: Record<string, any>, attachments = new Map<string, 
     }
   }
   const details = {
-    note: String(b.note || "").trim() || (responseFile ? "Amazon final response attached." : ""),
+    note: String(b.note || "").trim(),
     reason: String(b.reason || "").trim(),
     evidence_url: String(b.evidence_url || "").trim(),
     ...(responseFile ? {response_attachment_id:responseFile.id,response_file_name:responseFile.file_name,response_content_type:responseFile.content_type} : {}),

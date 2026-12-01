@@ -18,7 +18,7 @@ export async function buildOutcomeWorkbook(rows:OutcomeTemplateRow[]) {
   ['Amazon says recovery is required','Recoverable'],
   ['Amazon says recovery is not required','Non-recoverable'],
   ['3. Response date','Enter the date Amazon gave its final response: YYYY-MM-DD.'],
-  ['4. Response / reason','Enter the response, or add one shared remark / screenshot in the upload preview.'],
+  ['4. Response / reason','Enter the response, or add one shared remark in the upload preview. A screenshot is optional.'],
   ['Leave unchanged','Leave Final outcome blank for pending cases. Blank rows are not updated.'],
   ['Approval','Station evidence must be approved before its final outcome can be recorded.'],
   ['Review before saving','Upload, check the preview, then confirm. Invalid pasted values are rejected.'],
