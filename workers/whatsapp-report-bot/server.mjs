@@ -75,8 +75,45 @@ const MAX_MESSAGE_AGE_SECONDS = 6 * 60 * 60;
 const MAX_BATCH_BYTES = 3 * 1024 * 1024;
 const MAX_RECORD_BYTES = 100_000;
 const DEVICE_NAME = String(process.env.DEVICE_NAME || "DropX Report Bot").slice(0, 40);
+// Floor WhatsApp started rejecting around 2026-11-30 (405 / no QR). Never fall back below this.
+const MIN_WA_VERSION = [2, 3000, 1043857761];
+const PINNED_WA_VERSION = [2, 3000, 1056653580];
 const logger = pino({ level: process.env.LOG_LEVEL || "info" });
 const baileysLogger = logger.child({ module: "baileys" }, { level: process.env.BAILEYS_LOG_LEVEL || "warn" });
+
+function versionAtLeast(version, minimum) {
+  for (let i = 0; i < 3; i++) {
+    const a = Number(version?.[i] || 0);
+    const b = Number(minimum[i] || 0);
+    if (a > b) return true;
+    if (a < b) return false;
+  }
+  return true;
+}
+
+async function resolveWaWebVersion() {
+  const attempts = [];
+  try {
+    const { version } = await fetchLatestWaWebVersion();
+    attempts.push({ source: "wa-web", version: version?.join?.(".") ?? String(version) });
+    if (versionAtLeast(version, MIN_WA_VERSION)) {
+      return { version, versionSource: "wa-web", attempts };
+    }
+  } catch (error) {
+    attempts.push({ source: "wa-web", error: error instanceof Error ? error.message : String(error) });
+  }
+  try {
+    const { version } = await fetchLatestBaileysVersion();
+    attempts.push({ source: "baileys-manifest", version: version?.join?.(".") ?? String(version) });
+    if (versionAtLeast(version, MIN_WA_VERSION)) {
+      return { version, versionSource: "baileys-manifest", attempts };
+    }
+  } catch (error) {
+    attempts.push({ source: "baileys-manifest", error: error instanceof Error ? error.message : String(error) });
+  }
+  attempts.push({ source: "pinned", version: PINNED_WA_VERSION.join(".") });
+  return { version: PINNED_WA_VERSION, versionSource: "pinned", attempts };
+}
 
 if (!WORKER_TOKEN || WORKER_TOKEN.length < 20) {
   logger.fatal("WORKER_TOKEN is missing or too short. Copy it from Ops Pulse → Settings → Report Bot setup.");
@@ -245,7 +282,9 @@ const session = {
   reconnectFailures: 0,
   reconnectTimer: null,
   connectedAt: 0, // ms since epoch when state went "open"
-  groups: new Map() // id -> { subject, size, announce }
+  groups: new Map(), // id -> { subject, size, announce }
+  waVersion: null,
+  waVersionSource: null
 };
 
 function json(res, status, body) {
@@ -413,22 +452,12 @@ async function startSocket({ method, phone = null }) {
   const { state: authState, saveCreds, registered } = await useRemoteAuthState(authCall);
   // Prefer live web.whatsapp.com revision. fetchLatestBaileysVersion() can report
   // isLatest:true while returning a stale build that WhatsApp rejects (405 / no QR).
-  let version;
-  let versionSource = "bundled";
-  try {
-    ({ version } = await fetchLatestWaWebVersion());
-    versionSource = "wa-web";
-  } catch {
-    try {
-      ({ version } = await fetchLatestBaileysVersion());
-      versionSource = "baileys-manifest";
-    } catch {
-      version = undefined;
-    }
-  }
-  if (version) logger.info({ version: version.join("."), versionSource }, "whatsapp web version");
+  const { version, versionSource, attempts } = await resolveWaWebVersion();
+  session.waVersion = version.join(".");
+  session.waVersionSource = versionSource;
+  logger.info({ version: session.waVersion, versionSource, attempts }, "whatsapp web version");
   const sock = makeWASocket({
-    ...(version ? { version } : {}),
+    version,
     // Cache keys in memory so every message doesn't round-trip to the portal.
     auth: { creds: authState.creds, keys: makeCacheableSignalKeyStore(authState.keys, baileysLogger) },
     logger: baileysLogger,
@@ -498,6 +527,16 @@ async function startSocket({ method, phone = null }) {
       const boomMsg = String(lastDisconnect?.error?.message || "");
       const wasRegistered = Boolean(sock.authState?.creds?.registered || sock.authState?.creds?.me?.id);
       session.sock = null;
+      logger.warn(
+        {
+          code,
+          boomMsg: boomMsg.slice(0, 200),
+          wasRegistered,
+          waVersion: session.waVersion,
+          waVersionSource: session.waVersionSource
+        },
+        "whatsapp connection closed"
+      );
       if (code === DisconnectReason.loggedOut) {
         await wipeSession();
         setState("logged_out", "WhatsApp unlinked this device. Link again from the portal.");
@@ -512,7 +551,7 @@ async function startSocket({ method, phone = null }) {
           "idle",
           tooOld
             ? "WhatsApp rejected this worker build (client too old). Redeploy Report Bot, then click Link again."
-            : "Linking timed out. Click Link again in the portal."
+            : `Linking timed out (${code ?? "no-code"}). Click Link again in the portal.`
         );
       } else if (!session.manualStop) {
         setState("closed", lastDisconnect?.error?.message ?? "Connection lost.");
@@ -808,7 +847,17 @@ async function mediaBytes(ref, record) {
 
 async function handle(req, res) {
   const url = new URL(req.url, "http://worker");
-  if (req.method === "GET" && url.pathname === "/health") return json(res, 200, { ok: true, state: session.state, groups: config.groups.length, mode: config.mode });
+  if (req.method === "GET" && url.pathname === "/health") {
+    return json(res, 200, {
+      ok: true,
+      state: session.state,
+      groups: config.groups.length,
+      mode: config.mode,
+      wa_version: session.waVersion,
+      wa_version_source: session.waVersionSource,
+      build: "wa-version-pin-2026-12-01"
+    });
+  }
   if (!bearerMatches(req.headers.authorization, WORKER_TOKEN)) return json(res, 401, { error: "Unauthorized" });
 
   if (req.method === "GET" && url.pathname === "/session") {
