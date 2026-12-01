@@ -18,6 +18,7 @@ import {
   validScannerBurst,
   validScannerTerminator,
   auditCustodyGroups,
+  auditCustodyReconciliation,
   type StockItem,
   type StockCapture,
 } from "@/lib/ops-pulse/physical-audit-policy";
@@ -46,6 +47,7 @@ type Queued = {
   tid: string;
   gaps: number[];
   device: string;
+  scannedAt?: string;
 };
 const endpoint = "/api/ops-pulse/physical-audit";
 const when = (v: string) =>
@@ -359,6 +361,7 @@ export function PhysicalAuditWorkspace({
           tid,
           gaps,
           device: device.current,
+          scannedAt: new Date().toISOString(),
         });
         persistQueue();
         const source=live.current?.items.find(r=>r.tid===tid) || live.current?.custody.find(r=>r.tid===tid);
@@ -405,6 +408,7 @@ export function PhysicalAuditWorkspace({
   const scanned = new Map(scans.map((e) => [e.tracking_id, e]));
   const rows = useMemo(() => {
     if (!view) return [];
+    const known=new Map<string,StockItem>([...(view.audit.baseline?.rows || []),...view.custody].map((r:StockItem)=>[r.tid,r]));
     return [
       ...view.items.map((i) => ({
         ...i,
@@ -418,6 +422,7 @@ export function PhysicalAuditWorkspace({
         value: null,
         updatedAt: null,
         driverId: null,
+        ...known.get(tid),
         status: "Extra",
       })),
     ];
@@ -947,7 +952,7 @@ export function PhysicalAuditWorkspace({
               </div>
             </section>
             <section className={styles.panel}>
-              <details open={view.custody.length > 0}>
+              {view.audit.status === "completed" ? <CompletedCustody view={view}/> : <details open={view.custody.length > 0}>
                 <summary>
                   <strong>Out on road / RTS pending</strong> ·{" "}
                   {view.custody.length}
@@ -960,7 +965,7 @@ export function PhysicalAuditWorkspace({
                     view.custodyCapturedAt || view.audit.source_at
                   }
                 />
-              </details>
+              </details>}
             </section>
             <section className={styles.panel}>
               <div className={styles.toolbar}>
@@ -1150,7 +1155,7 @@ export function PhysicalAuditWorkspace({
                   separately ·{" "}
                   {queueCount
                     ? `${queueCount} scans not yet saved`
-                    : "Saved automatically · leave and resume anytime before completion"}
+                    : view.audit.status === "scanning" ? "Saved automatically · leave and resume anytime before completion" : "Final submission locked · saved scan history retained"}
                 </small>
               </div>
               {lastCheck?.data.changes.moved.length > 0 && (
@@ -1320,6 +1325,29 @@ export function PhysicalAuditWorkspace({
       )}
     </main>
   );
+}
+function CompletedCustody({view}:{view:AuditView}) {
+  const result=useMemo(()=>auditCustodyReconciliation(view),[view]);
+  const [query,setQuery]=useState("");
+  const [filter,setFilter]=useState("all");
+  const [page,setPage]=useState(1);
+  const [tracking,setTracking]=useState<string|null>(null);
+  const rows=result.rows.filter(r=>(filter!=="pending" || (r.sourceRts && !r.physicallyConfirmed)) &&
+    (filter!=="scanned" || Boolean(r.scanAt)) && `${r.tid} ${r.item.driverName || ""} ${r.item.driverId || ""} ${r.outcome}`.toLowerCase().includes(query.toLowerCase()));
+  return <><h2>Custody after physical count</h2>
+    <div className={styles.stats}>{[["RTS in source",result.sourceRts],["RTS scanned here",result.scannedRts],["RTS still unconfirmed",result.remainingRts]].map(([label,value])=><div key={label}><small>{label}</small><strong>{value}</strong></div>)}</div>
+    <small>Scanned here confirms physical presence. Amazon RTS still needs completion. Later route movements remain unconfirmed.</small>
+    <details><summary>View route / RTS reconciliation · {result.rows.length} shipments</summary>
+      <div className={styles.toolbar}><input aria-label="Search custody reconciliation" placeholder="Tracking ID or associate" value={query} onChange={e=>{setQuery(e.target.value);setPage(1);}}/>
+      <select aria-label="Custody reconciliation filter" value={filter} onChange={e=>{setFilter(e.target.value);setPage(1);}}><option value="all">All custody</option><option value="pending">RTS still unconfirmed</option><option value="scanned">Physically scanned</option></select></div>
+      {rows.slice((page-1)*10,page*10).map(r=><div className={styles.detail} key={r.tid}>
+        <div className={styles.toolbar}><strong>{r.tid}</strong><span className={styles.chip}>{r.outcome}</span><button type="button" onClick={()=>setTracking(tracking===r.tid ? null : r.tid)}>SCC tracking</button></div>
+        <small>{r.item.driverName || r.item.driverId || "Associate not supplied"} · Source: {r.sourceStatus} · {r.scanAt ? `Scanned ${when(r.scanAt)} IST · ${r.scanBy}` : "Not physically scanned"}</small>
+        {tracking===r.tid && <TrackingDetailModal inline trackingId={r.tid} stationHint={view.audit.station_code} onClose={()=>setTracking(null)}/>}
+      </div>)}
+      {!rows.length && <p>No shipments match.</p>}
+      {rows.length>10 && <div className={styles.pagination}><button disabled={page===1} onClick={()=>setPage(page-1)}>Previous</button><span>{page} / {Math.ceil(rows.length/10)}</span><button disabled={page*10>=rows.length} onClick={()=>setPage(page+1)}>Next</button></div>}
+    </details></>;
 }
 function CustodyList({
   rows,

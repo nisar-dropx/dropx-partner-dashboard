@@ -182,6 +182,11 @@ export async function POST(request: Request) {
           input: "keyboard_scanner",
           device: String(input.device || "").slice(0, 80),
           durationMs: input.gaps.reduce((a: number, b: number) => a + b, 0),
+          // Preserve offline capture time separately from server acknowledgement.
+          // Invalid device clocks do not reject a valid scan; custody stays conservative.
+          scannedAt: typeof input.scannedAt === "string" && Number.isFinite(Date.parse(input.scannedAt)) &&
+            Date.parse(input.scannedAt) >= Date.parse(header.created_at) && Date.parse(input.scannedAt) <= Date.now() + 5000
+            ? new Date(input.scannedAt).toISOString() : null,
         },
       );
       return auditScanResponse(event, header.id, access.auth);

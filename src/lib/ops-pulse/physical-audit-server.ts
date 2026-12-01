@@ -38,7 +38,7 @@ export async function physicalAuditHeader(
 ) {
   const q = await access.db
     .from("ops_physical_audits")
-    .select("id,location_id,station_code,created_by,status")
+    .select("id,location_id,station_code,created_by,status,created_at")
     .eq("id", id)
     .eq("company_id", access.auth.companyId!)
     .maybeSingle();

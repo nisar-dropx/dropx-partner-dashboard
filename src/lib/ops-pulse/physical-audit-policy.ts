@@ -286,6 +286,48 @@ export function auditCustodyGroups(rows: StockItem[], capturedAt: string) {
         a.name.localeCompare(b.name),
     );
 }
+/** Reconcile physical evidence without claiming an Amazon RTS transaction occurred. */
+export function auditCustodyReconciliation(view: {audit: any; events: any[]}) {
+  const captures: StockCapture[] = [view.audit.baseline, ...view.events
+    .filter(e => e.kind === "check" && e.data?.capture?.complete)
+    .map(e => e.data.capture)].filter(Boolean);
+  const latest = captures.at(-1);
+  const current = new Map<string, StockItem>((latest?.rows || []).map(r => [r.tid,r]));
+  const seen = new Map<string, {item: StockItem; wasRts: boolean}>();
+  for (const capture of captures) for (const row of capture.rows) {
+    if (row.kind !== "route") continue;
+    const previous = seen.get(row.tid);
+    seen.set(row.tid,{item:row,wasRts:Boolean(previous?.wasRts || auditCustodyStatus(row,capture.capturedAt).category === "rts")});
+  }
+  const scans = new Map<string, any>();
+  for (const event of view.events) if(event.kind === "scan" && !event.duplicate) {
+    const old=scans.get(event.tracking_id);
+    if(!old || Date.parse(event.created_at)>Date.parse(old.created_at))scans.set(event.tracking_id,event);
+  }
+  const rows = [...seen].map(([tid, past]) => {
+    const row=current.get(tid), item=row || past.item, scan=scans.get(tid);
+    const status=row && row.kind === "route" ? auditCustodyStatus(row,latest!.capturedAt) : null;
+    const sourceRts=status?.category === "rts";
+    const movementAt=row && auditEvidenceMatches(row,row.custody) ? row.custody?.at : row?.updatedAt;
+    const deviceTime=Date.parse(scan?.data?.scannedAt || "");
+    const cutoff=Date.parse(view.audit.source_at || captures[0]?.capturedAt || "");
+    const exactTime=Number.isFinite(deviceTime) && deviceTime>=cutoff && deviceTime<=Date.parse(scan?.created_at || "")+5000;
+    // Old/offline scans have a saved time only. They can prove presence after
+    // pre-audit movements, never after a movement that happened during the audit.
+    const physicalTime=exactTime ? deviceTime : cutoff;
+    const afterMovement=Boolean(scan && movementAt && physicalTime>=Date.parse(movementAt));
+    const physicallyConfirmed=Boolean(sourceRts && afterMovement);
+    const outcome = sourceRts
+      ? physicallyConfirmed ? "Scanned at station · Amazon RTS still pending" : scan ? exactTime ? "Route updated after scan · verify custody" : "Scan timing unverified · confirm custody" : "RTS pending · not scanned"
+      : row?.kind === "expected" ? scan ? "Scanned · source confirms station receipt" : "Source confirms station receipt · not scanned"
+      : !row ? scan ? "Scanned · absent from closing source; verify" : "Absent from closing source · verify"
+      : scan ? afterMovement ? "Scanned at station · source route mismatch" : "Route updated after scan · verify custody" : status?.label || "Custody needs verification";
+    return {tid,item,wasRts:past.wasRts,sourceRts,physicallyConfirmed,outcome,scanAt:exactTime ? scan.data.scannedAt : scan?.created_at || null,scanTimeBasis:exactTime ? "Device capture" : "Server saved time",scanBy:scan?.actor_name || null,sourceStatus:row?.state || "Not in closing source",movementAt:movementAt || null};
+  });
+  return {rows,sourceRts:rows.filter(r=>r.sourceRts).length,scannedRts:rows.filter(r=>r.physicallyConfirmed).length,
+    remainingRts:rows.filter(r=>r.sourceRts && !r.physicallyConfirmed).length,
+    movedAfterScan:rows.filter(r=>r.sourceRts && r.scanAt && !r.physicallyConfirmed).length};
+}
 export function auditFinding(
   summary: ReturnType<typeof stockSummary>,
   labels: number,

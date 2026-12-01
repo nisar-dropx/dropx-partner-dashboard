@@ -8,6 +8,7 @@ import {
   stockSummary,
   auditCustodyStatus,
   auditCustodyGroups,
+  auditCustodyReconciliation,
 } from "./physical-audit-policy.ts";
 import type { AuditData } from "./physical-audit-evidence";
 import { auditShipments } from "./physical-audit-policy.ts";
@@ -41,6 +42,8 @@ export function physicalAuditWorkbook(
     view.audit.baseline;
   const capturedAt = capture?.capturedAt || view.audit.source_at;
   const custody = auditCustodyGroups(capture?.rows || [], capturedAt);
+  const reconciled = auditCustodyReconciliation(view);
+  const custodyByTid = new Map(reconciled.rows.map(r=>[r.tid,r]));
   const rows = auditShipments(view).map((r) => {
     const e = scanned.get(r.tid),
       f = facts.get(r.tid);
@@ -69,6 +72,7 @@ export function physicalAuditWorkbook(
       "Last scan by": r.lastScanBy || "Not supplied",
       "Physical scan at": e ? date(e.created_at) : "Not scanned",
       "Physical scanned by": e?.actor_name || "",
+      "Custody reconciliation": custodyByTid.get(r.tid)?.outcome || "Not a route / RTS parcel",
       ...(detailed
         ? {
             Customer: f?.customerName || "Not supplied",
@@ -108,6 +112,11 @@ export function physicalAuditWorkbook(
       "Duplicate scans ignored": events.filter((e) => e.duplicate).length,
       Unscanned: summary.missing.length,
       Extra: summary.extra.length,
+      "RTS shown by source": reconciled.sourceRts,
+      "RTS physically scanned at station": reconciled.scannedRts,
+      "RTS still unconfirmed at station": reconciled.remainingRts,
+      "RTS scan timing / movement conflicts": reconciled.movedAfterScan,
+      "RTS basis": "Physical scan reduces unconfirmed custody only; Amazon RTS is not completed by this audit.",
       "Known unscanned value INR": summary.missingValue,
       "Unknown values": summary.unknownValues,
       "Label issues": view.events.filter((e) => e.kind === "label").length,
@@ -118,6 +127,14 @@ export function physicalAuditWorkbook(
     },
   ]);
   append("Shipments", rows);
+  append("Extra shipments", rows.filter(r=>extra.has(r["Tracking ID"])));
+  append("RTS reconciliation",reconciled.rows.filter(r=>r.wasRts || r.sourceRts).map(r=>({
+    "Tracking ID":r.tid,Associate:r.item.driverName || r.item.driverId || "Not supplied",
+    "Source status":r.sourceStatus,"Shown as RTS at closing":r.sourceRts ? "Yes" : "No",
+    "Scan recorded at":date(r.scanAt),"Scan time basis":r.scanTimeBasis,"Physical scanned by":r.scanBy || "Not scanned",
+    Result:r.outcome,"Last source movement":date(r.movementAt),
+    "Still unconfirmed at station":r.sourceRts && !r.physicallyConfirmed ? "Yes" : "No",
+  })));
   append(
     "Associate custody",
     custody.map((g) => ({
@@ -130,6 +147,9 @@ export function physicalAuditWorkbook(
             ? "RTS pending"
             : "Needs verification",
       Shipments: g.rows.length,
+      "Physically scanned": g.rows.filter(r=>scanned.has(r.tid)).length,
+      "RTS scanned at station": g.rows.filter(r=>custodyByTid.get(r.tid)?.physicallyConfirmed).length,
+      "RTS still unconfirmed": g.rows.filter(r=>{const c=custodyByTid.get(r.tid);return c?.sourceRts && !c.physicallyConfirmed;}).length,
       "Previous days": g.rows.filter((r) => r.age !== null && r.age > 0).length,
       "Date unavailable": g.rows.filter((r) => r.age === null).length,
       "Checked at": date(capturedAt),
@@ -244,6 +264,8 @@ export async function physicalAuditPdf(
   const sheets = reportSheets || [
     "Summary",
     "Associate custody",
+    "RTS reconciliation",
+    "Extra shipments",
     "Shipments",
     ...(detailed ? ["Scan trail", "Exceptions", "Source history"] : []),
   ];
@@ -326,7 +348,7 @@ export async function physicalAuditPdf(
     rows.forEach((r, index) => {
       if (sheets[section] === "Shipments" && !detailed) {
         line(
-          `${r["Tracking ID"]} | ${r.Result} | ${r["Source status"]} | INR ${r["Value INR"]} | ${r.Ageing}`,
+          `${r["Tracking ID"]} | ${r.Result} | ${r["Source status"]} | INR ${r["Value INR"]} | ${r.Ageing} | ${r["Custody reconciliation"]}`,
         );
       } else {
         line(
