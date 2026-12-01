@@ -47,6 +47,8 @@ export function auditCustodyEvidence(body: {
     else if(["DELIVERY_FAILED","DELIVERY_ATTEMPTED","UNDELIVERABLE","DELIVERY_REJECTED","REJECTED"].includes(s) && stateOf(e.reasonCode)!=="OTHER" && movement?.state!=="rts")movement=null;
     else if(!["DELIVERY_FAILED","DELIVERY_ATTEMPTED","UNDELIVERABLE","DELIVERY_REJECTED","REJECTED","MANIFESTED"].includes(s)) movement=null;
   }
+  if(movement?.state==="station" && movement.station && result.station && movement.station!==result.station)
+    return {...result,reason:"Current station and receipt history disagree"};
   return movement || result;
 }
 

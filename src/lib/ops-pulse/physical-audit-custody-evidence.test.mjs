@@ -33,6 +33,7 @@ test('partial, stale, mismatched, ambiguous and unknown evidence never proves cu
  assert.equal(proof([...history,event('DELIVERY_FAILED','03',{reasonCode:'OTP_NOT_AVAILABLE'})]).state,'unknown','a later genuine attempt without its dispatch cannot prove the previous receipt still applies');
  assert.equal(proof([event('IN_TRANSIT','02'),event('RECEIVED','02')]).state,'unknown');
  assert.equal(proof([history[0],history[1],history[1]]).state,'station');
+ assert.equal(proof(history,{stationCode:'MBOX'}).state,'unknown','a contradictory current station cannot become expected stock');
  const p=proof(history),r=row(p);
  assert.equal(auditEvidenceMatches({...r,updatedAt:'2026-11-03T10:00:00Z'},p),false);
  assert.equal(reconcileAuditCustody({...r,kind:'review'},'KGQE',p).kind,'review');

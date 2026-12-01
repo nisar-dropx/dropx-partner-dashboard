@@ -447,7 +447,7 @@ export function PhysicalAuditReports({
                     </span>
                     <span>
                       {r.status==="scanning"?"Still to scan":"Missing"}{" "}
-                      <b className={r.missing ? styles.badNumber : undefined}>
+                      <b className={r.status === "completed" && r.missing ? styles.badNumber : undefined}>
                         {r.missing ?? "—"}
                       </b>
                     </span>

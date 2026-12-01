@@ -229,7 +229,8 @@ export async function verifyEddBatch(codes?: string[]) {
       while (cursor < rows.length && Date.now() < deadline) {
         const row = rows[cursor++];
         try {
-          if (row.verification?.auditCustody?.version === 1 && eddCanReuseHistory({ ...row.source, verification: row.verification, verifiedAt: row.verified_at })) {
+          const needsCustody = /^(DELIVERY_FAILED|DELIVERY_ATTEMPTED|DELIVERY_REJECTED|REJECTED|UNDELIVERABLE|IN_TRANSIT|DEPARTED|OUT_FOR_DELIVERY|IN_TRANSIT_TO_CUSTOMER|IN_TRANSIT_CUSTOMER_TO_DS|PICKUP_DONE|MFN_PICKUP_DONE)$/.test(row.source.state || "") && row.verification?.auditCustody?.version !== 1;
+          if (!needsCustody && eddCanReuseHistory({ ...row.source, verification: row.verification, verifiedAt: row.verified_at })) {
             const { error: reuseError } = await supabaseAdmin!.from("edd_package_ledger")
               .update({ next_check_at: eddNextCheckAt(row.source.state) })
               .eq("station_code", row.station_code).eq("tracking_id", row.tracking_id);
