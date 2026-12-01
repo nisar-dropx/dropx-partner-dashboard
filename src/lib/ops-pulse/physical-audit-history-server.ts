@@ -88,7 +88,18 @@ export async function loadPhysicalAuditReports(from: string, to: string) {
       );
     if ((q.data || []).length < 1000) break;
   }
-  return { rows, clusters: clusters.options };
+  const open=rows.filter(r=>r.status==="scanning");
+  for(let start=0;start<open.length;start+=200){
+    const chunk=open.slice(start,start+200);
+    const {data:progress,error}=await access.db.rpc("physical_audit_live_progress",{p_company:access.auth.companyId,p_ids:chunk.map(r=>r.id)});
+    if(error)throw Error("Live audit progress could not be loaded. Please retry.");
+    const byId=new Map((progress||[]).map((p:any)=>[p.audit_id,p]));
+    for(const row of chunk){
+      const p:any=byId.get(row.id);if(!p)continue;
+      Object.assign(row,{expected:Number(p.expected),available:Number(p.available),matched:Number(p.matched),missing:Number(p.expected)-Number(p.matched),extra:Number(p.available)-Number(p.matched),labels:Number(p.labels),lastScanAt:p.last_scan_at});
+    }
+  }
+  return { rows, clusters: clusters.options, refreshedAt:new Date().toISOString() };
 }
 export function parseAuditReportFilters(input: unknown): AuditReportFilters {
   const f = emptyAuditReportFilters();

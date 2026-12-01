@@ -121,11 +121,11 @@ test("route custody is advisory; physical movements and source conflicts remain 
 });
 test("custody separates current-day road, RTS and older routes using IST capture dates",()=>{
  const cutoff='2026-12-01T15:00:00Z';
- const row={tid:'1111',kind:'route',state:'IN_TRANSIT',updatedAt:'2026-12-01T02:00:00Z',driverId:'A1',driverName:'One'};
+ const row={tid:'1111',kind:'route',state:'OUT_FOR_DELIVERY',updatedAt:'2026-12-01T02:00:00Z',driverId:'A1',driverName:'One'};
  assert.equal(auditCustodyStatus(row,cutoff).category,'road');
- for(const state of ['DELIVERY_FAILED','DELIVERY_REJECTED','IN_TRANSIT_CUSTOMER_TO_DS','PICKUP_DONE']) assert.equal(auditCustodyStatus({...row,state},cutoff).category,'rts');
+ for(const state of ['IN_TRANSIT_CUSTOMER_TO_DS','PICKUP_DONE']) assert.equal(auditCustodyStatus({...row,state},cutoff).category,'rts');
  const old=auditCustodyStatus({...row,updatedAt:'2026-11-30T18:29:59Z'},cutoff);
- assert.equal(old.category,'rts');assert.equal(old.age,1);assert.match(old.label,/unconfirmed/);
+ assert.equal(old.category,'review');assert.equal(old.age,1);assert.match(old.label,/verification/);
  assert.equal(auditCustodyStatus({...row,updatedAt:'2026-11-30T18:30:00Z'},cutoff).category,'road');
  for(const updatedAt of [null,'invalid','2026-12-02T02:00:00Z']) assert.equal(auditCustodyStatus({...row,updatedAt},cutoff).category,'review');
  assert.equal(auditCustodyStatus({...row,kind:'review'},cutoff).category,'review');

@@ -1,3 +1,4 @@
+import { auditCustodyEvidence } from "./physical-audit-custody-evidence";
 import "server-only";
 import { randomUUID } from "node:crypto";
 import { supabaseAdmin } from "@/lib/supabase-admin";
@@ -228,7 +229,7 @@ export async function verifyEddBatch(codes?: string[]) {
       while (cursor < rows.length && Date.now() < deadline) {
         const row = rows[cursor++];
         try {
-          if (eddCanReuseHistory({ ...row.source, verification: row.verification, verifiedAt: row.verified_at })) {
+          if (row.verification?.auditCustody?.version === 1 && eddCanReuseHistory({ ...row.source, verification: row.verification, verifiedAt: row.verified_at })) {
             const { error: reuseError } = await supabaseAdmin!.from("edd_package_ledger")
               .update({ next_check_at: eddNextCheckAt(row.source.state) })
               .eq("station_code", row.station_code).eq("tracking_id", row.tracking_id);
@@ -240,7 +241,7 @@ export async function verifyEddBatch(codes?: string[]) {
             const result=await eddSourceHistory(row.tracking_id,auth);
             result.paginationKeys.forEach(value=>paginationKeys.add(value));
             const facts=eddHistoryFacts(result.history);
-            const verification:EddVerification={state:row.source.state,edd:row.source.ead||null,
+            const verification:EddVerification={auditCustody:auditCustodyEvidence({stationCode:row.station_code,packageStatus:row.source.state,lastUpdatedTime:row.source.stateUpdatedAt,history:result.history,historyComplete:result.historyComplete}),state:row.source.state,edd:row.source.ead||null,
               driverName:row.source.driverName||null,driverId:row.source.driverId||null,lastUpdatedAt:row.source_at,
               ...facts,historyComplete:facts.historyComplete&&result.historyComplete};
             const now=new Date();
@@ -259,7 +260,7 @@ export async function verifyEddBatch(codes?: string[]) {
           if (body.status !== "ok" || String(body.trackingId || "") !== row.tracking_id || !Array.isArray(body.history)) throw new Error("Tracking identity or history could not be verified.");
           const history = body.history.filter((e: unknown): e is PackageHistoryEvent => !!e && typeof e === "object" && typeof (e as PackageHistoryEvent).state === "string");
           const facts = eddHistoryFacts(history);
-          const verification: EddVerification = { state: body.packageStatus || null,
+          const verification: EddVerification = { auditCustody: auditCustodyEvidence({...body,history,historyComplete:history.length === body.history.length && (body.historyComplete === true || (body.historyComplete == null && history.length < 20))}), state: body.packageStatus || null,
             edd: eddIstDate(body.estimatedArrivalTime) || eddIstDate(body.promisedDeliveryTime),
             driverName: body.driverName || null, driverId: body.driverId || null, routeStationCode: String(body.stationCode || "").toUpperCase() || null, lastUpdatedAt: body.lastUpdatedTime || null, ...facts,
             // The legacy worker returns at most 20 events without pagination metadata.

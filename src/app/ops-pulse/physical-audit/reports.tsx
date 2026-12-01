@@ -57,18 +57,22 @@ export function PhysicalAuditReports({
   const [busy, setBusy] = useState(false),
     [exporting, setExporting] = useState(false),
     [error, setError] = useState("");
+  const [refreshedAt,setRefreshedAt]=useState("");
+  const loading=useRef(false);
   const abort = useRef<AbortController | null>(null);
   const requested = useRef(false);
-  async function load(start = from, end = to) {
+  async function load(start = from, end = to, quiet=false) {
+    if(quiet && loading.current)return;
+    loading.current=true;
     abort.current?.abort();
     const controller = new AbortController();
     abort.current = controller;
-    setBusy(true);
+    if(!quiet)setBusy(true);
     setError("");
     try {
       const response = await fetch(
         `${endpoint}?from=${encodeURIComponent(start)}&to=${encodeURIComponent(end)}`,
-        { cache: "no-store", signal: controller.signal },
+        { cache: "no-store", signal: AbortSignal.any([controller.signal,AbortSignal.timeout(20000)]) },
       );
       const next = await response.json();
       if (!response.ok) throw Error(next.error || "Reports unavailable.");
@@ -80,15 +84,15 @@ export function PhysicalAuditReports({
         ),
       });
       setLoadedRange({ from: start, to: end });
-      setPage(1);
+      setRefreshedAt(next.refreshedAt || new Date().toISOString());
+      if(!quiet)setPage(1);
     } catch (e) {
       if (!controller.signal.aborted) {
         setError((e as Error).message);
-        setData({ rows: [], clusters: [] });
-        setLoadedRange({ from: "", to: "" });
+        if(!quiet){setData({ rows: [], clusters: [] });setLoadedRange({ from: "", to: "" });}
       }
     } finally {
-      if (!controller.signal.aborted) setBusy(false);
+      if (abort.current===controller){loading.current=false;setBusy(false);}
     }
   }
   useEffect(() => {
@@ -97,6 +101,14 @@ export function PhysicalAuditReports({
       void load();
     }
   }, [active]);
+  useEffect(() => {
+    if(!active || !loadedRange.from)return;
+    const refresh=()=>{if(document.visibilityState==="visible")void load(loadedRange.from,loadedRange.to,true);};
+    const timer=setInterval(refresh,15000);
+    document.addEventListener("visibilitychange",refresh);
+    window.addEventListener("online",refresh);
+    return ()=>{clearInterval(timer);document.removeEventListener("visibilitychange",refresh);window.removeEventListener("online",refresh);};
+  },[active,loadedRange.from,loadedRange.to]);
   useEffect(() => () => abort.current?.abort(), []);
   const filtered = useMemo(
     () => auditReportFilter(data.rows, filters),
@@ -340,6 +352,7 @@ export function PhysicalAuditReports({
           the report.
         </p>
       )}
+      {refreshedAt && <small>Live progress · updated {time(refreshedAt)} IST{error ? " · refresh failed; showing last saved view" : ""}</small>}
       <div className={styles.stats} aria-busy={busy}>
         {[
           ["Audits", totals.audits],
@@ -430,10 +443,10 @@ export function PhysicalAuditReports({
                       Expected <b>{r.expected ?? "—"}</b>
                     </span>
                     <span>
-                      Available <b>{r.available ?? "—"}</b>
+                      {r.status==="scanning"?"Scanned":"Available"} <b>{r.available ?? "—"}</b>
                     </span>
                     <span>
-                      Missing{" "}
+                      {r.status==="scanning"?"Still to scan":"Missing"}{" "}
                       <b className={r.missing ? styles.badNumber : undefined}>
                         {r.missing ?? "—"}
                       </b>
@@ -446,6 +459,7 @@ export function PhysicalAuditReports({
                     <span className={styles.chip}>
                       {labels[r.status] || r.status}
                     </span>
+                    {r.status === "scanning" && <small>{r.lastScanAt ? `Last scan ${time(r.lastScanAt)} IST` : "No saved scans yet"}</small>}
                     {r.status === "completed" && (
                       <small>{labels[r.result] || r.result}</small>
                     )}

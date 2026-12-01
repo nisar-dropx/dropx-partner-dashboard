@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import * as XLSX from 'xlsx';
 import {custodyExportRows} from './physical-audit-custody-export.ts';
 const capturedAt='2026-12-01T06:00:00Z';
-const row=(tid,overrides={})=>({tid,kind:'route',state:'DELIVERY_FAILED',driverId:'A1',driverName:'Associate',updatedAt:'2026-11-30T06:00:00Z',value:null,...overrides});
+const row=(tid,overrides={})=>({tid,kind:'route',state:'IN_TRANSIT_CUSTOMER_TO_DS',driverId:'A1',driverName:'Associate',updatedAt:'2026-11-30T06:00:00Z',value:null,...overrides});
 test('custody Excel includes all filtered records, separate sections and honest unknown values',()=>{
   const rows=Array.from({length:25},(_,i)=>row(String(100000000000+i)));
   rows.push(row('001234567891',{state:'OUT_FOR_DELIVERY',updatedAt:capturedAt}));

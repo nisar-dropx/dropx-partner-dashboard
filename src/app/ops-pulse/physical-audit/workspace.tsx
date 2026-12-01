@@ -27,6 +27,7 @@ import { PhysicalAuditReports } from "./reports";
 import { TrackingDetailModal } from "@/components/tracking-detail-modal";
 import { custodyExportRows } from "@/lib/ops-pulse/physical-audit-custody-export";
 import { auditScanFeedback, auditPaymentLabel, auditFeedbackWithLookup, mergeAuditLookup, type AuditScanFeedback, type AuditScanTone } from "@/lib/ops-pulse/audit-scan-feedback";
+import { auditCustodyEvidence, auditEvidenceMatches } from "@/lib/ops-pulse/physical-audit-custody-evidence";
 import { useScanSounds } from "./use-scan-sounds";
 type AuditView = {
   audit: any;
@@ -88,12 +89,14 @@ export function PhysicalAuditWorkspace({
   stations,
   readOnly,
   initialAuditId,
+  resumeScope,
   onCompleted,
   onQueueChange,
 }: {
   stations: EddStationOption[];
   readOnly: boolean;
   initialAuditId?: string;
+  resumeScope?: string;
   onCompleted?: (id: string) => void;
   onQueueChange?: (count: number) => void;
 }) {
@@ -137,6 +140,16 @@ export function PhysicalAuditWorkspace({
     device = useRef(""),
     scanZone = useRef<HTMLDivElement>(null);
   live.current = view;
+  const rememberAudit = (data: AuditView) => {
+    const url=new URL(window.location.href);
+    url.searchParams.set("audit",data.audit.id);
+    window.history.replaceState(window.history.state,"",url);
+    if(resumeScope)try {
+      const key=`physical-audit-active:${resumeScope}`;
+      if(data.canEdit)localStorage.setItem(key,data.audit.id);
+      else if(localStorage.getItem(key)===data.audit.id)localStorage.removeItem(key);
+    }catch{}
+  };
   const loadHistory = async () => {
     const r = await fetch(endpoint, { cache: "no-store" });
     const d = await r.json();
@@ -152,6 +165,7 @@ export function PhysicalAuditWorkspace({
       d = await r.json();
     if (!r.ok) throw Error(d.error);
     d.canEdit = d.canEdit && !readOnly;
+    rememberAudit(d);
     setView(d);
     return d;
   };
@@ -252,9 +266,9 @@ export function PhysicalAuditWorkspace({
       );
     }
     void loadHistory().catch((e) => setError(e.message));
-    const requested =
-      initialAuditId ??
-      new URLSearchParams(window.location.search).get("audit");
+    let lastAudit: string|null=null;
+    if(resumeScope)try{lastAudit=localStorage.getItem(`physical-audit-active:${resumeScope}`);}catch{}
+    const requested = initialAuditId ?? new URLSearchParams(window.location.search).get("audit") ?? lastAudit;
     if (requested) void openAudit(requested);
     return () => exportAbort.current?.abort();
   }, []);
@@ -460,6 +474,7 @@ export function PhysicalAuditWorkspace({
         setPreflight(d.preflight);
         return;
       }
+      rememberAudit(d);
       setView(d);
       live.current = d;
       try {
@@ -497,6 +512,7 @@ export function PhysicalAuditWorkspace({
         notify,
         acknowledgeCustody,
       });
+      rememberAudit(result);
       setView(result);
       setShowClose(false);
       await loadHistory();
@@ -751,6 +767,7 @@ export function PhysicalAuditWorkspace({
                   {view.audit.status !== "scanning" && (
                     <button
                       onClick={() => {
+                        const url=new URL(window.location.href);url.searchParams.delete("audit");window.history.replaceState(window.history.state,"",url);
                         setView(null);
                         setPreflight(null);
                       }}
@@ -1133,7 +1150,7 @@ export function PhysicalAuditWorkspace({
                   separately ·{" "}
                   {queueCount
                     ? `${queueCount} scans not yet saved`
-                    : "All device scans saved"}
+                    : "Saved automatically · leave and resume anytime before completion"}
                 </small>
               </div>
               {lastCheck?.data.changes.moved.length > 0 && (
@@ -1176,6 +1193,7 @@ export function PhysicalAuditWorkspace({
                         {summary.extra.length} extra · {labels.length} label
                         exceptions
                       </strong>
+                      <small>Completing locks this audit. Unscanned expected shipments become missing. To continue later, leave this draft open.</small>
                       <textarea
                         placeholder="Closing findings / reason for cancellation"
                         value={remarks}
@@ -1314,11 +1332,18 @@ function CustodyList({
   station: string;
   fullDetails?: boolean;
 }) {
+  const [lookups, setLookups] = useState<Record<string, any>>({});
+  useEffect(() => setLookups({}), [rows, capturedAt]);
   const [exporting, setExporting] = useState(false);
   const [exportError, setExportError] = useState("");
   const groups = useMemo(
-    () => auditCustodyGroups(rows, capturedAt),
-    [rows, capturedAt],
+    () => auditCustodyGroups(rows.map(row=>{
+      const data=lookups[row.tid];
+      if(!data || data.status!=="found" || data.trackingId!==row.tid)return row;
+      const custody=auditCustodyEvidence(data);
+      return auditEvidenceMatches(row,custody)?{...row,custody,driverName:data.driverId===row.driverId && data.driverName ? data.driverName : row.driverName}:row;
+    }), capturedAt),
+    [rows, capturedAt,lookups],
   );
   const [search, setSearch] = useState(""),
     [page, setPage] = useState(1),
@@ -1514,7 +1539,7 @@ function CustodyList({
         {when(capturedAt)} IST.
       </small>
       {filtered.slice((page - 1) * 6, page * 6).map((g) => (
-        <CustodyAssociate key={g.key} group={g} station={station} fullDetails={fullDetails} />
+        <CustodyAssociate key={g.key} group={g} station={station} fullDetails={fullDetails} onVerified={(data) => setLookups(current=>({...current,[data.trackingId]:data}))} />
       ))}
       {!filtered.length && <p>No associates match these filters.</p>}
       {filtered.length > 6 && (
@@ -1542,10 +1567,12 @@ function CustodyList({
   );
 }
 function CustodyAssociate({
+  onVerified,
   group: g,
   station,
   fullDetails,
 }: {
+  onVerified: (data:any)=>void;
   group: ReturnType<typeof auditCustodyGroups>[number];
   station: string;
   fullDetails: boolean;
@@ -1553,6 +1580,8 @@ function CustodyAssociate({
   const [expanded, setExpanded] = useState(false),
     [limit, setLimit] = useState(20),
     [tracking, setTracking] = useState<string | null>(null);
+  const verified = useRef<any>(null);
+  const closeTracking = () => {setTracking(null);if(verified.current){onVerified(verified.current);verified.current=null;}};
   const older = g.rows.filter((r) => r.age !== null && r.age > 0).length;
   return (
     <details
@@ -1600,9 +1629,10 @@ function CustodyAssociate({
                 {r.state} · {r.shipmentType || "Shipment type not supplied"}
                 <br />
                 Last source update: {when(r.updatedAt || "")} IST
+                {r.custody && <><br />{r.custody.reason} · {when(r.custody.at || "")} IST</>}
               </p>
-              {(fullDetails || !r.displayTid || r.displayTid === r.tid) && <button type="button" onClick={() => setTracking(tracking === r.tid ? null : r.tid)}>{tracking === r.tid ? "Close SCC tracking" : "SCC tracking"}</button>}
-              {(fullDetails || !r.displayTid || r.displayTid === r.tid) && tracking === r.tid && <div className={styles.custodyTracking}><TrackingDetailModal inline trackingId={r.tid} stationHint={station} onClose={() => setTracking(null)} /></div>}
+              {(fullDetails || !r.displayTid || r.displayTid === r.tid) && <button type="button" onClick={() => {if(tracking===r.tid)closeTracking();else {verified.current=null;setTracking(r.tid);}}}>{tracking === r.tid ? "Close SCC tracking" : "SCC tracking"}</button>}
+              {(fullDetails || !r.displayTid || r.displayTid === r.tid) && tracking === r.tid && <div className={styles.custodyTracking}><TrackingDetailModal inline trackingId={r.tid} stationHint={station} onLookupComplete={(data) => {verified.current=data;}} onClose={closeTracking} /></div>}
             </details>
           ))}
           {g.rows.length > limit && (

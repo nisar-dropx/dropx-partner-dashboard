@@ -1,4 +1,5 @@
 import "server-only";
+import { reconcileAuditCustody } from "./physical-audit-custody-evidence";
 export { auditViewResponse, auditScanResponse } from "./physical-audit-privacy";
 import { getAuthorization, hasPermission } from "@/lib/authorization";
 import { supabaseAdmin } from "@/lib/supabase-admin";
@@ -73,7 +74,23 @@ export async function capturePhysicalStock(
     throw Error(data.error || "Amazon shipment could not be verified.");
   validateStockCapture(data, station);
   const packages = new Map((await history)?.get(station)?.packages.map((p) => [p.trackingId, p]) || []);
-  data.rows = data.rows.map((r: StockItem) => ({ ...r, handling: auditShipmentHandling(r, packages.get(r.tid), data.capturedAt) }));
+  const names=new Map<string,string>();
+  for(const p of packages.values()) {
+    const id=p.driverId?.trim().toUpperCase(), name=p.driverName?.trim();
+    if(id && name && name.toUpperCase()!==id && !(p.verification?.driverId && p.verification.driverId!==id && p.verification.driverName===name))names.set(id,name);
+  }
+  const knownName=(r:StockItem)=>r.driverName?.trim() && r.driverName.trim().toUpperCase()!==r.driverId?.trim().toUpperCase() ? r.driverName : null;
+  const missing=[...new Set<string>(data.rows.filter((r:StockItem)=>r.driverId && !knownName(r) && !names.has(r.driverId.trim().toUpperCase())).map((r:StockItem)=>r.driverId!.trim().toUpperCase()))];
+  // One indexed identity read per capture, bounded and optional. Never in the scan path.
+  if(missing.length && supabaseAdmin)try {
+    const {data:profiles}=await supabaseAdmin.from("driver_profiles").select("transporter_id,name").in("transporter_id",missing).abortSignal(AbortSignal.timeout(1000));
+    for(const p of profiles||[])if(p.name)names.set(p.transporter_id,p.name);
+  }catch{}
+  data.rows = data.rows.map((r: StockItem) => {
+    const pkg=packages.get(r.tid);
+    const row=reconcileAuditCustody({...r,driverName:knownName(r) || (r.driverId && names.get(r.driverId.trim().toUpperCase())) || null},station,pkg?.verification?.auditCustody);
+    return {...row,handling:auditShipmentHandling(row,pkg,data.capturedAt)};
+  });
   return data;
 }
 export async function getPhysicalAudit(

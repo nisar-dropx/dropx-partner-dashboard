@@ -17,12 +17,12 @@ test('PDF paginates the full shipment list and embeds report fonts',async()=>{
  assert.ok(doc.getPageCount()>=3);assert.ok(bytes.length>10000);writeFileSync('.tmp-audit-verification/sample.pdf',bytes);
 });
 test('custody exports retain per-associate previous-day warnings separately from shortages',()=>{
- const pending={tid:'372233449999',kind:'route',state:'DELIVERY_FAILED',updatedAt:'2026-11-29T11:00:00Z',driverId:'A1',driverName:'Associate',value:100};
+ const pending={tid:'372233449999',kind:'route',state:'IN_TRANSIT_CUSTOMER_TO_DS',updatedAt:'2026-11-29T11:00:00Z',driverId:'A1',driverName:'Associate',value:100};
  const book=physicalAuditWorkbook({...view,audit:{...view.audit,baseline:{rows:[...rows,pending]}}},[],false);
  const groups=XLSX.utils.sheet_to_json(book.Sheets['Associate custody']);
  assert.equal(groups.length,1);assert.equal(groups[0].Section,'RTS pending');assert.equal(groups[0]['Previous days'],1);
  assert.equal(XLSX.utils.sheet_to_json(book.Sheets.Summary)[0].Unscanned,74);
- assert.equal(XLSX.utils.sheet_to_json(book.Sheets.Shipments).at(-1).Result,'RTS receipt pending');
+ assert.equal(XLSX.utils.sheet_to_json(book.Sheets.Shipments).at(-1).Result,'Return collection · receipt pending');
 });
 test('history exports preserve daily counts, audit provenance and unavailable open-audit counts',async()=>{
  const rows=[{id:'a',station:'TEST',auditor:'Auditor',cluster:'Manager',day:'2026-12-01',createdAt:'2026-12-01T00:00:00Z',completedAt:null,status:'scanning',result:'scanning',expected:null,available:null,matched:null,missing:null,extra:null,labels:null}];

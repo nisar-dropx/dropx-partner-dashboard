@@ -22,7 +22,7 @@ export function custodyExportRows(rows: StockItem[], station: string, capturedAt
     shipments: groups.flatMap((g) => g.rows.map((r) => ({
       Station: station, Associate: g.name, "Amazon associate ID": g.driverId || "Not supplied",
       "Tracking ID": String(r.tid), Section: section(g.category), Status: r.label,
-      "Source status": r.state, "Pending from": r.period, "Days since last source scan": r.age ?? "Unknown",
+      "Source status": r.state, "Custody evidence": r.custody?.reason || "Source status only", "Last custody movement":date(r.custody?.at||null), "Pending from": r.period, "Days since last source scan": r.age ?? "Unknown",
       "Last source scan": date(r.updatedAt), "Last scan by": r.lastScanBy || "Not supplied",
       "Shipment type": r.shipmentType || "Not supplied", "Value INR": r.value ?? "Unknown",
       "Source captured at": date(capturedAt),

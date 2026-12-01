@@ -1,14 +1,15 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import ts from "typescript";
+import { auditCustodyEvidence } from "../src/lib/ops-pulse/physical-audit-custody-evidence.ts";
 
 const exports = {};
 const source = readFileSync(new URL("../src/lib/ops-pulse/edd-verification.ts", import.meta.url), "utf8");
 class Clock extends Date { static now(){return Date.parse("2026-09-12T14:05:00Z");} }
 const compile = value => ts.transpileModule(value,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText;
-new Function("exports", "Date", ts.transpileModule(source, { compilerOptions: {
+new Function("require", "exports", "Date", ts.transpileModule(source, { compilerOptions: {
   target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS
-} }).outputText)(exports,Clock);
+} }).outputText)(() => ({auditCustodyEvidence}),exports,Clock);
 const { eddHistoryFacts: facts, eddAttemptLifecycle: lifecycle } = exports;
 const event = (state,time) => ({state,time,reasonCode:null,source:null,destination:null,scanBy:null});
 const one = [

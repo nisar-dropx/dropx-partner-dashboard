@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import ts from "typescript";
+import { auditCustodyEvidence } from "../src/lib/ops-pulse/physical-audit-custody-evidence.ts";
 import * as XLSX from "xlsx";
 
 const source = readFileSync(new URL("../src/lib/ops-pulse/station-edd.ts", import.meta.url), "utf8");
@@ -9,7 +10,7 @@ const transpile = source => ts.transpileModule(source, { compilerOptions: { targ
 // Negative evidence is time-sensitive. Freeze the scenario clock, never production time.
 class EddTestDate extends Date { constructor(...args) { super(...(args.length ? args : ["2026-09-09T10:05:00Z"])); } static now() { return Date.parse("2026-09-09T10:05:00Z"); } }
 const verification = {};
-new Function("require","exports","Date",transpile(readFileSync(new URL("../src/lib/ops-pulse/edd-verification.ts",import.meta.url),"utf8")))(()=>({}),verification,EddTestDate);
+new Function("require","exports","Date",transpile(readFileSync(new URL("../src/lib/ops-pulse/edd-verification.ts",import.meta.url),"utf8")))(()=>({auditCustodyEvidence}),verification,EddTestDate);
 const edd = {};
 new Function("require","exports","Date",transpile(source))(()=>verification,edd,EddTestDate);
 const today = "2026-09-09";

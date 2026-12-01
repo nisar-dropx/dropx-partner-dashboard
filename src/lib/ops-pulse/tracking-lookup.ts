@@ -166,10 +166,10 @@ export async function lookupTrackingId(params: {
 
   // Preserve a successful live lookup in the new EDD-only ledger. Only update
   // an existing TID in a location resolved within this caller's company scope.
-  if (location) {
+  if (location || (hint && byStationCode.has(hint))) {
     try {
       const { rememberEddLookup } = await import("./edd-ledger");
-      await rememberEddLookup(actualStationCode, trackingId, found);
+      if (location) await rememberEddLookup(actualStationCode, trackingId, found);
       // Only an already authorized hinted station and existing ledger row.
       // Preserve the returned route code; do not reassign or duplicate stock.
       if (hint && hint !== actualStationCode && byStationCode.has(hint)) await rememberEddLookup(hint, trackingId, found);

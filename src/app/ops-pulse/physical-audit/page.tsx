@@ -10,6 +10,7 @@ export default async function PhysicalAuditPage() {
     <AppShell active="Operations" pageCode="station_audits">
       <PhysicalAuditWorkspace
         stations={stations}
+        resumeScope={`${auth.companyId}:${auth.userId}`}
         readOnly={Boolean(auth.readOnly)}
       />
     </AppShell>

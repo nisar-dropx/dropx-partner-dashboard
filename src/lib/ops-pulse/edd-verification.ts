@@ -1,7 +1,9 @@
+import { auditCustodyEvidence, type AuditCustodyEvidence } from "./physical-audit-custody-evidence.ts";
 import type { EddPackage } from "./edd-worker";
 import type { PackageHistoryEvent } from "./tracking-lookup";
 
 export type EddVerification = {
+  auditCustody?: AuditCustodyEvidence;
   state: string | null; edd: string | null; driverName: string | null; driverId?: string | null;
   firstDispatchAt: string | null; firstAttemptAt: string | null;
   historyComplete: boolean; lastUpdatedAt: string | null;
@@ -64,7 +66,7 @@ export type EddLookupObservation = {
 export function eddVerificationFromLookup(body: EddLookupObservation): EddVerification {
   const history = Array.isArray(body.history) ? body.history : [];
   const facts = eddHistoryFacts(history);
-  return { state: body.packageStatus?.trim().toUpperCase() || null,
+  return { auditCustody: auditCustodyEvidence(body), state: body.packageStatus?.trim().toUpperCase() || null,
     edd: eddIstDate(body.estimatedArrivalTime) || eddIstDate(body.promisedDeliveryTime),
     driverName: body.driverName || null, driverId: body.driverId || null, routeStationCode: body.stationCode || null, lastUpdatedAt: body.lastUpdatedTime || null, ...facts,
     historyComplete: facts.historyComplete && (body.historyComplete === true || (body.historyComplete == null && history.length < 20)) };

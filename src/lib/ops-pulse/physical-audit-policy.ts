@@ -1,4 +1,6 @@
+import { auditEvidenceMatches, type AuditCustodyEvidence } from "./physical-audit-custody-evidence.ts";
 export type StockItem = {
+  custody?: AuditCustodyEvidence;
   tid: string;
   state: string;
   kind: "expected" | "route" | "review";
@@ -218,32 +220,19 @@ export function auditCustodyStatus(item: StockItem, capturedAt: string) {
       age,
       period,
     };
-  if (
-    /^(DELIVERY_FAILED|DELIVERY_ATTEMPTED|UNDELIVERABLE|DELIVERY_REJECTED|REJECTED|IN_TRANSIT_CUSTOMER_TO_DS|PICKUP_DONE|MFN_PICKUP_DONE)$/.test(
-      state,
-    )
-  )
-    return {
-      category: "rts" as const,
-      label: "RTS receipt pending",
-      age,
-      period,
-    };
-  if (
-    /^(IN_TRANSIT|DEPARTED|OUT_FOR_DELIVERY|IN_TRANSIT_TO_CUSTOMER|ON_ROAD_WITH_DELIVERY_ASSOCIATE)$/.test(
-      state,
-    )
-  ) {
-    if (age === 0)
-      return { category: "road" as const, label: "Out on road", age, period };
-    if (age !== null)
-      return {
-        category: "rts" as const,
-        label: "Prior-day route · return unconfirmed",
-        age,
-        period,
-      };
+  const proof=auditEvidenceMatches(item,item.custody)?item.custody:undefined;
+  if(proof && proof.state!=="unknown") {
+    if(proof.state==="rts")return {category:"rts" as const,label:"RTS receipt pending · verified",age,period};
+    if(proof.state==="road" && age===0)return {category:"road" as const,label:"Out on road · verified",age,period};
+    const label=proof.state==="station" ? "Station receipt / hold confirmed" : proof.state==="away" ? "Moved beyond station" : proof.state==="delivered" ? "Delivery confirmed" : "Prior-day route · return unconfirmed";
+    return {category:"review" as const,label,age,period};
   }
+  // Explicit return collection proves associate custody. A generic failure or
+  // transit label does not: Amazon also uses those for administrative updates.
+  if(/^(IN_TRANSIT_CUSTOMER_TO_DS|PICKUP_DONE|MFN_PICKUP_DONE)$/.test(state))
+    return {category:"rts" as const,label:"Return collection · receipt pending",age,period};
+  if(/^(OUT_FOR_DELIVERY|IN_TRANSIT_TO_CUSTOMER|ON_ROAD_WITH_DELIVERY_ASSOCIATE)$/.test(state) && age===0)
+    return {category:"road" as const,label:"Out on road",age,period};
   return {
     category: "review" as const,
     label: "Route / return needs verification",
@@ -252,7 +241,7 @@ export function auditCustodyStatus(item: StockItem, capturedAt: string) {
   };
 }
 export function stationCustodyVisible(row: StockItem, capturedAt: string) {
-  return row.kind === "route" && auditCustodyStatus(row, capturedAt).category !== "review";
+  return row.kind === "route";
 }
 
 export function auditCustodyGroups(rows: StockItem[], capturedAt: string) {

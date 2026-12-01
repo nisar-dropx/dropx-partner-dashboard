@@ -18,6 +18,7 @@ export type AuditReportRow = {
   extra: number | null;
   labels: number | null;
   canExport: boolean;
+  lastScanAt?: string | null;
 };
 export type AuditReportFilters = {
   search: string;
