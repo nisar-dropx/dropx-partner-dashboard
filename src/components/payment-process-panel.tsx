@@ -1,9 +1,10 @@
 "use client";
 
-import { type FormEvent, useEffect, useMemo, useState } from "react";
+import { type FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import { useFormState, useFormStatus } from "react-dom";
 import { useRouter } from "next/navigation";
 import QRCode from "qrcode";
+import { paymentBankBalance } from "@/lib/payment-bank-balance";
 import { bankResponseCsv } from "@/lib/bank-response-guidance";
 import { PageHead } from "@/components/page-head";
 import { StatusPill } from "@/components/status-pill";
@@ -24,6 +25,7 @@ export type PaymentProcessRequest = {
   location_name: string | null;
   amount: number | null;
   amount_requested: number | null;
+  bank_paid_amount?: number | null;
   payment_mode: string | null;
   payment_portal: string | null;
   payment_reference: string | null;
@@ -51,7 +53,8 @@ export type PaymentProcessRequest = {
 };
 
 function amountValue(request: PaymentProcessRequest) {
-  return Number(request.amount ?? request.amount_requested ?? 0);
+  const balance = paymentBankBalance(request);
+  return balance.partial ? balance.remaining : balance.approved;
 }
 
 function rupees(value: number | null | undefined) {
@@ -98,6 +101,7 @@ function UpiPaymentQr({ request }: { request: PaymentProcessRequest }) {
 }
 
 function statusLabel(request: PaymentProcessRequest) {
+  if (paymentBankBalance(request).partial) return "Partial Payment";
   const approvalStatus = String(request.approval_status ?? "").toUpperCase();
   const status = String(request.status ?? "").toUpperCase();
   if (approvalStatus === "PROCESSED" || status === "PROCESSED") return "Processed";
@@ -329,6 +333,7 @@ export function PaymentProcessPanel({ banks, requests, awaitingDetails, canEdit,
   const [finalizePending, setFinalizePending] = useState(false);
   const [finalizeResults, setFinalizeResults] = useState<BankResponseImportResult[]>([]);
   const [finalizeInputKey, setFinalizeInputKey] = useState(0);
+  const refreshAfterFinalize = useRef(false);
   const [processRequest, setProcessRequest] = useState<PaymentProcessRequest | null>(null);
   const [fromDate, setFromDate] = useState("");
   const [toDate, setToDate] = useState("");
@@ -374,6 +379,10 @@ export function PaymentProcessPanel({ banks, requests, awaitingDetails, canEdit,
     setFinalizeError("");
     setFinalizeResults([]);
     setFinalizeInputKey((value) => value + 1);
+    if (refreshAfterFinalize.current) {
+      refreshAfterFinalize.current = false;
+      router.refresh();
+    }
   }
 
   async function uploadBankResponses(event: FormEvent<HTMLFormElement>) {
@@ -391,6 +400,8 @@ export function PaymentProcessPanel({ banks, requests, awaitingDetails, canEdit,
         setFinalizeProgress(`Checking file ${index + 1} of ${files.length}: ${file.name}`);
         const body = new FormData();
         body.append("bank_response_files", file);
+        // Keep the results mounted until the operator closes the window.
+        refreshAfterFinalize.current = true;
         try {
           const response = await fetch("/api/payments/process/bank-response", { body, method: "POST" });
           const payload = await response.json().catch(() => null) as { error?: string; results?: BankResponseImportResult[] } | null;
@@ -399,14 +410,12 @@ export function PaymentProcessPanel({ banks, requests, awaitingDetails, canEdit,
         } catch (error) {
           setFinalizeResults(current => [...current, { fileName: file.name, ok: false, error: error instanceof Error ? error.message : "Unable to confirm this file. Retry the same file safely." }]);
         }
-        router.refresh();
       }
     } catch (error) {
       setFinalizeError(error instanceof Error ? error.message : "Unable to import the selected bank response files.");
     } finally {
       setFinalizePending(false);
       setFinalizeProgress("");
-      router.refresh();
     }
   }
 
@@ -434,7 +443,7 @@ export function PaymentProcessPanel({ banks, requests, awaitingDetails, canEdit,
       if (fromDate && created < fromDate) return false;
       if (toDate && created > toDate) return false;
       const rowStatus = statusLabel(request).toLowerCase();
-      if (status !== "all" && rowStatus !== status) return false;
+      if (status !== "all" && rowStatus !== status && !(status === "approved" && rowStatus === "partial payment")) return false;
       if (!needle) return true;
       const haystack = [
         request.request_no,
@@ -510,35 +519,7 @@ export function PaymentProcessPanel({ banks, requests, awaitingDetails, canEdit,
         </div>
       </div>
 
-      {awaitingDetails.length ? (
-        <section className="panel">
-          <div className="panel-head">
-            <div>
-              <h2>Awaiting payout details</h2>
-              <p className="subtle">Approval is complete. The requesting location must submit the actual amount and bank, UPI or portal details before Finance can process payment.</p>
-            </div>
-          </div>
-          <div className="table-wrap">
-            <table>
-              <thead>
-                <tr><th>Request</th><th>Location</th><th>Payment Head</th><th>Approved estimate</th><th>Status</th><th>Created</th></tr>
-              </thead>
-              <tbody>
-                {awaitingDetails.map((request) => (
-                  <tr key={request.id}>
-                    <td><strong>{request.request_no}</strong>{request.initial_approval_bypassed ? <div><span className="status-pill" title="Final approval completed without an earlier initial approval. Informational only.">Initial approval bypassed</span></div> : null}</td>
-                    <td>{locationLabel(request)}</td>
-                    <td>{request.payment_head_name ?? "-"}</td>
-                    <td>Rs {amountValue(request).toLocaleString("en-IN", { maximumFractionDigits: 0 })}</td>
-                    <td><StatusPill status="Payout details pending" tone="payment-stage-initial" /></td>
-                    <td>{displayDate(request.created_at)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </section>
-      ) : null}
+
 
       <section className="panel">
         <div className="panel-head">
@@ -574,6 +555,7 @@ export function PaymentProcessPanel({ banks, requests, awaitingDetails, canEdit,
               <select className="field" onChange={(event) => setStatus(event.target.value)} value={status}>
                 <option value="approved">Approved</option>
                 <option value="processing">Processing</option>
+                <option value="partial payment">Partial Payment</option>
                 <option value="processed">Processed</option>
                 <option value="all">All approved</option>
               </select>
@@ -656,7 +638,11 @@ export function PaymentProcessPanel({ banks, requests, awaitingDetails, canEdit,
                   <td>{request.location_code}</td>
                   <td>{request.payment_head_name ?? "-"}</td>
                   <td>{paymentMethodLabel(request)}</td>
-                  <td>Rs {amountValue(request).toLocaleString("en-IN", { maximumFractionDigits: 0 })}</td>
+                  <td>Rs {amountValue(request).toLocaleString("en-IN", { maximumFractionDigits: 2 })}
+                      {paymentBankBalance(request).partial ? <small className="subtle" style={{ display: "block" }}>
+                        Remaining · {rupees(paymentBankBalance(request).paid)} paid of {rupees(paymentBankBalance(request).approved)}
+                      </small> : null}
+                    </td>
                   <td><StatusPill status={statusLabel(request)} /></td>
                   <td>{displayDate(request.created_at)}</td>
                   <td>
@@ -681,7 +667,7 @@ export function PaymentProcessPanel({ banks, requests, awaitingDetails, canEdit,
             <div className="panel-head">
               <div>
                 <h2>Finalize</h2>
-                <p className="subtle">Upload the bank transaction enquiry file to mark paid or cancelled requests.</p>
+                <p className="subtle">Upload the bank enquiry file to record the actual credited amount. Smaller credits leave a Partial Payment balance for the next bank file.</p>
               </div>
               <button className="modal-close" disabled={finalizePending} onClick={closeFinalize} type="button">x</button>
             </div>
@@ -902,12 +888,13 @@ export function PaymentProcessPanel({ banks, requests, awaitingDetails, canEdit,
                   <span>{processResult.error}</span>
                 </div>
               ) : null}
+              {paymentBankBalance(processRequest).partial ? <p className="subtle">Finalize the remaining bank credit through the bank response upload.</p> : null}
               <div className="form-actions modal-actions">
                 <button className="button secondary" onClick={() => setProcessRequest(null)} type="button">Cancel</button>
-                {statusKey(processRequest) !== "processing" && statusKey(processRequest) !== "processed" ? (
+                {statusKey(processRequest) !== "processing" && statusKey(processRequest) !== "processed" && !paymentBankBalance(processRequest).partial ? (
                   <ProcessActionButton className="secondary" value="processing">Processing</ProcessActionButton>
                 ) : null}
-                {statusKey(processRequest) !== "processed" ? (
+                {statusKey(processRequest) !== "processed" && !paymentBankBalance(processRequest).partial ? (
                   <ProcessActionButton className="payment-approve-button" value="processed">Processed</ProcessActionButton>
                 ) : null}
                 <ProcessActionButton className="payment-return-button" value="returned">
