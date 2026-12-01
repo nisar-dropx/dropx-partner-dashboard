@@ -38,7 +38,7 @@ async function handle(request: Request, write: boolean) {
         throw Error("Shipment outside this audit.");
       const saved = (await readAuditEvidence(view, access, [input.tid]))[0];
       return Response.json(
-        auditEvidenceReusable(saved)
+        auditEvidenceReusable(saved, Date.now(), view.audit.status !== "completed")
           ? saved.data
           : await captureAuditEvidence(view, access, input.tid),
         { headers: { "cache-control": "no-store" } },
@@ -58,7 +58,7 @@ async function handle(request: Request, write: boolean) {
       );
       await Promise.all(
         batch.map((r) =>
-          auditEvidenceReusable(evidence.find((e) => e.tracking_id === r.tid))
+          auditEvidenceReusable(evidence.find((e) => e.tracking_id === r.tid), Date.now(), view.audit.status !== "completed")
             ? Promise.resolve()
             : captureAuditEvidence(view, access, r.tid),
         ),

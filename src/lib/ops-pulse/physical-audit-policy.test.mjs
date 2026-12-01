@@ -58,6 +58,9 @@ test("temporary Amazon detail failures expire instead of being cached forever",(
  assert.equal(auditEvidenceReusable({data:{status:"unavailable"},fetched_at:"2026-11-30T11:59:00Z"},now),true);
  assert.equal(auditEvidenceReusable({data:{status:"unavailable"},fetched_at:"2026-11-30T11:50:00Z"},now),false);
  assert.equal(auditEvidenceReusable({data:{status:"found"},fetched_at:"2026-11-30T11:50:00Z"},now),true);
+ assert.equal(auditEvidenceReusable({data:{status:"found"},fetched_at:"2026-11-30T11:50:00Z"},now,true),false);
+ assert.equal(auditEvidenceReusable({data:{status:"found"},fetched_at:"2026-11-30T11:59:00Z"},now,true),true);
+ assert.equal(auditEvidenceReusable({data:{status:"found"},fetched_at:"2026-11-30T12:01:00Z"},now,true),false);
 });
 test("station scope does not grant oversight; single-station cluster manager does",()=>{
  assert.equal(auditOversight({roleCode:"OPERATIONS_LOCATION",hasAllLocationAccess:true}),false);
@@ -177,6 +180,9 @@ test("a zero inventory needs a complete, fresh, correctly scoped source", () => 
       capturedAt: new Date(now).toISOString(),
     };
   assert.doesNotThrow(() => validateStockCapture(c, "TLPB", now));
+  for (const bad of [{...item('1111'),value:-1},{...item('1111'),value:NaN},{...item('1111'),state:''},{...item('1111'),updatedAt:'invalid'},{...item('1111'),updatedAt:new Date(now+60000).toISOString()}]) {
+    assert.throws(() => validateStockCapture({...c,rows:[bad]},'TLPB',now));
+  }
   assert.throws(() =>
     validateStockCapture({ ...c, complete: false }, "TLPB", now),
   );

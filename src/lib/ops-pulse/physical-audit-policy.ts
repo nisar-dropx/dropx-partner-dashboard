@@ -176,11 +176,13 @@ export const maskAuditTid = (tid: string) =>
 export function auditEvidenceReusable(
   row: { data?: { status?: string }; fetched_at?: string } | undefined,
   now = Date.now(),
+  live = false,
 ) {
   if (!row) return false;
   return (
-    row.data?.status === "found" ||
+    (!live && row.data?.status === "found") ||
     (Number.isFinite(Date.parse(row.fetched_at || "")) &&
+      now >= Date.parse(row.fetched_at!) &&
       now - Date.parse(row.fetched_at!) < 300000)
   );
 }

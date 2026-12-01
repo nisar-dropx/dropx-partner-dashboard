@@ -13,13 +13,21 @@ export function auditPaymentLabel(value: string | null | undefined) {
 export function auditFeedbackWithLookup<T extends AuditScanFeedback & { tid: string }>(scan: T, data: (Extract<TrackingLookupResult, {status: "found"}> & { observedAt?: string }) | undefined, station: string): T {
   if (!data || data.trackingId !== scan.tid || !data.packageStatus) return scan;
   const state = data.packageStatus.trim().toUpperCase();
+  const amount = typeof data.orderAmount === "number" && Number.isFinite(data.orderAmount) && data.orderAmount >= 0 ? data.orderAmount : null;
+  const savedTime = Date.parse(scan.updatedAt || ""), lookupTime = Date.parse(data.lastUpdatedTime || "");
+  // SCC history may lag the station census. Fill missing static details without
+  // rolling back the fresher status or its parcel-handling instruction.
+  if (Number.isFinite(savedTime) && (!Number.isFinite(lookupTime) || lookupTime < savedTime ||
+    (lookupTime === savedTime && scan.sourceStatus && state !== scan.sourceStatus.trim().toUpperCase()))) {
+    return { ...scan, value: scan.value ?? amount, paymentMethod: scan.paymentMethod || data.paymentMethod };
+  }
   const row: StockItem = { tid: scan.tid, state, value: data.orderAmount, updatedAt: data.lastUpdatedTime, driverId: data.driverId || null,
     shipmentType: scan.shipmentType, kind: /^(IN_TRANSIT.*|OUT_FOR_DELIVERY|DEPARTED|ON_ROAD_WITH_DELIVERY_ASSOCIATE|.*PICKUP_DONE|DELIVERY_FAILED|DELIVERY_ATTEMPTED|UNDELIVERABLE)$/.test(state) ? "route" : "expected" };
   const checkedAt = data.observedAt || new Date().toISOString();
   const handling = data.stationCode && data.stationCode !== station
     ? { code: "review" as const, label: "Wrong station · keep aside", detail: `SCC station: ${data.stationCode}`, colour: "red" as const, attempts: null, checkedAt }
     : auditShipmentHandling(row, { trackingId: scan.tid, state, verification: eddVerificationFromLookup(data) } as Parameters<typeof auditShipmentHandling>[1], checkedAt);
-  return { ...scan, sourceStatus: state, updatedAt: data.lastUpdatedTime, value: data.orderAmount ?? scan.value, paymentMethod: data.paymentMethod || scan.paymentMethod, handling };
+  return { ...scan, sourceStatus: state, updatedAt: data.lastUpdatedTime, value: amount ?? scan.value, paymentMethod: data.paymentMethod || scan.paymentMethod, handling };
 }
 
 export function auditScanFeedback(event: { tracking_id: string; duplicate?: boolean }, expected: (Pick<StockItem, "tid"> & Partial<StockItem>)[], custody: StockItem[] = [], scannedTid?: string): AuditScanFeedback {

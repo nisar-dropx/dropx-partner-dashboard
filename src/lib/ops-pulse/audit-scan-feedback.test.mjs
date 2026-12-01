@@ -20,6 +20,16 @@ test('live SCC fills extra details without changing saved-as-extra result or acc
 test('duplicates cannot sound successful even when they belong to the expected list',()=>{
   assert.equal(auditScanFeedback({tracking_id:'123',duplicate:true},[{tid:'123'}]).tone,'error');
 });
+
+test('older SCC cannot roll back census status; missing value can still be filled and invalid amounts are rejected',()=>{
+ const scan={tid:'123',tone:'success',message:'Matched · saved',sourceStatus:'READY_FOR_FC_RETURN',updatedAt:'2026-12-01T03:00:00Z',handling:{code:'fc'},value:null};
+ const data={status:'found',trackingId:'123',packageStatus:'RECEIVED',lastUpdatedTime:'2026-12-01T01:00:00Z',orderAmount:850,paymentMethod:'CASH',history:[]};
+ const filled=auditFeedbackWithLookup(scan,data,'TEST');
+ assert.equal(filled.sourceStatus,'READY_FOR_FC_RETURN');assert.equal(filled.handling.code,'fc');assert.equal(filled.value,850);
+ for(const amount of [NaN,Infinity,-1,'850']) assert.equal(auditFeedbackWithLookup(scan,{...data,orderAmount:amount},'TEST').value,null);
+ assert.equal(auditFeedbackWithLookup(scan,{...data,orderAmount:0},'TEST').value,0);
+ assert.equal(auditFeedbackWithLookup(scan,{...data,lastUpdatedTime:scan.updatedAt},'TEST').sourceStatus,'READY_FOR_FC_RETURN');
+});
 test('saved, rejected and queued sounds have distinct bounded patterns',()=>{
   assert.equal(new Set(Object.values(auditScanTones).map(v=>JSON.stringify(v))).size,Object.keys(auditScanTones).length);
   for(const notes of Object.values(auditScanTones)) for(const [frequency,duration,delay] of notes){

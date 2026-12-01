@@ -118,9 +118,14 @@ export function PhysicalAuditWorkspace({
         try {
           const response = await fetch(`${endpoint}/evidence?id=${task.id}&tid=${encodeURIComponent(task.tid)}`, { cache: "no-store", signal: controller.signal });
           const data = await response.json();
-          if (live.current?.audit.id === task.id) setScanFacts(rows => ({ ...rows, [`${task.id}:${task.tid}`]: response.ok && data.status === "found" && data.trackingId === task.tid ? { state: "ready", data } : { state: "unavailable" } }));
+          if (live.current?.audit.id === task.id) setScanFacts(rows => {
+            const key = `${task.id}:${task.tid}`, prior = rows[key];
+            const found = response.ok && data.status === "found" && data.trackingId === task.tid;
+            if (prior?.state === "ready" && (!found || Date.parse(prior.data?.observedAt || "") >= Date.parse(data.observedAt || ""))) return rows;
+            return { ...rows, [key]: found ? { state: "ready", data } : { state: "unavailable" } };
+          });
         } catch {
-          if (live.current?.audit.id === task.id) setScanFacts(rows => ({ ...rows, [`${task.id}:${task.tid}`]: { state: "unavailable" } }));
+          if (live.current?.audit.id === task.id) setScanFacts(rows => rows[`${task.id}:${task.tid}`]?.state === "ready" ? rows : ({ ...rows, [`${task.id}:${task.tid}`]: { state: "unavailable" } }));
         } finally { clearTimeout(timeout); }
       }
     } finally { factBusy.current = false; }
