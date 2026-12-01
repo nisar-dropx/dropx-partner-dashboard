@@ -10,6 +10,8 @@ import {
   Download,
   ChevronDown,
   WifiOff,
+  Volume2,
+  VolumeX,
 } from "lucide-react";
 import {
   stockSummary,
@@ -24,6 +26,8 @@ import styles from "./workspace.module.css";
 import { PhysicalAuditReports } from "./reports";
 import { TrackingDetailModal } from "@/components/tracking-detail-modal";
 import { custodyExportRows } from "@/lib/ops-pulse/physical-audit-custody-export";
+import { auditScanFeedback } from "@/lib/ops-pulse/audit-scan-feedback";
+import { useScanSounds } from "./use-scan-sounds";
 type AuditView = {
   audit: any;
   events: any[];
@@ -92,6 +96,7 @@ export function PhysicalAuditWorkspace({
   onCompleted?: (id: string) => void;
   onQueueChange?: (count: number) => void;
 }) {
+  const sound = useScanSounds();
   const [station, setStation] = useState(stations[0]?.code || ""),
     [view, setView] = useState<AuditView | null>(null),
     [history, setHistory] = useState<any[]>([]);
@@ -178,13 +183,12 @@ export function PhysicalAuditWorkspace({
               }
             : v,
         );
-        setNotice(
-          d.event.duplicate
-            ? `${task.tid} · already scanned`
-            : `${task.tid} · saved`,
-        );
+        const feedback = auditScanFeedback(d.event, live.current?.items || []);
+        sound.play(feedback.tone);
+        setNotice(`${task.tid} · ${feedback.message}`);
       }
     } catch (e) {
+      sound.play("error");
       setError(
         `${e instanceof Error ? e.message : "Connection interrupted"}. ${queue.current.length} scan(s) waiting on this device. Retry before closing.`,
       );
@@ -312,6 +316,7 @@ export function PhysicalAuditWorkspace({
         buffer = "";
         times = [];
         if (!validEnd || !validScannerBurst(tid, gaps)) {
+          sound.play("error");
           setError(
             "Scan the barcode continuously with Enter suffix. Manual entry is disabled.",
           );
@@ -326,10 +331,14 @@ export function PhysicalAuditWorkspace({
         });
         persistQueue();
         setError("");
-        void pump();
+        if (!navigator.onLine) {
+          sound.play("queued");
+          setNotice(`${tid} · offline, queued on this device · not saved yet`);
+        } else void pump();
         return;
       }
       if (e.key.length !== 1) return;
+      sound.arm();
       const now = performance.now();
       if (times.length && now - times[times.length - 1] > 150) {
         buffer = "";
@@ -785,6 +794,7 @@ export function PhysicalAuditWorkspace({
                   ref={scanZone}
                   tabIndex={0}
                   onClick={(e) => {
+                    sound.arm();
                     if (!(e.target as Element).closest("button"))
                       scanZone.current?.focus();
                   }}
@@ -793,7 +803,7 @@ export function PhysicalAuditWorkspace({
                   }
                   onBlur={() => setScannerFocused(false)}
                   className={styles.scanner}
-                  onPaste={(e) => e.preventDefault()}
+                  onPaste={(e) => { e.preventDefault(); sound.play("error"); setError("Paste is not accepted. Use the barcode scanner."); }}
                 >
                   <Barcode size={26} />
                   <div>
@@ -812,6 +822,10 @@ export function PhysicalAuditWorkspace({
                     </span>
                   </div>
                   <div className={styles.toolbar}>
+                    <button type="button" aria-pressed={sound.enabled} onClick={() => { sound.toggle(); scanZone.current?.focus(); }}>
+                      {sound.enabled ? <Volume2 size={16} /> : <VolumeX size={16} />}{sound.enabled ? "Sound on" : "Sound off"}
+                    </button>
+                    {sound.enabled && <button type="button" onClick={() => { void sound.test(); scanZone.current?.focus(); }}>Test sound</button>}
                     <button onClick={() => setScanReady(!scanReady)}>
                       {scanReady ? "Pause" : "Resume"}
                     </button>
@@ -819,6 +833,7 @@ export function PhysicalAuditWorkspace({
                       <Camera size={16} /> Label issue
                     </button>
                   </div>
+                  {sound.unavailable && sound.enabled && <small>Click Test sound to enable audio. Check device volume if silent.</small>}
                 </div>
               )}
               {queueCount > 0 && (
