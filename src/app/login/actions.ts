@@ -77,8 +77,9 @@ export async function signInWithGoogle(formData: FormData) {
       path: "/",
       maxAge: 10 * 60
     });
-  } else if (nextPath) {
-    callbackUrl.searchParams.set("next", nextPath);
+  } else {
+    cookies().set("dropx_ops_auth_return", "", { domain: ".dropxlogistics.com", httpOnly: true, sameSite: "lax", secure: true, path: "/", maxAge: 0 });
+    if (nextPath) callbackUrl.searchParams.set("next", nextPath);
   }
 
   const { data, error } = await supabase.auth.signInWithOAuth({

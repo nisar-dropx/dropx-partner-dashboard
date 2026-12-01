@@ -55,19 +55,6 @@ function safe(value: unknown) {
   return value == null ? "" : String(value);
 }
 
-function isReadyForPaymentProcess(request: RequestRow) {
-  if (paymentBankBalance(request).remaining <= 0) return false;
-  const status = String(request.status ?? "").toUpperCase();
-  const approvalStatus = String(request.approval_status ?? "").toUpperCase();
-  const hasCurrentApprover = Boolean(request.current_approver_user_id || request.current_approver_role_id);
-  return status === "APPROVED" ||
-    status === "PROCESSING" ||
-    status === "OWNER_APPROVED" ||
-    approvalStatus === "PROCESSING" ||
-    approvalStatus === "OWNER_APPROVED" ||
-    approvalStatus === "RE_APPROVED" ||
-    (approvalStatus.endsWith("_APPROVED") && !hasCurrentApprover);
-}
 
 function fedOneRows(requests: RequestRow[], debitAccountNumber: string, valueDate: string) {
   return requests.map((request) => {
@@ -119,6 +106,17 @@ async function markRequestsProcessing(companyId: string, requests: RequestRow[],
 }
 
 export async function GET(request: Request) {
+  return download(request, new URL(request.url).searchParams);
+}
+
+export async function POST(request: Request) {
+  const form = await request.formData();
+  const params = new URLSearchParams();
+  for (const key of ["request_ids", "bank_id", "file_type", "value_date"]) params.set(key, String(form.get(key) ?? ""));
+  return download(request, params);
+}
+
+async function download(request: Request, params: URLSearchParams) {
   try {
     const authorization = await getPaymentProcessingAuthorization();
     if (!authorization) return Response.json({ error: "Unauthorized" }, { status: 401 });
@@ -135,7 +133,6 @@ export async function GET(request: Request) {
         : [];
     if (!effectiveRoleIds.length && !canSeeAllFinalApproved) return Response.json({ error: "Payment process role not available." }, { status: 403 });
 
-    const params = new URL(request.url).searchParams;
     const bankId = params.get("bank_id");
     const fileType = String(params.get("file_type") ?? "").trim();
     const valueDate = formatValueDate(params.get("value_date"));
@@ -143,6 +140,7 @@ export async function GET(request: Request) {
     if (!bankId) return Response.json({ error: "Select bank." }, { status: 400 });
     if (!fileType) return Response.json({ error: "Select file type." }, { status: 400 });
     if (fileType !== "fedone") return Response.json({ error: "Unsupported bank file type." }, { status: 400 });
+    if (requestIds.length > 5000) return Response.json({ error: "Select at most 5,000 payments." }, { status: 400 });
     if (!requestIds.length) return Response.json({ error: "Select at least one approved payment request." }, { status: 400 });
 
     const { data: bank, error: bankError } = await supabaseAdmin
@@ -158,7 +156,9 @@ export async function GET(request: Request) {
       return Response.json({ error: "Selected file type is not available for this bank." }, { status: 400 });
     }
 
-    let requestsQuery = supabaseAdmin
+    const allRows: RequestRow[] = [];
+    for (let offset = 0; offset < requestIds.length; offset += 100) {
+    const requestsQuery = supabaseAdmin
       .from("payment_requests")
       .select(`
         id,
@@ -186,14 +186,16 @@ export async function GET(request: Request) {
         payment_heads ( name, code, external_id )
       `)
       .eq("company_id", companyId)
-      .in("id", requestIds)
+      .in("id", requestIds.slice(offset, offset + 100))
       .order("created_at", { ascending: true });
 
     const { data, error } = await requestsQuery;
     if (error) throw new Error(error.message);
+    allRows.push(...((data ?? []) as unknown as RequestRow[]));
+    }
 
-    const requests = ((data ?? []) as unknown as RequestRow[])
-      .filter(isReadyForPaymentProcess)
+    const requests = allRows
+      .filter((item) => paymentBankBalance(item).remaining > 0)
       .filter(item=>canProcessPayment(authorization,item,canSeeAllFinalApproved))
       .filter((item) => {
         if (canSeeAllFinalApproved) return true;
@@ -205,8 +207,7 @@ export async function GET(request: Request) {
         ...row,
         payment_heads: firstRelation(row.payment_heads)
       }));
-    if (!requests.length) return Response.json({ error: "No approved payments available for processing." }, { status: 404 });
-    if (requests.length !== requestIds.length) return Response.json({ error: "Some selected payments are no longer ready for processing." }, { status: 409 });
+    if (requests.length !== requestIds.length) return Response.json({ error: "Some selected payments changed or are not eligible for bank processing. No bank file was generated. Refresh the list and select the ready payments again." }, { status: 409 });
     const incompatibleRequests = requests.filter((item) => (item.payment_mode ?? "account_transfer") !== "account_transfer");
     if (incompatibleRequests.length) {
       return Response.json({ error: "Only account transfer requests can be included in a bank transfer file." }, { status: 409 });

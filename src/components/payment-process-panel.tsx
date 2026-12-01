@@ -23,6 +23,7 @@ export type PaymentProcessBank = {
 export type PaymentProcessRequest = {
   id: string;
   request_no: string;
+  can_bank_export?: boolean;
   location_code: string;
   location_name: string | null;
   amount: number | null;
@@ -67,6 +68,10 @@ function rupees(value: number | null | undefined) {
 
 function isAccountTransfer(request: PaymentProcessRequest) {
   return (request.payment_mode ?? "account_transfer") === "account_transfer";
+}
+
+function isBankExportable(request: PaymentProcessRequest) {
+  return request.can_bank_export === true && isAccountTransfer(request) && paymentBankBalance(request).remaining > 0;
 }
 
 function paymentMethodLabel(request: PaymentProcessRequest) {
@@ -329,6 +334,9 @@ export function PaymentProcessPanel({ banks, requests, canEdit, processAction, t
   const router = useRouter();
   const [processResult, processFormAction] = useFormState(processAction, initialProcessActionState);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [bankDownloadError, setBankDownloadError] = useState("");
+  const [bankDownloading, setBankDownloading] = useState(false);
+  const bankDownloadLock = useRef(false);
   const [finalizeOpen, setFinalizeOpen] = useState(false);
   const [finalizeError, setFinalizeError] = useState("");
   const [finalizeProgress, setFinalizeProgress] = useState("");
@@ -460,15 +468,58 @@ export function PaymentProcessPanel({ banks, requests, canEdit, processAction, t
     });
   }, [fromDate, requests, search, status, toDate]);
 
-  const visibleIds = filteredRequests.filter(isAccountTransfer).map((request) => request.id);
+  const visibleIds = filteredRequests.filter(isBankExportable).map((request) => request.id);
   const visibleSelected = visibleIds.filter((id) => selectedIds.includes(id));
   const allVisibleSelected = visibleIds.length > 0 && visibleSelected.length === visibleIds.length;
   const totalAmount = requests.reduce((sum, request) => sum + amountValue(request), 0);
   const requestById = useMemo(() => new Map(requests.map((request) => [request.id, request])), [requests]);
   const selectedBankTransferIds = selectedIds.filter((id) => {
     const request = requestById.get(id);
-    return request ? isAccountTransfer(request) : false;
+    return request ? isBankExportable(request) : false;
   });
+
+  useEffect(() => {
+    const eligible = selectedIds.filter((id) => {
+      const row = requestById.get(id);
+      return row && isBankExportable(row);
+    });
+    if (eligible.length !== selectedIds.length) {
+      setSelectedIds(eligible);
+      setBankDownloadError("The payment list changed. Unavailable selections were removed; review the selected requests before downloading.");
+    }
+  }, [requestById, selectedIds]);
+
+  async function downloadBankFile(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (bankDownloadLock.current) return;
+    bankDownloadLock.current = true;
+    setBankDownloading(true);
+    setBankDownloadError("");
+    const form = new FormData(event.currentTarget);
+    try {
+      const response = await fetch("/api/payments/process/download", { method: "POST", body: form });
+      if (!response.ok || !response.headers.get("content-type")?.includes("spreadsheetml")) {
+        const payload = await response.json().catch(() => null);
+        throw new Error(payload?.error || "Bank download could not be completed. Refresh the page and try again.");
+      }
+      const url = URL.createObjectURL(await response.blob());
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = response.headers.get("content-disposition")?.match(/filename="?([^";]+)"?/)?.[1] || "bank-transfer.xlsx";
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+      setSelectedIds([]);
+      router.refresh();
+    } catch (error) {
+      setBankDownloadError(error instanceof Error ? error.message : "Bank download failed. Please refresh and retry.");
+      router.refresh();
+    } finally {
+      bankDownloadLock.current = false;
+      setBankDownloading(false);
+    }
+  }
 
   function toggleAllVisible(checked: boolean) {
     if (!checked) {
@@ -558,7 +609,8 @@ export function PaymentProcessPanel({ banks, requests, canEdit, processAction, t
             </label>
           </div>
         </div>
-        {canEdit ? <form action="/api/payments/process/download" className="panel-body" method="get">
+        {canEdit ? <form onSubmit={downloadBankFile} className="panel-body">
+          {bankDownloadError ? <p role="alert" className="message error">{bankDownloadError}</p> : null}
           <input name="request_ids" type="hidden" value={selectedBankTransferIds.join(",")} />
           <div
             className="form-grid"
@@ -582,8 +634,8 @@ export function PaymentProcessPanel({ banks, requests, canEdit, processAction, t
               <input className="field" name="value_date" type="date" defaultValue={today} required />
             </label>
             <div style={{ display: "flex", flexDirection: "column", gap: 6, justifySelf: "end" }}>
-              <button className="button" disabled={!selectedBankId || !fileType || !selectedBankTransferIds.length} type="submit">
-                Download bank file
+              <button className="button" disabled={bankDownloading || !selectedBankId || !fileType || !selectedBankTransferIds.length} type="submit">
+                {bankDownloading ? "Preparing bank file…" : "Download bank file"}
               </button>
             </div>
           </div>
@@ -626,9 +678,9 @@ export function PaymentProcessPanel({ banks, requests, canEdit, processAction, t
                       <input
                         aria-label={`Select payment request ${request.request_no}`}
                         checked={selectedIds.includes(request.id)}
-                        disabled={!canEdit || !isAccountTransfer(request)}
+                        disabled={!canEdit || !isBankExportable(request)}
                         onChange={() => toggleOne(request.id)}
-                        title={isAccountTransfer(request) ? "Select payment request" : "Only account transfers are included in bank files"}
+                        title={isBankExportable(request) ? "Select payment request" : "Only approved bank transfers with an unpaid balance can be selected"}
                         type="checkbox"
                       />
                     </td>

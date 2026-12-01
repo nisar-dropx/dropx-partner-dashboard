@@ -1,3 +1,4 @@
+import { isPaymentProcessingState, canProcessPayment } from "@/lib/payment-processing-policy";
 import { AppShell } from "@/components/app-shell";
 import { PaymentProcessPanel } from "@/components/payment-process-panel";
 import { updatePaymentProcessStatus } from "@/app/payments/process/actions";
@@ -107,9 +108,6 @@ function isProcessedPayment(request: PaymentRequestRow) {
 }
 
 function isReadyForPaymentProcess(request: PaymentRequestRow) {
-  const status = String(request.status ?? "").toUpperCase();
-  const approvalStatus = String(request.approval_status ?? "").toUpperCase();
-  const hasCurrentApprover = Boolean(request.current_approver_user_id || request.current_approver_role_id);
   const isOnlinePayment = (request.payment_mode ?? "account_transfer") === "online_payment";
   const isUpiPayment = request.payment_mode === "upi_payment";
   const hasPaymentDetails = isOnlinePayment
@@ -122,18 +120,7 @@ function isReadyForPaymentProcess(request: PaymentRequestRow) {
       request.ifsc?.trim() &&
       request.account_holder_name?.trim()
     );
-  // Include plain APPROVED (not only *_APPROVED) so final-approved expense payouts stay visible.
-  return hasPaymentDetails && (status === "APPROVED" ||
-    status === "RE_APPROVED" ||
-    status === "PROCESSING" ||
-    status === "PROCESSED" ||
-    status === "OWNER_APPROVED" ||
-    approvalStatus === "APPROVED" ||
-    approvalStatus === "PROCESSING" ||
-    approvalStatus === "PROCESSED" ||
-    approvalStatus === "OWNER_APPROVED" ||
-    approvalStatus === "RE_APPROVED" ||
-    (approvalStatus.endsWith("_APPROVED") && !hasCurrentApprover));
+  return hasPaymentDetails && (isPaymentProcessingState(request) || isProcessedPayment(request));
 }
 
 function canSeePaymentProcessRequest(
@@ -275,6 +262,7 @@ async function loadPaymentProcess(
   return {
     banks: (banksResult.data ?? []) as PaymentBankRow[],
     requests: requestRows.map((request) => ({
+        can_bank_export: canProcessPayment({ userId: userId ?? "", effectiveRoleIds, hasAllLocationAccess, locationScopeIds }, request, canSeeAllFinalApproved),
         ...request,
         location_name: locationsByCode.get(request.location_code) ?? null,
         payment_heads: firstRelation(request.payment_heads),
@@ -393,6 +381,7 @@ export default async function PaymentProcessPage({
           requests={requests.map((request) => ({
             id: request.id,
             request_no: request.request_no,
+            can_bank_export: "can_bank_export" in request ? Boolean(request.can_bank_export) : false,
             location_code: request.location_code,
             location_name: request.location_name ?? null,
             amount: request.amount,

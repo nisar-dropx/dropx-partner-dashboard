@@ -1,3 +1,4 @@
+import { authCookieScope, authStorageCookieKey } from "./auth-cookie-scope";
 import { cookies, headers } from "next/headers";
 import type { NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
@@ -32,14 +33,6 @@ function decodeCookieValue(value: string) {
   return new TextDecoder().decode(bytes);
 }
 
-function cookieDomain() {
-  const host = headers().get("x-forwarded-host")?.split(":")[0].toLowerCase() ??
-    headers().get("host")?.split(":")[0].toLowerCase() ??
-    "";
-
-  return host.endsWith("dropxlogistics.com") ? ".dropxlogistics.com" : undefined;
-}
-
 export function createServerSupabaseClient(response?: NextResponse, forceOpsStorage?: boolean) {
   if (!supabaseUrl || !supabaseAuthKey) return null;
 
@@ -47,14 +40,9 @@ export function createServerSupabaseClient(response?: NextResponse, forceOpsStor
   const host = headers().get("x-forwarded-host")?.split(":")[0].toLowerCase() ??
     headers().get("host")?.split(":")[0].toLowerCase() ??
     "";
-  const hasOpsSessionCookie = Boolean(
-    cookieStore.get("dropx-ops-auth-v3")?.value ||
-    cookieStore.get("dropx-ops-auth-v3.0")?.value
-  );
-  const useOpsStorage = forceOpsStorage ??
-    (host === "ops.dropxlogistics.com" || hasOpsSessionCookie);
+  const { useOpsStorage, sharedDomain, verifierHost } = authCookieScope(host, forceOpsStorage);
   const cookieOptions = {
-    ...(useOpsStorage ? {} : { domain: cookieDomain() }),
+    ...(useOpsStorage ? {} : { domain: sharedDomain }),
     httpOnly: true,
     sameSite: "lax" as const,
     secure: process.env.NODE_ENV === "production",
@@ -113,9 +101,10 @@ export function createServerSupabaseClient(response?: NextResponse, forceOpsStor
       detectSessionInUrl: false,
       persistSession: true,
       storage: {
-        getItem: getStoredValue,
-        setItem: setStoredValue,
-        removeItem: clearStoredValue
+        getItem: (key) => getStoredValue(authStorageCookieKey(key, verifierHost))
+          ?? (forceOpsStorage === false && host === "dashboard.dropxlogistics.com" && key.endsWith("-code-verifier") ? getStoredValue(key) : null),
+        setItem: (key, value) => setStoredValue(authStorageCookieKey(key, verifierHost), value),
+        removeItem: (key) => clearStoredValue(authStorageCookieKey(key, verifierHost))
       }
     },
     global: {
