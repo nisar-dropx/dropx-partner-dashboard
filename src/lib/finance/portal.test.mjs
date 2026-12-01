@@ -101,6 +101,7 @@ test("Finance sign-in keeps authenticated and new sessions on the Finance surfac
     "@/components/finance-install": { FinanceInstall: () => null }
   });
   const page = compile("../../app/login/page.tsx", {
+    "@/lib/auth-login-error": compile("../auth-login-error.ts"),
     ...rootMocks,
     "next/headers": { headers: () => new Headers({ host: "fin.dropxlogistics.com" }) },
     "@/components/document-title": { DocumentTitle: () => null },

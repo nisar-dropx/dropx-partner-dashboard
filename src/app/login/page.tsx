@@ -1,3 +1,4 @@
+import { friendlyAuthLoginError } from "@/lib/auth-login-error";
 import { FinanceLoginPanel } from "@/components/finance-login-panel";
 import { redirect } from "next/navigation";
 import { headers } from "next/headers";
@@ -75,7 +76,7 @@ export default async function LoginPage({ searchParams }: LoginPageProps) {
       : "/unauthorized?page=dashboard_portal&reason=access");
   }
 
-  const message = searchParams?.error ?? searchParams?.reason;
+  const message = friendlyAuthLoginError(searchParams?.error ?? searchParams?.reason);
 
   if (isOpsHost) {
     return (

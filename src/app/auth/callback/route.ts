@@ -1,3 +1,4 @@
+import { friendlyAuthLoginError } from "@/lib/auth-login-error";
 import { NextRequest, NextResponse } from "next/server";
 import { ensureAccessPages } from "@/lib/access-pages";
 import { createOpsAuthTransfer } from "@/lib/ops-auth-transfer";
@@ -203,8 +204,8 @@ export async function GET(request: NextRequest) {
   const errorDescription = request.nextUrl.searchParams.get("error_description");
   const loginUrl = new URL("/login", request.url);
   const callbackResponse = NextResponse.redirect(new URL("/dashboard", request.url));
-  const returnToOps = request.cookies.get("dropx_ops_auth_return")?.value === "1";
-  const supabase = createServerSupabaseClient(callbackResponse);
+  const returnToOps = request.nextUrl.hostname === "dashboard.dropxlogistics.com" && request.cookies.get("dropx_ops_auth_return")?.value === "1";
+  const supabase = createServerSupabaseClient(callbackResponse, returnToOps ? false : undefined);
 
   try {
     if (!code) {
@@ -219,7 +220,7 @@ export async function GET(request: NextRequest) {
 
     const { data, error } = await supabase.auth.exchangeCodeForSession(code);
     if (error || !data.user?.email) {
-      loginUrl.searchParams.set("error", error?.message ?? "Google login could not be completed.");
+      loginUrl.searchParams.set("error", friendlyAuthLoginError(error?.message) || "Google login could not be completed.");
       return NextResponse.redirect(loginUrl);
     }
 

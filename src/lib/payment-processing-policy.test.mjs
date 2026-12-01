@@ -21,3 +21,10 @@ test('resubmission awaiting approval cannot enter processing, even for an owner'
     assert.equal(canProcessPayment(scope,{...request,status:'resubmitted',approval_status},true),false);
   }
 });
+
+test('an approval label never bypasses a pending workflow',()=>{
+ for(const approval_status of ['APPROVED','FINAL_APPROVED','OPERATIONS_RM_APPROVED']) assert.equal(canProcessPayment(scope,{...request,status:'pending',approval_status},true),false);
+});
+test('approved and partial processing states remain eligible',()=>{
+ for(const status of ['approved','processing','owner_approved']) assert.equal(canProcessPayment(scope,{...request,status},false),true);
+});

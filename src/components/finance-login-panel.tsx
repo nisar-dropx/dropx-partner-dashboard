@@ -1,4 +1,3 @@
-import { signInWithGoogle } from "@/app/login/actions";
 import { SubmitButton } from "@/components/submit-button";
 import { FinanceBrand } from "@/components/finance-brand";
 import { FinanceInstall } from "@/components/finance-install";
@@ -16,7 +15,7 @@ export function FinanceLoginPanel({ message, nextPath }: { message?: string; nex
       <span className="finance-kicker">WELCOME BACK</span><h2>Your finance desk.<br />Ready when you are.</h2>
       <p>Sign in with your authorised Google account.</p>
       {message && <div className="login-error" role="alert">{message}</div>}
-      <form className="google-signin-form" action={signInWithGoogle}>
+      <form className="google-signin-form" action="/auth/google" method="get">
         <input name="next" type="hidden" value={nextPath} />
         <SubmitButton className="google-asset-button" pendingText="Opening Google"><img className="google-signin-asset" src="/google-signin-light.svg" alt="Sign in with Google" /></SubmitButton>
       </form>
