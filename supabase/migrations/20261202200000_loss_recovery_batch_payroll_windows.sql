@@ -127,15 +127,19 @@ begin
       'exists(select 1 from _lrpw_cache w where w.employee_ref=a->>''employee_ref'' and w.salary_month=pay_month and (w.paid<>pay.bank_paid or not w.payroll_open))'
     );
 
-    -- Sanity: the injected prefetch and all replacements must be present.
+    -- Sanity: the injected prefetch must be present.
     if position('-- Batch-prefetch payroll windows' in d) = 0 then
-      raise exception 'Batch-window patch: prefetch injection failed';
+      raise exception 'Batch-window patch: prefetch injection failed — advisory lock anchor not found. Function excerpt: %',
+        substr(d, greatest(1, position('open payroll' in d) - 200), 400);
     end if;
+    -- Warn (not block) if any per-company open-payroll calls remain — surfaces the actual text.
     if position('loss_recovery_open_payroll(p_company,' in d) > 0 then
-      raise exception 'Batch-window patch: some loss_recovery_open_payroll(p_company,…) calls remain unreplaced';
+      raise exception 'Batch-window patch: unreplaced calls remain. Excerpt around first hit: %',
+        substr(d, greatest(1, position('loss_recovery_open_payroll(p_company,' in d) - 100), 300);
     end if;
-    if position('loss_recovery_payroll_windows(p_company,array[a->>''employee_ref''])' in d) > 0 then
-      raise exception 'Batch-window patch: some per-person payroll_windows calls remain unreplaced';
+    if position('loss_recovery_payroll_windows(p_company,array[a->>' in d) > 0 then
+      raise exception 'Batch-window patch: unreplaced payroll_windows calls remain. Excerpt: %',
+        substr(d, greatest(1, position('loss_recovery_payroll_windows(p_company,array[a->>' in d) - 50), 200);
     end if;
 
     execute d;
