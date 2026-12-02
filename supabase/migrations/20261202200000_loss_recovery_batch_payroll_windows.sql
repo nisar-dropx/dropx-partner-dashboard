@@ -81,7 +81,7 @@ begin
     end if;
 
     -- Require the open-payroll patch to be present before we touch the function.
-    if position(anchor_lock in d) = 0 then
+    if position('-- Unpaid open payroll:' in d) = 0 then
       raise exception 'save_nl_recovery is missing the open-payroll patch; refusing to apply batch-window patch';
     end if;
 
