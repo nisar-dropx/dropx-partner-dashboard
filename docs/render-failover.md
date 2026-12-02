@@ -97,8 +97,8 @@ To see how a decision looks without waiting for real usage, run `check` with a s
 - Standby env vars are copied at provisioning. After changing an env var on A, re-run `provision --yes`
   (adds only missing keys) or set it on B in the dashboard. The bot's token is always refreshed at cutover.
 - Consumers that keep a fixed worker URL: the portal (follows `worker_url`), OCR (follows the published
-  `ocr_url`, else `REPORT_IMAGE_OCR_URL`), the site summary extension (asks `/api/report-bot/worker/endpoint`,
-  falls back to its configured URL). `lock-alert.ps1`, `workers/dark-store-ppi/.env`,
+  `ocr_url`, else `REPORT_IMAGE_OCR_URL`), the site summary extension and `lock-alert.ps1` (both ask
+  `/api/report-bot/worker/endpoint` and fall back to their configured URL). `workers/dark-store-ppi/.env`,
   `workers/amazon-scc-playwright/.env.station-summary` and the `dropx-datoms-alerts` Cloudflare secret
   `REPORT_BOT_URL` still hold a fixed address; update them after a switch (or give them the same lookup).
 - Only one WhatsApp session can exist. Never run the bot on Railway/locally while Render has it.

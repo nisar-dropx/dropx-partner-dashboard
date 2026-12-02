@@ -215,27 +215,46 @@ async function captureTabScreenshot(tabId) {
 }
 
 // ── WhatsApp send ──────────────────────────────────────────────────────────────
-// The Report Bot worker can move between hosting accounts, so ask the portal where it is now
-// (cached 5 minutes) and fall back to CONFIG.WA_URL if the portal cannot be reached.
+// The Report Bot worker can move between hosting accounts (Railway / Render A / Render B),
+// so ask the portal where it is now (cached 5 minutes) and fall back to CONFIG.WA_URL only
+// if the portal cannot be reached.
 let waUrlCache = { url: null, at: 0 };
-async function resolveWaUrl() {
-  if (waUrlCache.url && Date.now() - waUrlCache.at < 5 * 60_000) return waUrlCache.url;
+
+function normalizeBaseUrl(url) {
+  return typeof url === "string" ? url.trim().replace(/\/+$/, "") : "";
+}
+
+async function fetchWithTimeout(url, options, timeoutMs) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const portal = (CONFIG.PORTAL_URL || "https://ops.dropxlogistics.com").replace(/\/+$/, "");
-    const r = await fetch(`${portal}/api/report-bot/worker/endpoint`, {
+    return await fetch(url, { ...options, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function resolveWaUrl(forceRefresh = false) {
+  if (!forceRefresh && waUrlCache.url && Date.now() - waUrlCache.at < 5 * 60_000) {
+    return waUrlCache.url;
+  }
+  try {
+    const portal = normalizeBaseUrl(CONFIG.PORTAL_URL || "https://ops.dropxlogistics.com");
+    const r = await fetchWithTimeout(`${portal}/api/report-bot/worker/endpoint`, {
       headers: { "Authorization": `Bearer ${CONFIG.WA_TOKEN}` },
       cache: "no-store",
-      signal: AbortSignal.timeout(6000),
-    });
+    }, 6000);
     if (r.ok) {
       const { worker_url: url } = await r.json();
-      if (typeof url === "string" && url.startsWith("https://")) {
-        waUrlCache = { url: url.replace(/\/+$/, ""), at: Date.now() };
-        return waUrlCache.url;
+      const clean = normalizeBaseUrl(url);
+      if (/^https:\/\/[^/\s]+/i.test(clean)) {
+        if (waUrlCache.url !== clean) addLog(`🔗 Worker URL → ${clean}`);
+        waUrlCache = { url: clean, at: Date.now() };
+        return clean;
       }
     }
-  } catch { /* use the configured address */ }
-  return CONFIG.WA_URL;
+  } catch { /* fall back to the configured address */ }
+  return normalizeBaseUrl(CONFIG.WA_URL);
 }
 
 async function sendWhatsApp(stationCode, breachingRows, { overrideGroup, tabId } = {}) {
@@ -282,23 +301,28 @@ async function sendWhatsApp(stationCode, breachingRows, { overrideGroup, tabId }
   const clientRef = `ssmon_${stationCode}_${windowId}`;
 
   const sendBody = JSON.stringify({ client_ref: clientRef, to, image_base64: imageBase64, mime: "image/png", caption });
-  const postSend = async () => fetch(`${await resolveWaUrl()}/send`, {
+  const postSend = async (url) => fetchWithTimeout(`${url}/send`, {
     method: "POST",
     headers: { "Authorization": `Bearer ${CONFIG.WA_TOKEN}`, "Content-Type": "application/json" },
     body: sendBody,
-  });
+  }, 20_000);
+
+  let usedUrl = await resolveWaUrl(false);
   let r;
   try {
-    r = await postSend();
-  } catch (e) {
-    // Worker host unreachable: it may have just moved (Render account failover). Ask the portal
-    // for the current address and try once more; the same client_ref keeps the retry from duplicating.
+    r = await postSend(usedUrl);
+  } catch {
+    // Worker host unreachable or timed out: it may have just moved. Ask the portal for the
+    // current address and try once more; the same client_ref keeps the retry from duplicating.
     waUrlCache = { url: null, at: 0 };
-    r = await postSend();
+    usedUrl = await resolveWaUrl(true);
+    r = await postSend(usedUrl);
   }
-  if ([502, 503, 504].includes(r.status)) {
+  if ([404, 502, 503, 504].includes(r.status)) {
     waUrlCache = { url: null, at: 0 };
-    r = await postSend();
+    const refreshedUrl = await resolveWaUrl(true);
+    if (refreshedUrl !== usedUrl) addLog(`↻ Retrying send via ${refreshedUrl}`);
+    r = await postSend(refreshedUrl);
   }
   if (!r.ok) {
     const body = await r.text();

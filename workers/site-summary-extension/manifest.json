@@ -11,8 +11,9 @@
     "alarms",
     "<all_urls>",
     "https://eu.store-management.f3.amazon.dev/*",
-    "https://dropx-report-bot.onrender.com/*",
-    "https://dropx-report-bot-production.up.railway.app/*"
+    "https://ops.dropxlogistics.com/*",
+    "https://*.onrender.com/*",
+    "https://*.up.railway.app/*"
   ],
 
   "background": {

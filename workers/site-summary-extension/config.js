@@ -2,7 +2,12 @@
 // Edit this file to change settings.
 
 const CONFIG = {
-  // Report Bot worker endpoint + token — fill in config.local.js (not committed)
+  // DropX portal URL — the extension asks /api/report-bot/worker/endpoint for the live
+  // Report Bot worker URL (cached 5 min) so moving between Railway / Render needs no edit.
+  PORTAL_URL: "https://ops.dropxlogistics.com",
+
+  // Fallback Report Bot worker URL (used only if PORTAL_URL is temporarily unreachable)
+  // + bearer token (set WA_TOKEN in config.local.js, not committed).
   WA_URL:   "https://dropx-report-bot-production.up.railway.app",
   WA_TOKEN: "",   // set in config.local.js
 
