@@ -254,15 +254,23 @@ export async function POST(request: Request) {
         (allocation: { employee_ref?: unknown }) =>
           !String(allocation?.employee_ref ?? "").startsWith("workforce:"),
       );
-      return reply(
-        {
-          error:
-            result.error.code === "P0001"
-              ? privacySafeRecoveryError(result.error.message, includesPeopleProfile)
-              : "Recovery could not be saved. Refresh and try again.",
-        },
-        409,
-      );
+      console.error("[recovery/save] RPC error", {
+        code: result.error.code,
+        message: result.error.message,
+        details: result.error.details,
+        hint: result.error.hint,
+        company: scope.company,
+        month: body.month,
+        case_key: caseKey,
+        outcome: body.outcome,
+      });
+      const isUserRaised = result.error.code === "P0001";
+      const errorMessage = isUserRaised
+        ? privacySafeRecoveryError(result.error.message, includesPeopleProfile)
+        : result.error.message && !/(salary|payable|gross|net pay|take-home)/i.test(result.error.message)
+          ? result.error.message
+          : "Recovery could not be saved. Refresh and try again.";
+      return reply({ error: errorMessage }, 409);
     }
     const payroll_sync = await refreshLossPayroll(scope.company);
     const lifecycle = await supabaseAdmin!
