@@ -1308,10 +1308,36 @@ export async function decideOpsRoster(input: { planId: string; stepId: string; d
         .eq("status", "waiting")
         .order("stage_no");
       if (waiting.error) throw new Error(waiting.error.message);
+
+      // Build the set of users who have already approved this plan (in this round).
+      const alreadyApprovedSteps = await db().from("hr_roster_approval_steps")
+        .select("approver_user_id")
+        .eq("company_id", companyId)
+        .eq("plan_id", input.planId)
+        .eq("status", "approved")
+        .not("approver_user_id", "is", null);
+      if (alreadyApprovedSteps.error) throw new Error(alreadyApprovedSteps.error.message);
+      const alreadyApprovedUserIds = new Set(
+        (alreadyApprovedSteps.data ?? []).map((s) => s.approver_user_id).filter((id): id is string => Boolean(id))
+      );
+      // Also include the current actor (they just approved step.id above).
+      if (authorization.userId) alreadyApprovedUserIds.add(authorization.userId);
+
       let activated: { id: string; approver_user_id: string | null } | null = null;
       for (const nextStep of waiting.data ?? []) {
         const isHr = nextStep.stage_type === "hr" || !nextStep.approver_user_id;
         if (!isHr) {
+          // Skip this step if its named approver has already approved an earlier stage.
+          if (nextStep.approver_user_id && alreadyApprovedUserIds.has(nextStep.approver_user_id)) {
+            const skippedDuplicate = await db().from("hr_roster_approval_steps").update({
+              status: "skipped",
+              decision_note: "Approver already approved an earlier stage — skipped to avoid duplicate approval",
+              decided_at: now,
+              updated_at: now
+            }).eq("company_id", companyId).eq("id", nextStep.id).eq("status", "waiting");
+            if (skippedDuplicate.error) throw new Error(skippedDuplicate.error.message);
+            continue;
+          }
           const profile = await db().from("profiles").select("id,is_active").eq("id", nextStep.approver_user_id).maybeSingle();
           if (profile.error) throw new Error(profile.error.message);
           if (!profile.data?.is_active) {
