@@ -1,3 +1,4 @@
+import {ageingBucketLabel,ageingReportTable,ageingReportCellStyle} from './lm-ageing-report';
 import {dsrColumns,dsrGrandTotal,dsrReportRow,dsrReportNote} from './lm-dsr-summary';
 import {deliverDispatchOutputs} from './lm-dispatch-delivery';
 import {quietScrub} from './lm-scrub-quiet';
@@ -259,12 +260,6 @@ export async function livePerformanceOutputs(route:Route,digest:EodDigest,scopeL
   return {outputs,snapshot:{rows:snapshotRows,asOf:digest.asOf}};
 }
 
-function ageingBucketLabel(bucket:string) {
-  if(bucket==="1") return "1 day";
-  if(bucket==="14+") return "15+ days";
-  return `${bucket} days`;
-}
-
 function ageingDays(day:string,edd:string) {
   const report=Date.parse(`${day}T00:00:00+05:30`), due=Date.parse(`${edd}T00:00:00+05:30`);
   return Number.isFinite(report)&&Number.isFinite(due)?Math.max(0,Math.floor((report-due)/86400000)):null;
@@ -272,20 +267,20 @@ function ageingDays(day:string,edd:string) {
 
 async function ageingOutputs(route:Route,digest:AgeingDigest,scopeLabel:string,day:string):Promise<{outputs:SendOutput[];snapshot:DispatchSnapshot}> {
   const dateLabel=new Date(`${day}T00:00:00+05:30`).toLocaleDateString("en-GB",{day:"numeric",month:"short",year:"numeric",timeZone:"Asia/Kolkata"});
-  const formats=route.formats?.length?route.formats:[route.format];
+  const formats=route.formats?.length?route.formats:[route.format==="table"?"text":route.format];
   const totals=digest.dayBuckets.map(bucket=>{
     const cells=digest.byStation.map(row=>row.byDay[bucket]||{count:0,amount:0});
     return {bucket,count:cells.reduce((sum,cell)=>sum+cell.count,0),amount:cells.reduce((sum,cell)=>sum+cell.amount,0)};
   });
   const grand={count:totals.reduce((sum,row)=>sum+row.count,0),amount:totals.reduce((sum,row)=>sum+row.amount,0)};
-  const title=`Ageing · ${new Date(day+'T00:00:00+05:30').toLocaleDateString('en-GB',{timeZone:'Asia/Kolkata',day:'numeric',month:'short'})} · ${new Date(digest.asOf).toLocaleTimeString('en-IN',{timeZone:'Asia/Kolkata',hour:'2-digit',minute:'2-digit'})} IST`;
-  const stationRows=digest.byStation.slice().sort((a,b)=>b.total.amount-a.total.amount||a.stationCode.localeCompare(b.stationCode)).map(row=>[row.stationCode,row.total.count,Math.round(row.total.amount*100)/100]);
-  stationRows.push(['Grand total',grand.count,Math.round(grand.amount*100)/100]);
-  const summaryRows:[string,string|number][]=digest.byStation.map(row=>[row.stationCode,`${row.total.count} TIDs · ₹${row.total.amount.toLocaleString('en-IN')}`]);
+  const title=`Ageing · ${scopeLabel} · ${new Date(day+'T00:00:00+05:30').toLocaleDateString('en-GB',{timeZone:'Asia/Kolkata',day:'numeric',month:'short'})} · ${new Date(digest.asOf).toLocaleTimeString('en-IN',{timeZone:'Asia/Kolkata',hour:'2-digit',minute:'2-digit'})} IST`;
+  const table=ageingReportTable(digest);
+  const mentions=(route.mentions||[]).map(number=>number+"@s.whatsapp.net");
+  const tags=(route.mentions||[]).map(number=>`@${number}`).join(" ");
   const outputs:SendOutput[]=[];
   const missing=digest.missingStations.length?`Coverage pending: ${digest.missingStations.join(", ")}`:"";
-  if(formats.includes("photo")) outputs.push({key:"photo",body:{image_base64:await reportPngBase64(await tableReportSvg(title,['Station','TIDs','Value ₹'],stationRows,[],()=>null)),mime:"image/png",caption:[`*${title}*`,missing].filter(Boolean).join("\n")}});
-  if(formats.includes("text")) outputs.push({key:"text_001",body:{text:[`*${title}*`,...summaryRows.map(([label,value])=>`${label}: ${value}`),missing].filter(Boolean).join("\n")}});
+  if(formats.includes("photo")) outputs.push({key:"photo",body:{image_base64:await reportPngBase64(await tableReportSvg(title,table.columns,table.rows,[],()=>null,0,true,ageingReportCellStyle)),mime:"image/png",caption:[`*${title}*`,missing,tags].filter(Boolean).join("\n"),...(mentions.length?{mentions}:{})}});
+  if(formats.includes("text")) splitText([`*${title}*`,...table.lines,missing,tags].filter(Boolean)).forEach((text,index)=>outputs.push({key:`text_${String(index+1).padStart(3,"0")}`,body:{text,...(index===0&&mentions.length?{mentions}:{})}}));
   if(formats.includes("excel")) {
     const dayRows=digest.byStation.map(row=>({Station:row.stationCode,...Object.fromEntries(digest.dayBuckets.flatMap(bucket=>[[`${ageingBucketLabel(bucket)} TIDs`,row.byDay[bucket]?.count||0],[`${ageingBucketLabel(bucket)} value`,row.byDay[bucket]?.amount||0]])),"Total TIDs":row.total.count,"Total value":row.total.amount}));
     dayRows.push({Station:"Grand total",...Object.fromEntries(totals.flatMap(row=>[[`${ageingBucketLabel(row.bucket)} TIDs`,row.count],[`${ageingBucketLabel(row.bucket)} value`,row.amount]])),"Total TIDs":grand.count,"Total value":grand.amount});
@@ -501,16 +496,19 @@ export async function dispatchLastMile(settings: ReportBotSettings, deadline: nu
             outputs=live.outputs; sentSnapshot=live.snapshot;
             detail=`${scopeLabel} · ${sources.length} source station(s) · Live ${dispatchReports[route.report]}`;
           }
-        } else if (route.report==="ageing" && (route.scope_type==="region" || sources.length>1)) {
-          const digest=await loadAgeingDigest(sources.map(row=>row.station_code),day);
+        } else if (route.report==="ageing") {
+          const ageingFormats=route.formats?.length?route.formats:[route.format];
+          const digest=await loadAgeingDigest(sources.map(row=>row.station_code),day,ageingFormats.includes("excel"));
           const pending=digest.byStation.some(row=>row.total.count>0||row.total.amount>0);
           if(!route.pending_only||pending||digest.missingStations.length) {
             const scopeLabel=route.scope_type==="region"
               ? (route.source_region_codes||[]).join(", ")
-              : route.group.group_name||sources.map(row=>row.station_code).join(", ");
-            const regional=await ageingOutputs(route,digest,scopeLabel,day);
+              : sources.length===1?sources[0].station_code:[...new Set(sources.map(row=>String(row.state||row.region||"")))].filter(Boolean).join(", ")||route.group.group_name||sources.map(row=>row.station_code).join(", ");
+            const pendingCodes=new Set(digest.byStation.filter(row=>row.total.count>0||row.total.amount>0).map(row=>row.stationCode));
+            const mentions=await resolveRouteMentionNumbers(company,sources.filter(row=>pendingCodes.has(row.station_code)),route,day);
+            const regional=await ageingOutputs({...route,mentions},digest,scopeLabel,day);
             outputs=regional.outputs; sentSnapshot=regional.snapshot;
-            detail=`${scopeLabel} · ${sources.length} source station(s) · Ageing summary + row-level Excel`;
+            detail=`${scopeLabel} · ${sources.length} source station(s) · Ageing bucket breakdown`;
           }
         } else {
           const reports=await Promise.all(sources.map(source=>codRuntime.memo(`report:${route.report}:${source.id}`,()=>loadDispatchReport(route.report,company,source.id,source.report_code || source.station_code,day))));

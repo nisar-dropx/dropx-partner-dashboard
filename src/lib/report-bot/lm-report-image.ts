@@ -99,7 +99,7 @@ export async function summaryReportSvg(title: string, rows: [string, string | nu
 
 }
 
-export async function tableReportSvg(title: string, columns: string[], rows: Array<Array<string | number>>, percentageColumn: string | readonly string[], percentageStyle: (value: string | number) => CellStyle, minimumWidth=0, compact=true) {
+export async function tableReportSvg(title: string, columns: string[], rows: Array<Array<string | number>>, percentageColumn: string | readonly string[], percentageStyle: (value: string | number) => CellStyle, minimumWidth=0, compact=true, cellStyle?: (column:string,value:string|number)=>CellStyle) {
   if (!columns.length) throw new Error("Report image requires columns");
   const available = await fonts();
   const text = (value: string | number, options: TextOptions) => outlinedText(available, value, options);
@@ -144,8 +144,8 @@ export async function tableReportSvg(title: string, columns: string[], rows: Arr
       const value = row[columnIndex] ?? "—";
       const y = titleHeight + headerHeight + rowHeight * rowIndex;
       const denominator = Number(row[columns.findIndex(c => ["Assigned", "Scheduled", "Verified total"].includes(c))]) || 0;
-      const style = (!total || compact) && percentageColumns.includes(column) ? percentageStyle(value)
-        : compact && !total ? reportMetricStyle(column, value, denominator) : null;
+      const style = (!total && cellStyle?.(column,value)) || ((!total || compact) && percentageColumns.includes(column) ? percentageStyle(value)
+        : compact && !total ? reportMetricStyle(column, value, denominator) : null);
       return rect(left[columnIndex], y, widths[columnIndex], rowHeight, style?.background || (total ? palette.soft : rowIndex % 2 ? palette.stripe : "#fff")) +
         (compact && !total && stockColumns[columnIndex] && Number(value) > 0 && stockMaxima[columnIndex] > 0
           ? `<g data-stock-bar="true">${rect(left[columnIndex]+3, y+rowHeight-4, (widths[columnIndex]-6)*Number(value)/stockMaxima[columnIndex], 3, /physical/i.test(column) ? "#db2777" : "#d97706")}</g>` : "") +

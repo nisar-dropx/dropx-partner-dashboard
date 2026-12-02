@@ -210,7 +210,7 @@ function addAgeingCells(cells:AgeingCell[]) {
 
 /** Regional ageing uses the verified Station Board summary for TID/value
  * buckets and the worker's BoardAgeing rows for the row-level workbook. */
-export async function loadAgeingDigest(stationCodes:string[],day:string):Promise<AgeingDigest> {
+export async function loadAgeingDigest(stationCodes:string[],day:string,withTracking=true):Promise<AgeingDigest> {
   const requested=[...new Set(stationCodes.map(code=>code.trim().toUpperCase()).filter(Boolean))];
   if(!requested.length) throw new Error("No active source stations are configured.");
   const network=await fetchLoadFlashBoard(day,requested);
@@ -225,7 +225,7 @@ export async function loadAgeingDigest(stationCodes:string[],day:string):Promise
     const byWeek=Object.fromEntries(weekBuckets.map(bucket=>[bucket,station.board.ageingByWeek?.[bucket]||{count:0,amount:0}])) as Record<string,AgeingCell>;
     return {stationCode:station.stationCode,byDay,byWeek,total:addAgeingCells(Object.values(byDay))};
   });
-  const flash=await fetchLoadFlashTracking(day,stations.map(row=>row.stationCode),{buckets:[BOARD_TID.AGEING]});
+  const flash=withTracking?await fetchLoadFlashTracking(day,stations.map(row=>row.stationCode),{buckets:[BOARD_TID.AGEING]}):[];
   const trackingIds=mapBoardTidExportRows(flash.filter(row=>allowed.has(row.stationCode)),"ageing");
   return {asOf:stamps.sort()[0]||network.asOf,missingStations,dayBuckets:[...AGEING_DAY_BUCKETS],weekBuckets,byStation,trackingIds};
 }

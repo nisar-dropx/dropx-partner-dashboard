@@ -20,3 +20,18 @@ Tables use React reconciliation to reorder rows, not DOM manipulation. Existing 
 ## Redispute Tracking
 
 Station, Cluster / AOM, Region and Station update filters use the authorised loss station scope. Workflow chips remain independent: active, awaiting station, awaiting review, ticket follow-up and closed/disabled. Counts and value follow filters. Header sorting and Excel use every matching result, before pagination. Exports include shipment value, separate station/ownership fields, reason, description, Cloak ticket ID, evidence URLs, vendor ticket, follow-up and update details. No workflow/approval permissions or deduction behaviour changed.
+
+### Scheduled ageing group reports
+
+Ageing images and text show every scoped station with five non-overlapping count
+columns: 1 day, 2–3 days, 4–7 days, 8–14 days and 15+ days. The source key `14+`
+means older than 14 days. Rows sort by total value descending and finish with
+bucket counts, total TIDs and total rupee value across the included stations.
+Nonzero older buckets have progressively stronger warning colours; zeros stay
+neutral. Existing route groups, times, pending-only rules and Excel formats are
+unchanged. Excel retains per-bucket values, available week summaries and TIDs.
+Single-station routes use the same layout. Missing source stations remain
+explicitly identified in the caption; photo-only routes do not fetch TID rows.
+
+Validation: `pnpm test:report-bot` includes bucket reconciliation, complete image
+rendering, colour scope and optional tracking-detail loading tests.
