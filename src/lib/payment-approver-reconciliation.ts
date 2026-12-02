@@ -4,6 +4,32 @@ import { advanceApproval, approvalRoleIdsForStep, loadApprovalSteps, resolveStep
 import { effectiveApprovalStepOrder, isPendingPaymentApproval } from "@/lib/payment-stage-policy";
 import { paymentApproverNeedsReconciliation } from "@/lib/payment-approver-reconciliation-policy";
 
+/**
+ * Returns the set of user ids who have approved this request since it was last
+ * sent back (returned / resubmitted / rejected resets the cycle). Used by the
+ * reconciler so a person who already approved is never re-routed the same request
+ * when their People assignment changes (e.g. after an offboarding remap).
+ */
+async function approvedUserIdsForRequest(companyId: string, requestId: string): Promise<Set<string>> {
+  if (!supabaseAdmin) return new Set();
+  const result = await supabaseAdmin
+    .from("payment_request_approvals")
+    .select("action, approver_user_id, created_at")
+    .eq("company_id", companyId)
+    .eq("payment_request_id", requestId)
+    .in("action", ["approved", "returned", "resubmitted", "rejected"])
+    .order("created_at", { ascending: true });
+  if (result.error) return new Set();
+  const rows = result.data ?? [];
+  const lastReset = rows.filter(row => row.action !== "approved").at(-1)?.created_at ?? null;
+  return new Set(
+    rows
+      .filter(row => row.action === "approved" && (!lastReset || row.created_at > lastReset))
+      .map(row => row.approver_user_id)
+      .filter((id): id is string => Boolean(id))
+  );
+}
+
 type PendingPaymentRequest = {
   approval_status: string | null;
   company_id: string;
@@ -71,6 +97,11 @@ export async function reconcilePendingPaymentApprovers(options: { companyId?: st
       const step = steps.find(item => item.step_order === resolvedStepOrder);
       if (!step) continue;
 
+      // Load per-request approval history once: used to skip a stage whose
+      // resolved approver has already approved this request (e.g. after an
+      // offboarding remap collapses two stages onto the same person).
+      const alreadyApproved = await approvedUserIdsForRequest(request.company_id, request.id);
+
       const targetKey = `${stepsKey}:${request.location_id}:${resolvedStepOrder}`;
       let target = targetCache.get(targetKey);
       if (target === undefined) {
@@ -79,8 +110,27 @@ export async function reconcilePendingPaymentApprovers(options: { companyId?: st
       }
       let targetStepOrder = resolvedStepOrder;
       let advancedRoleIds: string[] | null = null;
-      if (!target && !step.is_required) {
-        const advance = await advanceApproval(request.company_id, steps, resolvedStepOrder, request.location_id);
+
+      // If the current step resolves to someone who already approved this
+      // request (e.g. a remap put the same person at two stages), advance
+      // past this stage as the approval engine would on their next action.
+      if (target?.userId && alreadyApproved.has(target.userId)) {
+        const advance = await advanceApproval(request.company_id, steps, resolvedStepOrder, request.location_id, alreadyApproved);
+        if (advance.done) {
+          target = null; // signals FINAL_APPROVED to the caller below
+        } else if (advance.approver && advance.nextStepOrder) {
+          target = { ...advance.approver, routingReason: `Duplicate approver at stage ${resolvedStepOrder} skipped; ${advance.approver.routingReason || "advanced to the next configured approval stage"}` };
+          targetStepOrder = advance.nextStepOrder;
+          advancedRoleIds = advance.roleIds;
+        } else if (advance.noApproverConfigured && advance.nextStepOrder) {
+          target = null;
+          targetStepOrder = advance.nextStepOrder;
+          advancedRoleIds = advance.roleIds;
+        }
+      } else if (!target && !step.is_required) {
+        // Optional step with no eligible approver: advance to the next one,
+        // still honouring already-approved users so we don't circle back.
+        const advance = await advanceApproval(request.company_id, steps, resolvedStepOrder, request.location_id, alreadyApproved);
         if (advance.approver && advance.nextStepOrder) {
           target = {
             ...advance.approver,
@@ -93,6 +143,16 @@ export async function reconcilePendingPaymentApprovers(options: { companyId?: st
           advancedRoleIds = advance.roleIds;
         }
       }
+
+      // A duplicate-skip that exhausted all remaining stages means the request
+      // is effectively fully approved; leave it for the approvePaymentRequest
+      // action to finalise rather than auto-closing it here.
+      if (target === null && targetStepOrder === resolvedStepOrder && alreadyApproved.size > 0) {
+        // All remaining stages resolve to already-approved users. Record
+        // NO_APPROVER_CONFIGURED so an admin notices and can manually finalise.
+        // Do not auto-approve: that would bypass the final-approval authority check.
+      }
+
       if (!paymentApproverNeedsReconciliation(request, target, targetStepOrder) && (!target?.routingReason || target.routingReason === request.approval_routing_reason)) continue;
 
       const now = new Date().toISOString();

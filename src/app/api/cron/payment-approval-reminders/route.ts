@@ -5,6 +5,7 @@ import { isEddCronHost } from "@/lib/ops-pulse/edd-cron-scope";
 import { isPendingPaymentApproval } from "@/lib/payment-stage-policy";
 import { isPaymentProcessingStage } from "@/lib/payment-mail-delivery";
 import { reconcilePendingPaymentApprovers } from "@/lib/payment-approver-reconciliation";
+import { reconcilePendingRosterApprovers } from "@/lib/roster-approver-reconciliation";
 import { hasSubmittedPaymentDetails } from "@/lib/payment-details";
 
 export const dynamic = "force-dynamic";
@@ -44,7 +45,10 @@ async function processReminders(request: Request, catchUp: boolean) {
   // People is the routing source of truth. Repair still-pending assignments
   // before selecting reminder recipients so a manager change cannot leave an
   // old manager receiving mail while the current manager sees an empty inbox.
-  const reconciliation = await reconcilePendingPaymentApprovers();
+  const [reconciliation, rosterReconciliation] = await Promise.all([
+    reconcilePendingPaymentApprovers(),
+    reconcilePendingRosterApprovers()
+  ]);
   // Reference-only DAs must not block payments. Resolve paid/unmatched
   // recoveries when their authoritative provider mapping becomes available.
   const recovery = await supabaseAdmin.rpc("reconcile_adhoc_da_recoveries");
@@ -106,6 +110,6 @@ async function processReminders(request: Request, catchUp: boolean) {
     results.push({ requestId: item.requestId, sent: result.sent, ...(!result.sent ? { reason: result.reason } : {}) });
   }
 
-  console.info("Payment reminders completed", JSON.stringify({ sent, skipped, queued: queue.length, catchUp, reconciliation, results }));
-  return NextResponse.json({ sent, skipped, queued: queue.length, total: payments.length + detailRequests.length + processedRequests.length, reconciliation, recovery: recovery.error ? { error: recovery.error.message } : recovery.data, results });
+  console.info("Payment reminders completed", JSON.stringify({ sent, skipped, queued: queue.length, catchUp, reconciliation, rosterReconciliation, results }));
+  return NextResponse.json({ sent, skipped, queued: queue.length, total: payments.length + detailRequests.length + processedRequests.length, reconciliation, rosterReconciliation, recovery: recovery.error ? { error: recovery.error.message } : recovery.data, results });
 }
