@@ -1,30 +1,25 @@
 -- save_nl_recovery validates payroll windows, acquires an advisory lock, and
--- runs multiple salary/payout checks for each allocated person. With 7+ people
--- this can exceed Supabase's default statement_timeout. Set a 90-second timeout
--- on the function itself so the DB never kills a legitimately long save.
-do $$ declare f record; d text; patched boolean := false; begin
-  for f in select oid from pg_proc
-    where pronamespace = 'public'::regnamespace and proname = 'save_nl_recovery'
-  loop
-    -- Check if the function already has statement_timeout configured.
-    if exists(
-      select 1 from pg_proc p
-        join pg_proc_config pc on false  -- pg_proc_config does not exist; use proconfig
-      where false
-    ) then null; end if;
-    -- Use proconfig to check for an already-set statement_timeout.
-    if exists(
-      select 1 from pg_proc
-       where oid = f.oid
-         and proconfig @> array['statement_timeout=90s']
-    ) then patched := true; continue; end if;
-
-    d := pg_get_functiondef(f.oid);
-    -- The function header ends before the AS $$ body. ALTER FUNCTION is cleaner
-    -- than text-patching the CREATE statement for a GUC-only change.
-    execute format('ALTER FUNCTION public.save_nl_recovery(%s) SET statement_timeout = ''90s''',
-      pg_get_function_identity_arguments(f.oid));
-    patched := true;
-  end loop;
-  if not patched then raise exception 'save_nl_recovery not found'; end if;
+-- runs per-person salary/payout checks. With many allocatees this can exceed
+-- Supabase PostgREST's statement_timeout (enforced per-request at the pooler
+-- level; ALTER FUNCTION SET does not override it). The wrapper below raises
+-- the timeout for this one call inside a single DB transaction.
+--
+-- The route calls save_nl_recovery_with_timeout instead of save_nl_recovery.
+-- The underlying function and all its patches are unchanged.
+create or replace function public.save_nl_recovery_with_timeout(
+  p_company uuid, p_month text, p_case text, p_version int,
+  p_outcome text, p_mode text, p_allocations jsonb, p_remarks text,
+  p_actor uuid, p_name text, p_details jsonb, p_plan jsonb
+) returns jsonb language plpgsql security invoker set search_path=public as $$
+begin
+  -- Raise the statement timeout for this transaction only. PostgREST respects
+  -- SET LOCAL within a function body because it runs inside a transaction.
+  set local statement_timeout = '90s';
+  return public.save_nl_recovery(
+    p_company, p_month, p_case, p_version,
+    p_outcome, p_mode, p_allocations, p_remarks,
+    p_actor, p_name, p_details, p_plan
+  );
 end $$;
+revoke all on function public.save_nl_recovery_with_timeout(uuid,text,text,int,text,text,jsonb,text,uuid,text,jsonb,jsonb) from public,anon,authenticated;
+grant execute on function public.save_nl_recovery_with_timeout(uuid,text,text,int,text,text,jsonb,text,uuid,text,jsonb,jsonb) to service_role;

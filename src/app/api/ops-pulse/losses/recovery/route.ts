@@ -235,7 +235,7 @@ export async function POST(request: Request) {
       basis: rawPlan.basis === "months" || rawPlan.basis === "amount" ? rawPlan.basis : null,
       value: rawPlan.value == null ? null : String(rawPlan.value).trim().slice(0, 20),
     };
-    const result = await supabaseAdmin!.rpc("save_nl_recovery", {
+    const result = await supabaseAdmin!.rpc("save_nl_recovery_with_timeout", {
       p_company: scope.company,
       p_month: body.month,
       p_case: caseKey,
