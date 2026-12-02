@@ -18,7 +18,10 @@ export function lossWorkforcePayable(rows: Payout[], allowedStatuses: readonly s
     if (![row.netAmount, row.grossPayment, row.baseAmount, row.additions, row.deductions].every(value => value === 0)) return false;
     const method = row.paymentMethod?.trim().toUpperCase();
     if (method === "PER PACKET") return hasEarnedPay && row.status === "Awaiting production" && row.production === 0;
-    return method === "NIL" && ["Awaiting production", "No eligible attendance", "No eligible accrual"].includes(row.status);
+    // "No eligible accrual" / "No eligible attendance" mean the payout engine confirmed zero
+    // earnings — not a pending or uncalculated state. Accept them from any payment method.
+    if (["No eligible accrual", "No eligible attendance"].includes(row.status)) return true;
+    return method === "NIL" && row.status === "Awaiting production";
   };
   const blocked = rows.find(row => !readyForRecovery(row) && !verifiedZeroRow(row));
   if (blocked) {

@@ -51,6 +51,20 @@ test("NIL rows cannot hide money, missing mapping, or configuration failures", (
   assert.equal(lossWorkforcePayable([row(),nil(extra)],allowed).payable,null);
 });
 
+test("JGBA/KGQC-style zero accrual at a secondary station does not block earned pay at the home station", () => {
+  // A DA mapped at RPRN earns pay there but has a zero-accrual row at JGBA (any payment method).
+  // Before the fix this blocked recovery because "No eligible accrual" was only allowed on NIL rows.
+  const earned = row({status:"Ready for review", netAmount:768.06, grossPayment:768.06, location:"RPRN"});
+  const zeroAccrual = (extra={}) => ({...row({status:"No eligible accrual",netAmount:0,grossPayment:0,baseAmount:0,additions:0,deductions:0,mappingStatus:"Mapped",location:"JGBA"}), ...extra});
+  assert.equal(lossWorkforcePayable([earned, zeroAccrual()], allowed).payable, 768.06);
+  assert.equal(lossWorkforcePayable([zeroAccrual()], allowed).payable, 0);
+  // Non-zero amounts still block even with these statuses.
+  assert.equal(lossWorkforcePayable([earned, zeroAccrual({netAmount:1})], allowed).payable, null);
+  assert.equal(lossWorkforcePayable([earned, zeroAccrual({status:"No eligible attendance"})], allowed).payable, 768.06);
+  // Unmapped rows are not verified zeros.
+  assert.equal(lossWorkforcePayable([earned, zeroAccrual({mappingStatus:"Missing"})], allowed).payable, null);
+});
+
 test("idle per-packet station cannot block earned pay at another station", () => {
   const earned = row({status:"Ready for review", netAmount:3150, grossPayment:3200});
   const idle = nil({paymentMethod:"Per Packet", production:0});
