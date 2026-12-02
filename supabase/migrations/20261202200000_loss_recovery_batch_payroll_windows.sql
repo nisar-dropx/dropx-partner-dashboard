@@ -110,6 +110,11 @@ begin
       'loss_recovery_open_payroll(p_company,entry->>''employee_ref'',deduction)',
       'loss_recovery_open_payroll_cached(entry->>''employee_ref'',deduction)'
     );
+    -- Later patches use allocation->>'ref' instead of entry->>'employee_ref'
+    d := replace(d,
+      'loss_recovery_open_payroll(p_company,allocation->>''ref'',deduction)',
+      'loss_recovery_open_payroll_cached(allocation->>''ref'',deduction)'
+    );
     d := replace(d,
       'loss_recovery_open_payroll(p_company,a->>''employee_ref'',pay_month)',
       'loss_recovery_open_payroll_cached(a->>''employee_ref'',pay_month)'
