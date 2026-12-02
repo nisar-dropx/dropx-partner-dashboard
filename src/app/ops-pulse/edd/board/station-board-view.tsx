@@ -1322,7 +1322,7 @@ export function StationBoardView({ initial, stationNames = {}, clusters = [], in
         {isDotView(view) ? <small className={s.reportMeta}>EDD equals selected date · DOT = delivered ÷ eligible. At station includes returned parcels; dispatched and at-station counts can overlap.</small> : null}
         {isDotView(view) && dotMetadataPending > 0 ? <small className={s.reportMeta} role="status">{count(dotMetadataPending)} shipments have missing or unrecognised ship option / EDD. DOT includes confirmed eligible classes only.</small> : null}
         {dotUnavailable ? <small className={s.reportMeta} role="status">Eligible DOT inventory was not captured for this date. Refresh today to start tracking; historical gaps are shown as —.</small> : null}
-        {view === "ageing" ? <small className={s.reportMeta}>Day buckets currently show 4–7 days past promised only · higher pending value / count = red · lower = green · compared within selected filters. Each station counts only its own packages.</small> : null}
+        {view === "ageing" ? <small className={s.reportMeta}>Higher pending value / count = red · lower = green · compared within selected filters.</small> : null}
         {view === "edd" && eddMode === "today" ? <small className={s.reportMeta}>
           Prior-date EDD that was never attempted is an overdue miss and remains in Overall inventory. A shipment attempted earlier is excluded from this queue and should be handled through reattempt / HFR.
         </small> : null}

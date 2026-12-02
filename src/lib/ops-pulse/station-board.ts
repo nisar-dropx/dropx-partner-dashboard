@@ -53,11 +53,15 @@ export type StationBoardDaDsr = {
   dsrPct: number;
 };
 
-/** Condensed Ageing day buckets shown on the Station board (4–7 only for now). */
-export const AGEING_DAY_BUCKETS = ["4-7"] as const;
+/** Condensed Ageing day buckets (Ops pivot image). */
+export const AGEING_DAY_BUCKETS = ["1", "2-3", "4-7", "8-14", "14+"] as const;
 export type AgeingDayBucket = (typeof AGEING_DAY_BUCKETS)[number];
 export const AGEING_DAY_LABELS: Record<AgeingDayBucket, string> = {
+  "1": "1 Day",
+  "2-3": "2-3 Days",
   "4-7": "4-7 Days",
+  "8-14": "8-14 Days",
+  "14+": "14+ Days",
 };
 
 export type AgeingBucketCell = { count: number; amount: number };
@@ -238,7 +242,13 @@ export function sumDaDsr(rows: StationBoardDaDsr[]): {
 }
 
 function emptyAgeingByDay(): Record<AgeingDayBucket, AgeingBucketCell> {
-  return { "4-7": { count: 0, amount: 0 } };
+  return {
+    "1": { count: 0, amount: 0 },
+    "2-3": { count: 0, amount: 0 },
+    "4-7": { count: 0, amount: 0 },
+    "8-14": { count: 0, amount: 0 },
+    "14+": { count: 0, amount: 0 },
+  };
 }
 
 function parseAgeingCell(value: unknown): AgeingBucketCell {
