@@ -9,10 +9,12 @@ import {
   isTestingGroupName,
   shouldAutoCloseUnclearOcr,
   dueReminderSteps,
+  expiryWindowStartIso,
   extractJsonText,
   findCorrelationBundle,
   formatChecks,
   intervalTimes,
+  isExpiryRemovedEvidenceCaption,
   isGroupJid,
   mentionFor,
   localClock,
@@ -255,4 +257,17 @@ test("small helpers", () => {
   assert.equal(sniffImageType(new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0, 0, 0, 0])), "image/png");
   assert.equal(sniffImageType(new TextEncoder().encode("RIFF1234WEBPVP8 ")), "image/webp");
   assert.equal(sniffImageType(new TextEncoder().encode("%PDF-1.7")), null);
+});
+
+test("expiry-removed 3am window and caption proof matching", () => {
+  assert.equal(expiryWindowStartIso("2026-12-02"), "2026-12-01T21:30:00.000Z", "03:00 IST = 21:30 UTC previous day");
+  assert.equal(isExpiryRemovedEvidenceCaption("EXPIRY DASHBOARD"), true);
+  assert.equal(isExpiryRemovedEvidenceCaption("Expiry Dashboard"), true);
+  assert.equal(isExpiryRemovedEvidenceCaption("Expiry dashboard completed before 6Am"), true);
+  assert.equal(isExpiryRemovedEvidenceCaption("Expiry removed"), true);
+  assert.equal(isExpiryRemovedEvidenceCaption("Expired items cleared"), true);
+  assert.equal(isExpiryRemovedEvidenceCaption("Expiry removed? Share dashboard screenshot"), false, "bot reminder question must not match");
+  assert.equal(isExpiryRemovedEvidenceCaption("*@all please remove the expired products before 6:30"), false, "manager warning must not match");
+  assert.equal(isExpiryRemovedEvidenceCaption("SITE SUMMARY DASHBOARD"), false);
+  assert.equal(isExpiryRemovedEvidenceCaption(null), false);
 });

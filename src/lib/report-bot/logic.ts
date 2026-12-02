@@ -382,6 +382,29 @@ export function shouldCompleteRequest(
   return true;
 }
 
+/** Start of the daily expiry-removed check window (03:00 IST on businessDate). */
+export function expiryWindowStartIso(businessDate: string): string {
+  const clean = String(businessDate ?? "").trim();
+  const parsed = new Date(`${clean}T03:00:00+05:30`);
+  if (Number.isNaN(parsed.getTime())) return new Date(Date.now() - 6 * 3600 * 1000).toISOString();
+  return parsed.toISOString();
+}
+
+/**
+ * True when an image caption explicitly indicates the store shared today's
+ * expiry-removed / expiry-dashboard proof (and is not a reminder question or
+ * manager instruction telling staff to remove expired products).
+ */
+export function isExpiryRemovedEvidenceCaption(caption: string | null | undefined): boolean {
+  const text = String(caption ?? "").replace(/\s+/g, " ").trim();
+  if (!text) return false;
+  if (/\?/.test(text)) return false;
+  if (/\b(?:please|pls)\s+remove\b/i.test(text)) return false;
+  if (/\bshare\s+(?:the\s+)?(?:expiry|dashboard)\b/i.test(text)) return false;
+  return /\bexpiry\s*(?:dashboard|removed|clear(?:ed)?|done|completed|report|sheet|list|check|audit)\b/i.test(text)
+    || /\bexpired\s*(?:items?|products?|stock)\s*(?:removed|clear(?:ed)?|done|completed|0|zero)\b/i.test(text);
+}
+
 /** Review queue status from modes and whether a draft exists. */
 export function reviewStatusFor(groupMode: GroupMode, decision: DeliveryDecision, hasDraft: boolean): ReviewStatus {
   if (decision === "silent") return groupMode === "observe" ? "observe_only" : "dismissed";

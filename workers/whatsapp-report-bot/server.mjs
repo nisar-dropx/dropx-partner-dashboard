@@ -673,9 +673,19 @@ async function startSocket({ method, phone = null }) {
 
 async function sendToGroup(body) {
   const cached = sentRefs.get(body.client_ref);
-  // Never treat an in-flight/pending claim as success — retries must wait or fail.
-  if (cached && !cached.pending) return cached;
-  if (sendInFlight.has(body.client_ref)) return sendInFlight.get(body.client_ref);
+  // Only short-circuit on a completed send with a real WhatsApp id.
+  if (cached && !cached.pending && cached.id) return cached;
+  // Drop a stranded pending claim left by a crashed attempt (no live in-flight work).
+  if (cached?.pending && !sendInFlight.has(body.client_ref)) sentRefs.delete(body.client_ref);
+
+  const existing = sendInFlight.get(body.client_ref);
+  if (existing) {
+    try {
+      return await existing;
+    } catch {
+      // Previous attempt failed — allow a fresh try with the same client_ref.
+    }
+  }
 
   const work = (async () => {
     // Claim the idempotency key before the pre-send delay so a retried cron cannot
@@ -1066,7 +1076,10 @@ async function main() {
   config = normalizeConfig(await readJson(CONFIG_FILE, null));
   await loadPersistedChats();
   sentRefs = new Lru(1000);
-  for (const [key, value] of await readJson(SENT_FILE, [])) sentRefs.set(key, value);
+  for (const [key, value] of await readJson(SENT_FILE, [])) {
+    // Ignore incomplete claims — only completed sends (with ids) are idempotent.
+    if (value && typeof value === "object" && value.id && !value.pending) sentRefs.set(key, value);
+  }
   const server = http.createServer((req, res) => {
     handle(req, res).catch((error) => {
       logger.error({ err: error }, "request failed");

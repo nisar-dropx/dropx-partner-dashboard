@@ -53,9 +53,9 @@ function must<T>(result: { data: T | null; error: { message: string } | null }, 
   return result.data as T;
 }
 
-async function candidatesForGroup(settings: ReportBotSettings, groupId: string, businessDate: string, workspace: ReportBotWorkspace) {
+async function candidatesForGroup(settings: ReportBotSettings, groupId: string, businessDate: string, weekday: number, workspace: ReportBotWorkspace) {
   const db = reportBotDb();
-  const requests = must(await db.from("report_bot_requests")
+  const loadRequests = async () => must(await db.from("report_bot_requests")
     .select("id,status,report_type_id, report:report_bot_report_types(id,name,description,rules,slug,is_active,category,subtypes,auto_reply_policy,feedback_hint,requires_pass_to_close)")
     .eq("group_id", groupId)
     .eq("business_date", businessDate)
@@ -63,6 +63,30 @@ async function candidatesForGroup(settings: ReportBotSettings, groupId: string, 
       id: string; status: string; report_type_id: string;
       report: CandidateReport & { is_active: boolean; requires_pass_to_close?: boolean } | null;
     }>;
+  let requests = await loadRequests();
+  // Early-morning images (e.g. 03:00–05:59 IST) can arrive before syncDailyRequests runs.
+  // Ensure today's scheduled requests exist so the submission closes them immediately.
+  if (!requests.length) {
+    const activeSchedules = must(await db.from("report_bot_schedules")
+      .select("id,report_type_id,days_of_week, report:report_bot_report_types(is_active)")
+      .eq("group_id", groupId)
+      .eq("is_active", true), "Load active group schedules") as unknown as Array<{
+        id: string; report_type_id: string; days_of_week: number[] | null; report: { is_active: boolean } | null;
+      }>;
+    const toCreate = activeSchedules
+      .filter((s) => s.report?.is_active && (s.days_of_week ?? []).includes(weekday))
+      .map((s) => ({
+        company_id: settings.company_id,
+        schedule_id: s.id,
+        group_id: groupId,
+        report_type_id: s.report_type_id,
+        business_date: businessDate
+      }));
+    if (toCreate.length) {
+      await db.from("report_bot_requests").upsert(toCreate, { onConflict: "schedule_id,business_date", ignoreDuplicates: true });
+      requests = await loadRequests();
+    }
+  }
   const open = requests.filter((row) => row.report?.is_active);
   // Prefer waiting requests when the same report type appears more than once.
   open.sort((a, b) => Number(a.status === "received") - Number(b.status === "received"));
@@ -203,8 +227,9 @@ export async function processInboundEvent(settings: ReportBotSettings, eventId: 
   const storedMode: GroupMode = group.mode === "review" || group.mode === "live" ? group.mode : "observe";
   const groupMode = effectiveGroupModeForReview(storedMode, group.group_name, group.workspace);
 
-  const businessDate = localClock(new Date(event.message_at), settings.timezone).date;
-  const { requests, candidates } = await candidatesForGroup(settings, event.group_id, businessDate, group.workspace);
+  const eventClock = localClock(new Date(event.message_at), settings.timezone);
+  const businessDate = eventClock.date;
+  const { requests, candidates } = await candidatesForGroup(settings, event.group_id, businessDate, eventClock.weekday, group.workspace);
   if (!candidates.length) return;
 
   // Completion scrapers only need OCR budget; mixed AI catalogs still reserve a full AI slot.

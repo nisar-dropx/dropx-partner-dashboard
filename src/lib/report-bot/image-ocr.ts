@@ -1,6 +1,8 @@
 import "server-only";
+import { tmpdir } from "node:os";
 import { createWorker, type Worker } from "tesseract.js";
 import sharp from "sharp";
+import { supabaseAdmin } from "@/lib/supabase-admin";
 
 /** Local error shape matching AiError so this module does not import ai.ts (cycle). */
 export class OcrError extends Error {
@@ -10,13 +12,38 @@ export class OcrError extends Error {
 }
 
 /** Typical local / remote OCR wall time — used by the submission queue budget. */
-export const OCR_BUDGET_MS = 55_000;
-const REMOTE_TIMEOUT_MS = 45_000;
+export const OCR_BUDGET_MS = 40_000;
+const REMOTE_TIMEOUT_MS = 12_000;
+const TESSERACT_TIMEOUT_MS = 20_000;
 /** Keep aligned with workers/report-image-ocr free-tier upload cap. */
 const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
 /** Match remote OCR max long-edge so we do not re-inflate screenshots on Render free. */
 const OCR_MAX_LONG_EDGE = 1600;
 const MAX_OCR_CHARS = 40_000;
+
+const ENDPOINT_CACHE_MS = 60_000;
+let endpointCache: { at: number; url: string | null } | null = null;
+
+/**
+ * The OCR service of whichever Render account is active (published by the failover job after a
+ * switch), else REPORT_IMAGE_OCR_URL. Cached for a minute; any lookup problem falls back to the
+ * env var, and a missing service falls back to local Tesseract, so OCR is never blocked by this.
+ */
+async function resolveRemoteOcrUrl(): Promise<string> {
+  const fallback = process.env.REPORT_IMAGE_OCR_URL?.trim() ?? "";
+  if (!supabaseAdmin) return fallback;
+  const now = Date.now();
+  if (!endpointCache || now - endpointCache.at > ENDPOINT_CACHE_MS) {
+    try {
+      const { data } = await supabaseAdmin.from("render_failover_state").select("active_provider,endpoints").eq("id", 1).maybeSingle();
+      const published = data && data.active_provider !== "external" ? data.endpoints?.ocr_url : null;
+      endpointCache = { at: now, url: typeof published === "string" && published.startsWith("https://") ? published : null };
+    } catch {
+      endpointCache = { at: now, url: null };
+    }
+  }
+  return endpointCache.url ?? fallback;
+}
 
 let sharedWorker: Worker | null = null;
 let sharedWorkerPromise: Promise<Worker> | null = null;
@@ -52,7 +79,7 @@ export async function extractReportImageText(
   return withOcrLock(async () => {
     const prepared = await preprocessForOcr(image);
 
-    const remoteUrl = process.env.REPORT_IMAGE_OCR_URL?.trim();
+    const remoteUrl = await resolveRemoteOcrUrl();
     if (remoteUrl) {
       try {
         return truncateOcr(await ocrWithRemoteService(remoteUrl, prepared));
@@ -129,6 +156,8 @@ async function getTesseractWorker(): Promise<Worker> {
   if (!sharedWorkerPromise) {
     sharedWorkerPromise = (async () => {
       const worker = await createWorker("eng", 1, {
+        // Vercel serverless cwd is read-only; keep traineddata cache in /tmp.
+        cachePath: tmpdir(),
         // Keep logs quiet in cron; failures still throw.
         logger: () => undefined
       });
@@ -147,19 +176,36 @@ async function getTesseractWorker(): Promise<Worker> {
   return sharedWorkerPromise;
 }
 
-async function ocrWithTesseract(image: Uint8Array, mime: "image/jpeg" | "image/png"): Promise<string> {
+async function ocrWithTesseract(image: Uint8Array, _mime: "image/jpeg" | "image/png"): Promise<string> {
+  let timer: ReturnType<typeof setTimeout> | null = null;
   try {
-    const worker = await getTesseractWorker();
-    const result = await worker.recognize(Buffer.from(image));
+    const work = (async () => {
+      const worker = await getTesseractWorker();
+      return worker.recognize(Buffer.from(image));
+    })();
+    const result = await Promise.race([
+      work,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new OcrError("Local OCR timed out.", true)), TESSERACT_TIMEOUT_MS);
+      })
+    ]);
     const text = String(result.data.text ?? "").trim();
     if (!text) throw new OcrError("Tesseract could not read any text from this image.", false);
     return text;
   } catch (error) {
+    // Reset worker on timeout/crash so subsequent images are not wedged on a dead worker.
+    if (sharedWorker) {
+      sharedWorker.terminate().catch(() => undefined);
+      sharedWorker = null;
+    }
+    sharedWorkerPromise = null;
     if (error instanceof OcrError) throw error;
     throw new OcrError(
       `Local OCR failed: ${error instanceof Error ? error.message : "unknown error"}`,
       true
     );
+  } finally {
+    if (timer) clearTimeout(timer);
   }
 }
 

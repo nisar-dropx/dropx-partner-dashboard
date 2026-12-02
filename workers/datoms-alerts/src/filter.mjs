@@ -198,17 +198,18 @@ export function filterDatomsEvent(event) {
   return parseDatomsEvent(event);
 }
 
-export function formatCaption(alert, { timeZone = "Asia/Kolkata" } = {}) {
-  const when = formatDisplayTime(alert.generatedAt, timeZone);
-  const site = alert.station || alert.siteName || "—";
+export function formatCaption(alert) {
+  const site = String(alert.station || alert.siteName || "—").trim() || "—";
+  const level = String(alert.level || "L2").trim().toUpperCase();
+  const asset = String(alert.asset || "—").trim() || "—";
+  const roomType = String(alert.roomType || "—").trim() || "—";
+  const alertText = String(alert.alertText || "—").trim() || "—";
   return [
-    `*${alert.title}*`,
-    when,
-    "",
-    `Site: ${site}`,
-    `Asset: ${alert.asset || "—"}`,
-    `Room Type: ${alert.roomType || "—"}`,
-    `Alert: ${alert.alertText || "—"}`
+    site,
+    `* ${level}`,
+    `* Asset: ${asset}`,
+    `* Room type: ${roomType}`,
+    `* Alert: ${alertText}`
   ].join("\n");
 }
 

@@ -13,8 +13,8 @@ import {
   recordDsMessageSendRest
 } from "../../ds-message-policy-rest.mjs";
 
-/** Overlap the every-10-minute cron so a slow/failed tick still catches events. */
-const POLL_WINDOW_MS = 15 * 60 * 1000;
+/** Overlap the every-5-minute cron generously so slow/delayed Datoms events are never missed. */
+const POLL_WINDOW_MS = 30 * 60 * 1000;
 /** After an outage, catch up once (capped) so historical L1–L3 are not lost forever. */
 const CATCHUP_WINDOW_MS = 6 * 60 * 60 * 1000;
 
@@ -473,19 +473,70 @@ export async function runKeepAlive(env) {
   return result;
 }
 
+/** Send L2/L3 rows that were stored for the hub while WhatsApp was down / muted. */
+async function drainPendingWhatsApp(env, kv, { dryRun = false } = {}) {
+  const processed = [];
+  const skipped = [];
+  const errors = [];
+  let notified = 0;
+  if (dryRun) return { processed, skipped, errors, notified, waRetried: 0 };
+
+  const pending = await supabasePendingWhatsAppAlerts(env);
+  for (const row of pending) {
+    const alert = alertFromStoredRow(row);
+    const kvHit = await kv.get(alert.dedupeKey);
+    if (kvHit && String(kvHit) !== "stored") {
+      skipped.push({ reason: "dedupe", key: alert.dedupeKey });
+      continue;
+    }
+    try {
+      const result = await tryNotifyWhatsApp(env, alert);
+      if (!result.sent) {
+        skipped.push({ reason: result.reason || "wa_pending", key: alert.dedupeKey, station: alert.station });
+        continue;
+      }
+      await kv.put(alert.dedupeKey, result.notifiedAt, { expirationTtl: DEDUPE_TTL_SEC });
+      await storeRecent(kv, alert, { notifiedAt: result.notifiedAt });
+      notified += 1;
+      processed.push({
+        dedupe_key: alert.dedupeKey,
+        station: alert.station,
+        level: alert.level,
+        title: alert.title,
+        retry: true
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      console.error("[datoms-alerts] pending WA retry failed:", alert.dedupeKey, message);
+      errors.push({ dedupe_key: alert.dedupeKey, station: alert.station, error: message });
+    }
+  }
+  return { processed, skipped, errors, notified, waRetried: notified };
+}
+
 export async function runPoll(env, { dryRun = false, allowLogin, catchUp = false } = {}) {
   const client = makeDatomsClient(env, { allowLogin });
   const kv = env.ALERT_DEDUPE || createMemoryKv();
   const now = Date.now();
   const lastPollMs = await readLastEventsPollAt(env);
   const { generatedAfter, generatedBefore, windowMs } = resolvePollWindow(now, lastPollMs, { catchUp });
+
+  // Drain stored-but-unsent L2/L3 before Datoms fetch — WA recovery must not wait on API health.
+  const drained = await drainPendingWhatsApp(env, kv, { dryRun });
+  const processed = [...drained.processed];
+  const skipped = [...drained.skipped];
+  const errors = [...drained.errors];
+  let stored = 0;
+  let notified = drained.notified;
+  let waRetried = drained.waRetried;
+
   let events;
   try {
     events = await client.fetchEvents({ generatedAfter, generatedBefore });
   } catch (error) {
     const handled = await handleAuthFailure(env, client, error);
     const session = await client.sessionStatus().catch(() => null);
-    // Soft-fail — do not escalate into more logins.
+    // Soft-fail — do not escalate into more logins. Pending WA already drained above.
     return {
       ok: false,
       skipped_login: true,
@@ -495,55 +546,14 @@ export async function runPoll(env, { dryRun = false, allowLogin, catchUp = false
       session,
       window: { generatedAfter, generatedBefore, windowMs },
       fetched: 0,
-      processed: 0,
+      processed: processed.length,
       stored: 0,
-      notified: 0,
-      alerts: [],
-      skipped_count: 0,
-      errors: [{ error: handled.message }]
+      notified,
+      wa_retried: waRetried,
+      alerts: processed,
+      skipped_count: skipped.length,
+      errors: [...errors, { error: handled.message }]
     };
-  }
-
-  const processed = [];
-  const skipped = [];
-  const errors = [];
-  let stored = 0;
-  let notified = 0;
-  let waRetried = 0;
-
-  // Hub store-first used to mark L2/L3 as "done" before WA succeeded. Drain those.
-  if (!dryRun) {
-    const pending = await supabasePendingWhatsAppAlerts(env);
-    for (const row of pending) {
-      const alert = alertFromStoredRow(row);
-      const kvHit = await kv.get(alert.dedupeKey);
-      if (kvHit && String(kvHit) !== "stored") {
-        skipped.push({ reason: "dedupe", key: alert.dedupeKey });
-        continue;
-      }
-      try {
-        const result = await tryNotifyWhatsApp(env, alert);
-        if (!result.sent) {
-          skipped.push({ reason: result.reason || "wa_pending", key: alert.dedupeKey, station: alert.station });
-          continue;
-        }
-        await kv.put(alert.dedupeKey, result.notifiedAt, { expirationTtl: DEDUPE_TTL_SEC });
-        await storeRecent(kv, alert, { notifiedAt: result.notifiedAt });
-        notified += 1;
-        waRetried += 1;
-        processed.push({
-          dedupe_key: alert.dedupeKey,
-          station: alert.station,
-          level: alert.level,
-          title: alert.title,
-          retry: true
-        });
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        console.error("[datoms-alerts] pending WA retry failed:", alert.dedupeKey, message);
-        errors.push({ dedupe_key: alert.dedupeKey, station: alert.station, error: message });
-      }
-    }
   }
 
   for (const event of events) {
@@ -930,7 +940,7 @@ export default {
         has_report_bot: Boolean(env.REPORT_BOT_URL && env.REPORT_BOT_TOKEN),
         has_datoms_password: Boolean(datomsPassword(env)),
         // Schedule owned by OpsPulse Vercel cron (bom1 / India egress). CF cron disabled.
-        poll_cron: "vercel:/api/cron/datoms-alerts */10",
+        poll_cron: "vercel:/api/cron/datoms-alerts */5",
         session
       });
     }

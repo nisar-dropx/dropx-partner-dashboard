@@ -133,20 +133,26 @@ test("filter keeps non-L Violation notifications as L1 info", () => {
 
 test("formatCaption matches WhatsApp layout", () => {
   const alert = {
-    title: "Door Open L2 Alert",
-    generatedAt: "2026-11-25T09:34:00.000Z",
-    station: "TTA5",
-    siteName: "TTA5",
-    asset: "TTA5 Freezer room w/DS",
-    roomType: "Freezer Room",
-    alertText: "Door open for more than 20 Minutes"
+    title: "Temperature Greater Than Threshold L3 Alert",
+    level: "L3",
+    generatedAt: "2026-12-02T06:37:32.000Z",
+    station: "TCC3",
+    siteName: "TCC3",
+    asset: "TCC3 Chiller Room w/DS",
+    roomType: "Chiller Room",
+    alertText: "Temperature Greater Than Threshold for more than 15 Minutes"
   };
-  const caption = formatCaption(alert, { timeZone: "UTC" });
-  assert.match(caption, /^\*Door Open L2 Alert\*/);
-  assert.match(caption, /Site: TTA5/);
-  assert.match(caption, /Asset: TTA5 Freezer room w\/DS/);
-  assert.match(caption, /Room Type: Freezer Room/);
-  assert.match(caption, /Alert: Door open for more than 20 Minutes/);
+  const caption = formatCaption(alert);
+  assert.equal(
+    caption,
+    [
+      "TCC3",
+      "* L3",
+      "* Asset: TCC3 Chiller Room w/DS",
+      "* Room type: Chiller Room",
+      "* Alert: Temperature Greater Than Threshold for more than 15 Minutes"
+    ].join("\n")
+  );
 });
 
 test("splitAssetAlertMessage fills Asset and Room Type from packed Datoms text", () => {

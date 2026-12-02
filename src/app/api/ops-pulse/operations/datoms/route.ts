@@ -28,7 +28,7 @@ export async function GET(request: Request) {
     const alerts = await loadDatomsAlerts(gate.authorization);
     return NextResponse.json({
       alerts,
-      poll: { mode: "cron", interval_seconds: 600 }
+      poll: { mode: "cron", interval_seconds: 300 }
     });
   } catch (error) {
     return NextResponse.json(

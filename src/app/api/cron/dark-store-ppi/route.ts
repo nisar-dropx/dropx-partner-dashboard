@@ -65,7 +65,7 @@ function buildCaption(
   const pptDisplay = avgPpt != null ? `${avgPpt.toFixed(2)}s` : "No data";
 
   return [
-    `*${stationCode}*`,
+    stationCode,
     `• PPI today as of ${timeLabel} hrs: ${pptDisplay}`,
   ].join("\n");
 }

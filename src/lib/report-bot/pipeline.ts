@@ -12,7 +12,9 @@ import {
   decideGroupDelivery,
   displayDate,
   dueReminderSteps,
+  expiryWindowStartIso,
   formatClock,
+  isExpiryRemovedEvidenceCaption,
   localClock,
   mentionFor,
   parseClockTime,
@@ -102,11 +104,11 @@ export async function queueReminders(settings: ReportBotSettings, clock: LocalCl
   const db = reportBotDb();
   const companyId = settings.company_id;
   const requests = must(await db.from("report_bot_requests")
-    .select("*, schedule:report_bot_schedules(*), report:report_bot_report_types(name,is_active), group:report_bot_groups(id,group_name,is_enabled,wa_group_id,mode,workspace)")
+    .select("*, schedule:report_bot_schedules(*), report:report_bot_report_types(name,slug,is_active), group:report_bot_groups(id,group_name,is_enabled,wa_group_id,mode,workspace)")
     .eq("company_id", companyId)
     .eq("business_date", clock.date)
     .in("status", ["pending", "overdue", "received"]), "Load open requests") as Array<RequestRow & {
-      schedule: ScheduleRow | null; report: { name: string; is_active: boolean } | null; group: { id: string; group_name: string | null; is_enabled: boolean; mode?: GroupMode; workspace: ReportBotWorkspace } | null;
+      schedule: ScheduleRow | null; report: { name: string; slug: string | null; is_active: boolean } | null; group: { id: string; group_name: string | null; is_enabled: boolean; mode?: GroupMode; workspace: ReportBotWorkspace } | null;
     }>;
   let queued = 0;
   for (const request of requests) {
@@ -118,6 +120,35 @@ export async function queueReminders(settings: ReportBotSettings, clock: LocalCl
     // A received report ends the day's reminders unless the schedule asks at every interval.
     const received = request.status === "received";
     if (received && schedule.stop_when_received !== false) continue;
+
+    // Stores often share expiry-removed screenshots from 03:00 IST onwards (before the
+    // 06:00 reminder window). If an expiry image already arrived today from 03:00 IST
+    // and was not proven failed by OCR, close today's request instead of nagging.
+    if (!received && schedule.stop_when_received !== false && request.report.slug === "expiry-removed") {
+      const sinceIso = expiryWindowStartIso(request.business_date);
+      const earlySubs = await db.from("report_bot_submissions")
+        .select("id,report_type_id,verdict,caption,message_at,media_ref")
+        .eq("group_id", request.group_id)
+        .gte("message_at", sinceIso)
+        .not("media_ref", "is", null)
+        .order("message_at", { ascending: false })
+        .limit(50);
+      const proof = ((earlySubs.data ?? []) as Array<{
+        id: string; report_type_id: string | null; verdict: string | null; caption: string | null; message_at: string; media_ref: string | null;
+      }>).find((row) =>
+        (row.report_type_id === request.report_type_id && row.verdict === "pass")
+        || (row.verdict !== "fail" && isExpiryRemovedEvidenceCaption(row.caption))
+      );
+      if (proof) {
+        await db.from("report_bot_requests").update({
+          status: "received",
+          received_at: proof.message_at,
+          last_verdict: proof.verdict ?? "pass",
+          updated_at: nowIso()
+        }).eq("id", request.id).in("status", ["pending", "overdue"]);
+        continue;
+      }
+    }
     const values = {
       group: request.group.group_name ?? "team",
       report: request.report?.name ?? "report",
