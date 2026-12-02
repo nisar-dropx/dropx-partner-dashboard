@@ -17,6 +17,14 @@ Whenever you change anything in `workers/whatsapp-report-bot/`:
 If the worker's HTTP contract changes (endpoints, payloads, auth), update the portal side in the same change:
 `src/lib/report-bot/worker-client.ts`, `src/app/api/report-bot/worker/*`, and `src/app/api/report-bot/session`.
 
+## Render account failover
+
+The Report Bot workers can move between two Render accounts (night-window, bandwidth driven). Before
+touching `src/lib/render-failover/`, the `render-failover` cron, `report_bot_settings.worker_url` handling or
+Render services themselves, read `docs/render-failover.md`. Never resume or deploy a bot manually while
+another worker holds the WhatsApp session; use `pnpm render-failover cutover` so the stop/verify/rollback
+rules apply.
+
 ## Team Ops, People and payroll workflows
 
 Before changing loss recovery, station loss claims, salary holds, exit money checks, payout disputes,

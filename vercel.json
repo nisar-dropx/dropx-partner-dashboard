@@ -76,6 +76,10 @@
       "schedule": "* 0-19,21-23 * * *"
     },
     {
+      "path": "/api/cron/render-failover",
+      "schedule": "*/5 * * * *"
+    },
+    {
       "path": "/api/cron/google-workspace",
       "schedule": "*/5 * * * *"
     },

@@ -215,6 +215,29 @@ async function captureTabScreenshot(tabId) {
 }
 
 // ── WhatsApp send ──────────────────────────────────────────────────────────────
+// The Report Bot worker can move between hosting accounts, so ask the portal where it is now
+// (cached 5 minutes) and fall back to CONFIG.WA_URL if the portal cannot be reached.
+let waUrlCache = { url: null, at: 0 };
+async function resolveWaUrl() {
+  if (waUrlCache.url && Date.now() - waUrlCache.at < 5 * 60_000) return waUrlCache.url;
+  try {
+    const portal = (CONFIG.PORTAL_URL || "https://ops.dropxlogistics.com").replace(/\/+$/, "");
+    const r = await fetch(`${portal}/api/report-bot/worker/endpoint`, {
+      headers: { "Authorization": `Bearer ${CONFIG.WA_TOKEN}` },
+      cache: "no-store",
+      signal: AbortSignal.timeout(6000),
+    });
+    if (r.ok) {
+      const { worker_url: url } = await r.json();
+      if (typeof url === "string" && url.startsWith("https://")) {
+        waUrlCache = { url: url.replace(/\/+$/, ""), at: Date.now() };
+        return waUrlCache.url;
+      }
+    }
+  } catch { /* use the configured address */ }
+  return CONFIG.WA_URL;
+}
+
 async function sendWhatsApp(stationCode, breachingRows, { overrideGroup, tabId } = {}) {
   const to = overrideGroup || groupFor(stationCode);
   if (!to) { addLog(`⚠ ${stationCode}: no group JID — skipped`); return { ok: false, reason: "no_group" }; }
@@ -258,11 +281,25 @@ async function sendWhatsApp(stationCode, breachingRows, { overrideGroup, tabId }
   const windowId  = Math.floor(Date.now() / (CONFIG.COOLDOWN_MINUTES * 60_000));
   const clientRef = `ssmon_${stationCode}_${windowId}`;
 
-  const r = await fetch(`${CONFIG.WA_URL}/send`, {
+  const sendBody = JSON.stringify({ client_ref: clientRef, to, image_base64: imageBase64, mime: "image/png", caption });
+  const postSend = async () => fetch(`${await resolveWaUrl()}/send`, {
     method: "POST",
     headers: { "Authorization": `Bearer ${CONFIG.WA_TOKEN}`, "Content-Type": "application/json" },
-    body: JSON.stringify({ client_ref: clientRef, to, image_base64: imageBase64, mime: "image/png", caption }),
+    body: sendBody,
   });
+  let r;
+  try {
+    r = await postSend();
+  } catch (e) {
+    // Worker host unreachable: it may have just moved (Render account failover). Ask the portal
+    // for the current address and try once more; the same client_ref keeps the retry from duplicating.
+    waUrlCache = { url: null, at: 0 };
+    r = await postSend();
+  }
+  if ([502, 503, 504].includes(r.status)) {
+    waUrlCache = { url: null, at: 0 };
+    r = await postSend();
+  }
   if (!r.ok) {
     const body = await r.text();
     throw new Error(`WhatsApp send failed (${r.status}): ${body}`);
