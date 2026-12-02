@@ -31,17 +31,20 @@ begin
 end $$;
 
 -- Step 2: fast lookup from cache.
+-- Must be plpgsql (not sql) so Postgres defers temp-table resolution to call time
+-- rather than validating _lrpw_cache's existence at function-creation time.
 create or replace function public.loss_recovery_open_payroll_cached(
   p_ref text, p_month text
-) returns boolean language sql stable security invoker set search_path=public as $$
-  select exists(
+) returns boolean language plpgsql stable security invoker set search_path=public as $$
+begin
+  return exists(
     select 1 from _lrpw_cache w
     where w.employee_ref = p_ref
       and w.salary_month = p_month
       and w.payroll_open
       and (w.payable > 0 or w.payable is null)
   );
-$$;
+end $$;
 
 -- Step 3: patch save_nl_recovery to:
 --   a) call loss_recovery_prefetch_payroll_windows once before the loop (after acquiring the lock
