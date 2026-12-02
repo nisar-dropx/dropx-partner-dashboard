@@ -26,7 +26,7 @@ export function lossWorkforcePayable(rows: Payout[], allowedStatuses: readonly s
       ? "No payable earnings calculated; check production and the mapped payment rate."
       : blocked.status === "No eligible attendance" ? "Check attendance and payment eligibility."
       : "Correct the payout setup before allocating recovery.";
-    return unavailable(`${blocked.location ? blocked.location + ": " : ""}${blocked.status}. ${next}`);
+    return unavailable(`${blocked.status}${blocked.location ? " at station " + blocked.location : ""}. ${next}`);
   }
   if (rows.some(row => !Number.isFinite(row.netAmount) || !Number.isFinite(row.grossPayment)))
     return unavailable("Payout amount could not be verified. Refresh the payout and retry.");
