@@ -61,7 +61,7 @@ const reasons: Record<string, string> = {
   zero: "No deliveries on own ID",
 };
 const status = (r: any) =>
-  r.resolvedByAllocation ? "Assigned to actual worker" : r.training && r.training.status !== "cancelled"
+  r.lockReason ? "Locked · view details" : r.resolvedByAllocation ? "Assigned to actual worker" : r.training && r.training.status !== "cancelled"
     ? `Training · ${r.training.status}`
     : pending(r)
       ? "Needs review"
@@ -1036,6 +1036,7 @@ export function WorkedIdReview({
                   not exclude the owner’s fixed attendance pay.
                 </p>
               )}
+              {drafts.some(d=>d.row.lockReason) && <p className={styles.warning}>{drafts.filter(d=>d.row.lockReason).length} dates have payment or payroll locks and are not selected. Expand a date to see the payment reference.</p>}
               {drafts.length > 1 && (
                 <section className={styles.bulk}>
                   <strong>Apply to selected days</strong>

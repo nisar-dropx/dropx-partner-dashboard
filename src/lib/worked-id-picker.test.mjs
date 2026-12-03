@@ -4,6 +4,19 @@ import {workedIdSourceLabel,workedIdSourceKey,workedIdWorkerLabel,workedIdEmptyS
 import {workedIdRowVisible} from './worked-id-history.ts';
 import {hasWorkedIdFixedSalary} from './worked-id-review.ts';
 import {keepIncludedAttendance} from './worked-id-attendance-adjustments.ts';
+import {workedIdPaymentLocks,workedIdLockOn} from './worked-id-locks.ts';
+
+test('Akhil-shaped month keeps 25 review dates editable and protects three already-paid dates',()=>{
+ const payments=[12,18,22].map(n=>({workforce_id:'a',from_date:`2026-11-${n}`,to_date:`2026-11-${n}`,reason:'Ad hoc processed · reference'}));
+ const locks=workedIdPaymentLocks([],payments,'2026-11-01','2026-11-30');
+ const dates=Array.from({length:30},(_,i)=>i+1).filter(n=>![14,27].includes(n)).map(n=>`2026-11-${String(n).padStart(2,'0')}`);
+ assert.equal(dates.filter(d=>!workedIdLockOn(locks,'a',d)).length,25);
+ assert.equal(workedIdLockOn(locks,'b','2026-11-12'),undefined);
+ const bank=workedIdPaymentLocks([],[{...payments[0],reason:'Bank payment paid'}],'2026-11-01','2026-11-30');
+ assert.ok(workedIdLockOn(bank,'a','2026-11-01'),'Finalized payroll protects its full month as the save guard does');
+ const mapped=workedIdPaymentLocks(payments,[],'2026-11-01','2026-11-30');
+ assert.ok(workedIdLockOn(mapped,'a','2026-11-30'));
+});
 
 test('28-day confirmation keeps 27 uploaded days and adds only the explicitly missing day',()=>{
  const drafts=Array.from({length:28},(_,i)=>({enabled:true,decision:'confirmed_work',row:{date:i+1,bulkPeriods:[{id:'period',attendance_basis:'days'}]},attendanceChoices:{}}));

@@ -1,4 +1,5 @@
 import "server-only";
+import {workedIdPaymentLocks,workedIdLockOn} from './worked-id-locks';
 import { dailyUsageDates, dailyUsageShares } from "./daily-id-usage";
 import { loadPeopleOperationalHierarchy } from "./people-operational-hierarchy";
 import { nlPeopleClusters } from "./ops-pulse/nl-loss-clusters";
@@ -508,37 +509,19 @@ export async function loadWorkedIdReview(
     );
     rows.set(k, r);
   }
-  const locksByWorker = new Map<string, any[]>();
-  const mappingLocks = await db.rpc("worked_id_mapping_locks", {
+  const [mappingLocks,lockResult] = await Promise.all([db.rpc("worked_id_mapping_locks", {
     p_company: company, p_workers: [...new Set([...rows.values()].filter(r => dailyUsage || r.hasPaySetup || savedDayKeys.has(r.key)).map(r => r.workerId))], p_from: from, p_to: to,
-  });
+  }),readAllRows(db.rpc("daily_id_usage_locks",{p_company:company,p_from:from,p_to:to})
+    .order("workforce_id").order("from_date").order("to_date").order("reason"))]);
   if (mappingLocks.error) throw Error("Mapping locks could not be checked. Please retry.");
-  for (const lock of mappingLocks.data || []) locksByWorker.set(lock.workforce_id, [...(locksByWorker.get(lock.workforce_id) || []), lock]);
+  if (lockResult.error) throw Error("Payment locks could not be checked. Retry before editing.");
+  const locksByWorker=workedIdPaymentLocks(mappingLocks.data||[],lockResult.data||[],from,to);
   for (const r of rows.values()) {
-    const lock = (locksByWorker.get(r.workerId) || [])[0];
+    const lock = workedIdLockOn(locksByWorker,r.workerId,r.date);
     if (lock) { r.paymentLocked = true; r.lockReason = lock.reason; }
   }
   if (dailyUsage) {
     const { incoming, outgoing } = dailyUsageShares(shipments, reviews, wm);
-    const lockResult = await readAllRows(
-      db
-        .rpc("daily_id_usage_locks", {
-          p_company: company,
-          p_from: from,
-          p_to: to,
-        })
-        .order("workforce_id")
-        .order("from_date")
-        .order("to_date")
-        .order("reason"),
-    );
-    if (lockResult.error)
-      throw Error("Payment locks could not be checked. Retry before editing.");
-    for (const lock of lockResult.data || [])
-      locksByWorker.set(lock.workforce_id, [
-        ...(locksByWorker.get(lock.workforce_id) || []),
-        lock,
-      ]);
     const sourcesByDay = new Map<string, any[]>(),
       namesByMember = new Map<string, string>();
     for (const shipment of shipments) {
@@ -607,12 +590,7 @@ export async function loadWorkedIdReview(
           })),
         ...received.map((s) => ({ ...s, borrowed: true })),
       ];
-      const lock = (locksByWorker.get(r.workerId) || []).find(
-        (l: any) =>
-          l.workforce_id === r.workerId &&
-          l.from_date <= to &&
-          l.to_date >= from,
-      );
+      const lock = workedIdLockOn(locksByWorker,r.workerId,r.date);
       r.paymentLocked = Boolean(lock);
       r.lockReason = lock?.reason || "";
       r.canAllocate = workedIdDeliveryRoles.includes(
