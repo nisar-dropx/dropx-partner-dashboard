@@ -96,10 +96,20 @@ export function isMissingLossRecoveryFunction(error: { code?: string | null; mes
 }
 
 /** Presentation only: keep every recoveryKey in the underlying payroll snapshot. */
+export function workforceDeductionDisplayHead(item: { code: string; label: string; recoveryKey?: string }) {
+  const code = item.code.trim().toUpperCase();
+  if (["ADVANCE", "ADVANCE_RECOVERY"].includes(code) || item.recoveryKey?.startsWith("ADVANCE:")) return { code: "ADVANCE", label: "Advance" };
+  if ([LOSS_RECOVERY_CODE, "SHIPMENT_LOSS"].includes(code)) return { code: "SHIPMENT_LOSS", label: "Shipment loss" };
+  return { code: item.code, label: item.label };
+}
+
 export function groupWorkforceDeductionDisplay<T extends { code: string; label: string; amount: number; recoveryKey?: string }>(items: T[]) {
-  const losses = items.filter(item => item.code === LOSS_RECOVERY_CODE && item.amount !== 0);
+  const losses = items.filter(item => workforceDeductionDisplayHead(item).code === "SHIPMENT_LOSS" && item.amount !== 0);
+  const advances = items.filter(item => workforceDeductionDisplayHead(item).code === "ADVANCE" && item.amount !== 0);
   return {
-    other: items.filter(item => item.code !== LOSS_RECOVERY_CODE && item.amount !== 0),
+    other: items.filter(item => !["SHIPMENT_LOSS", "ADVANCE"].includes(workforceDeductionDisplayHead(item).code) && item.amount !== 0),
+    advances,
+    advanceTotal: rounded(advances.reduce((total, item) => total + item.amount, 0)),
     losses,
     lossTotal: rounded(losses.reduce((total, item) => total + item.amount, 0)),
   };

@@ -321,3 +321,23 @@ test("Helper export retains its existing identity labels, designation, base paym
   assert.equal(table.rows[0][table.headers.indexOf("Attendance Source")], "Biometric");
   assert.equal(table.rows[0][table.headers.indexOf("Designation")], "DR - Driver");
 });
+
+
+test("advance and shipment losses export once each across references and rows", () => {
+  const deductions = [
+    {code:"ADVANCE",label:"Advance old",amount:100},
+    {code:"ADVANCE_RECOVERY",label:"Advance second",amount:250,recoveryKey:"ADVANCE:123"},
+    {code:"LOSS_RECOVERY",label:"Loss recovery · TID1",amount:300},
+    {code:"LOSS_RECOVERY",label:"Loss recovery · TID2",amount:400},
+    {code:"SHIPMENT_LOSS",label:"Shipment loss",amount:50}
+  ];
+  const original = JSON.stringify(deductions);
+  const table = buildWorkforcePayoutExportTable([{...combinedMethodRow,deductionBreakdown:deductions},{...combinedMethodRow,deductionBreakdown:[{code:"LOSS_RECOVERY",label:"Loss recovery · TID3",amount:20}]}],"Workforce");
+  assert.deepEqual(table.headers.filter(h=>/Advance.*Deduction/.test(h)),["Advance Deduction (INR)"]);
+  assert.deepEqual(table.headers.filter(h=>/Shipment loss.*Deduction/.test(h)),["Shipment loss Deduction (INR)"]);
+  assert.equal(table.rows[0][table.headers.indexOf("Advance Deduction (INR)")],350);
+  assert.equal(table.rows[0][table.headers.indexOf("Shipment loss Deduction (INR)")],750);
+  assert.equal(table.rows[1][table.headers.indexOf("Advance Deduction (INR)")],0);
+  assert.equal(table.rows[1][table.headers.indexOf("Shipment loss Deduction (INR)")],20);
+  assert.equal(JSON.stringify(deductions),original);
+});

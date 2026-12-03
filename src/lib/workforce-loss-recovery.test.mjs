@@ -126,3 +126,13 @@ test('bank processing freezes new workforce deductions',()=>{
   assert.equal(applyWorkforceLossRecoveries(rows,[line('A',100)],[{worker_id:'w1',paid:0,processing:true}]).carried.length,1);
   assert.equal(rows[0].netAmount,3000);
 });
+
+
+test("display combines advances and loss TIDs while preserving individual evidence", async () => {
+ const {groupWorkforceDeductionDisplay}=await import("./workforce-loss-recovery.ts");
+ const lines=[{code:"ADVANCE_RECOVERY",label:"Advance deduction",amount:100.15,recoveryKey:"ADVANCE:a"},{code:"ADVANCE",label:"Advance",amount:200.2,recoveryKey:"ADVANCE:b"},{code:"LOSS_RECOVERY",label:"TID1",amount:10},{code:"SHIPMENT_LOSS",label:"TID2",amount:20},{code:"TDS",label:"TDS",amount:3}];
+ const before=JSON.stringify(lines),display=groupWorkforceDeductionDisplay(lines);
+ assert.equal(display.advanceTotal,300.35);assert.equal(display.advances.length,2);
+ assert.equal(display.lossTotal,30);assert.equal(display.losses.length,2);
+ assert.deepEqual(display.other.map(x=>x.code),["TDS"]);assert.equal(JSON.stringify(lines),before);
+});

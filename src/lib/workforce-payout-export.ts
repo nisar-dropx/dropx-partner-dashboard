@@ -1,4 +1,5 @@
 import { isWorkforcePayoutPaymentBalanceAvailable } from "./workforce-payout-payment-summary.ts";
+import { workforceDeductionDisplayHead } from "./workforce-loss-recovery.ts";
 
 export type WorkforcePayoutExportComponent = {
   code: string;
@@ -45,7 +46,7 @@ export type WorkforcePayoutExportRow = {
   additions: number;
   grossPayment: number;
   deductions: number;
-  deductionBreakdown: Array<{ code: string; label: string; amount: number }>;
+  deductionBreakdown: Array<{ code: string; label: string; amount: number; recoveryKey?: string }>;
   netAmount: number;
   paymentSummary?: {
     paidAmount: number;
@@ -142,7 +143,10 @@ function designationCode(row: WorkforcePayoutExportRow) {
 
 function deductionColumns(rows: WorkforcePayoutExportRow[]) {
   const values = new Map<string, string>();
-  for (const row of rows) for (const item of row.deductionBreakdown) values.set(item.code, item.label);
+  for (const row of rows) for (const item of row.deductionBreakdown) {
+    const head = workforceDeductionDisplayHead(item);
+    values.set(head.code, head.label);
+  }
   return withUniqueLabels(Array.from(values, ([code, label]) => ({ code, label }))
     .sort((left, right) => left.label.localeCompare(right.label) || left.code.localeCompare(right.code)));
 }
@@ -273,7 +277,7 @@ export function buildWorkforcePayoutExportTable(rows: WorkforcePayoutExportRow[]
     const deductionValues: ExportValue[] = deductions.map((column) => blankPayments
       ? ""
       // Several lines can share a code (one per Ops loss case), so the column is their total.
-      : Math.round(row.deductionBreakdown.filter((item) => item.code === column.code).reduce((sum, item) => sum + Number(item.amount || 0), 0) * 100) / 100);
+      : Math.round(row.deductionBreakdown.filter((item) => workforceDeductionDisplayHead(item).code === column.code).reduce((sum, item) => sum + Number(item.amount || 0), 0) * 100) / 100);
     const additionalValues: ExportValue[] = additionalPayments.flatMap((column): ExportValue[] => {
       if (blankPayments) return column.calculationType === "manual_amount" ? [""] : ["", "", ""];
       const item = (row.additionalPaymentBreakdown ?? []).find((value) => (value.fieldId || value.code) === (column.fieldId || column.code));

@@ -1397,8 +1397,16 @@ export function WorkforcePayoutTable({ audience = "workforce", banks = [], canDe
                             <thead><tr><th scope="col">Deduction</th><th className="payout-money" scope="col">Total</th></tr></thead>
                             <tbody>
                               {deductionDisplay.other.map((item) => <tr key={item.code}><td><strong>{item.label}</strong></td><td className="negative payout-money"><strong>- {money(item.amount)}</strong></td></tr>)}
+                              {deductionDisplay.advances.length ? <tr>
+                                <td><details><summary><strong>Advance</strong> · {deductionDisplay.advances.length} deduction{deductionDisplay.advances.length === 1 ? "" : "s"} · Expand details</summary>
+                                  <ReportTable aria-label="Advance deduction breakdown"><thead><tr><th>Advance / reference</th><th>Deducted</th></tr></thead><tbody>
+                                    {deductionDisplay.advances.map((item, index) => <tr key={item.recoveryKey || `${item.code}-${index}`}><td>{item.label}{item.recoveryKey ? <small className="subtle"> · {item.recoveryKey.startsWith("ADVANCE:") ? `ADV-${item.recoveryKey.slice(8, 16)}` : item.recoveryKey}</small> : null}</td><td className="negative payout-money">− {money(item.amount)}</td></tr>)}
+                                  </tbody></ReportTable>
+                                </details></td>
+                                <td className="negative payout-money"><strong>− {money(deductionDisplay.advanceTotal)}</strong></td>
+                              </tr> : null}
                               {deductionDisplay.losses.length ? <tr>
-                                <td><details><summary><strong>Shipment loss</strong> · {deductionDisplay.losses.length} deduction{deductionDisplay.losses.length === 1 ? "" : "s"}</summary>
+                                <td><details><summary><strong>Shipment loss</strong> · {deductionDisplay.losses.length} deduction{deductionDisplay.losses.length === 1 ? "" : "s"} · Expand details</summary>
                                   <ReportTable aria-label="Shipment loss breakdown"><thead><tr><th>Shipment / loss period</th><th>Deducted</th></tr></thead><tbody>
                                     {deductionDisplay.losses.map((item, index) => <tr key={item.recoveryKey || `${item.code}-${index}`}><td>{item.label.replace(/^Loss recovery · /, "")}</td><td className="negative payout-money">− {money(item.amount)}</td></tr>)}
                                   </tbody></ReportTable>
