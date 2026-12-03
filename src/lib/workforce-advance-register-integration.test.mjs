@@ -175,6 +175,15 @@ test("high-frequency attendance and shipment revisions are scoped to the payout 
 test("recovery hardening versions all loader inputs and preserves FIFO audit history", () => {
   const loaderTables = new Set([...payoutLoader.matchAll(/\.from\(["']([^"']+)["']\)/g)].map((match) => match[1]));
   for (const table of loaderTables) {
+    if (table === "workforce_payout_production_facts") {
+      const projection = source("../../supabase/migrations/20261203081951_worked_id_absent_production_projection.sql");
+      assert.match(projection, /from public\.workforce_custom_production_inputs/);
+      assert.match(projection, /public\.workforce_worked_id_absent_days/);
+      assert.match(recoveryHardeningMigration, /'workforce_custom_production_inputs'/);
+      const review = source("../../supabase/migrations/20261107055448_workforce_worked_id_review.sql");
+      assert.match(review, /workforce_bump_payout_period_dependency_revision\(p_company,p_date\)/);
+      continue;
+    }
     if (table === "provider_member_nil_maps") {
       // Nill is a report-only label. Allocation edits already bump revisions;
       // changing this disposition alone must not invalidate published earnings.
