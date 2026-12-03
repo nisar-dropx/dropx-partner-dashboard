@@ -284,6 +284,15 @@ export async function saveFleetVendor(formData: FormData) {
     const station = await supabaseAdmin!.from("stations").select("id").eq("company_id", companyId).eq("station_code", vehicle.data.station_code).single();
     if (station.error) throw new Error(station.error.message);
     assertLocation(authorization, station.data.id);
+    const existingVendorId = clean(formData.get("existing_vendor_id"));
+    if (existingVendorId) {
+      const vendor = await supabaseAdmin!.from("vendors").select("location_id").eq("company_id", companyId).eq("id", existingVendorId).single();
+      if (vendor.error) throw new Error("Registered vendor was not found.");
+      assertLocation(authorization, vendor.data.location_id);
+      const attached = await supabaseAdmin!.rpc("vendor_attach_fleet_profile", { p_company: companyId, p_vehicle: vehicleId, p_vendor: existingVendorId, p_actor: authorization.userId });
+      if (attached.error) throw new Error(attached.error.message);
+      return "Registered vendor linked to this Fleet van. Its existing supplier profile is reused.";
+    }
     const mobile = required(formData.get("mobile"), "Vendor mobile");
     const email = required(formData.get("email"), "Vendor email");
     if (!/^[0-9+ ()-]{8,20}$/.test(mobile) || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) throw new Error("Enter valid vendor contact details.");

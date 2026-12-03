@@ -6,6 +6,7 @@ await db.exec(`create role service_role; create role anon; create role authentic
 create table companies(id uuid primary key); create table profiles(id uuid primary key);
 create table stations(id uuid primary key,company_id uuid,station_code text);
 create table vendors(id uuid primary key default gen_random_uuid(),company_id uuid,full_name text,mobile text,email text,date_of_join date,location_id uuid,created_by uuid,designation text,updated_at timestamptz,deleted_at timestamptz);
+alter table vendors add column is_active boolean default true;
 create table designations(id uuid primary key,code text);
 create table fleet_vehicle_sources(id uuid primary key,company_id uuid,designation_id uuid);
 create table fleet_vehicles(id uuid primary key,company_id uuid,source_id uuid,station_code text,vendor_id uuid references vendors(id),deployment_date date,vendor_name text,vendor_contact_number text);
@@ -22,6 +23,7 @@ create table fleet_vehicle_day_confirmations(id uuid,company_id uuid,vehicle_id 
 `);
 await db.exec(readFileSync('supabase/migrations/20261029213000_vendor_service_lifecycle.sql','utf8'));
 await db.exec(readFileSync('supabase/migrations/20261203094415_vendor_fleet_statement_review.sql','utf8'));
+await db.exec(readFileSync('supabase/migrations/20261203095055_vendor_fleet_existing_supplier_link.sql','utf8'));
 const id = n => `00000000-0000-0000-0000-${String(n).padStart(12,'0')}`;
 const [company,actor,station,vendor,head,contact,contract,category,van,source,designation] = Array.from({length:11},(_,i)=>id(i+1));
 await db.query(`insert into companies values($1)`,[company]);
@@ -36,6 +38,8 @@ await db.query(`insert into fleet_vehicles(id,company_id,source_id,station_code,
 await db.query(`insert into vendor_service_categories(id,company_id,code,name) values($1,$2,'VAN_VENDOR','Van')`,[category,company]);
 const insertContract=async (cid=contract,loc=station) => db.query(`insert into vendor_service_contracts(id,company_id,vendor_id,category_id,location_id,fleet_vehicle_id,contract_no,start_date,rate_amount,attendance_source,payment_contact_id,payment_head_id,next_period_start,status) values($1,$2,$3,$4,$5,$6,$1::uuid::text,'2026-11-01',30000,'manual',$7,$8,'2026-11-01','active')`,[cid,company,vendor,category,loc,van,contact,head]);
 await insertContract();
+await db.query(`select vendor_attach_fleet_profile($1,$2,$3,$4)`,[company,van,vendor,actor]);
+await assert.rejects(db.query(`select vendor_attach_fleet_profile($1,$2,$3,$4)`,[id(999),van,vendor,actor]),/active registered vendor/);
 await assert.rejects(insertContract(id(90)),/overlapping/);
 await assert.rejects(insertContract(id(91),id(999)),/scope/);
 const src=async()=> (await db.query(`select vendor_statement_sources($1,$2,'2026-11-01','2026-11-30') data`,[company,contract])).rows[0].data;
