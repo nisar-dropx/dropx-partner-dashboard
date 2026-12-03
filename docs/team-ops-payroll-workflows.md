@@ -1,3 +1,15 @@
+## Nill Map replaces overlapping mapping coverage — 3 December 2026
+
+Saving Nill Map now replaces the exact company/provider/station/member mapping
+coverage in its Effective From–To interval. Blank To replaces all upcoming
+coverage until explicitly remapped. Earlier dates are retained; a bounded Nill
+period also retains dates after To. Replaced rows are cancelled or shortened,
+never deleted; replacement events retain the original dates and mapping ID.
+Normal publication, bank-processing and finalized-payment triggers still apply,
+and any failure rolls back the whole Nill save. No existing mapping is changed
+by deploying the migration; replacement happens only on an authorized Save.
+Migration: `20261203051426_provider_nil_map_supersedes_overlaps.sql`.
+
 ## Redispute final-outcome download reference columns — 3 December 2026
 
 Download outcomes includes the original loss period/type (for example September
