@@ -1,4 +1,5 @@
 export type WorkforceAdvanceRegisterViewRow = {
+  workerType?: "employee" | "contractor" | "workforce";
   advanceNumber: string;
   advanceDate: string;
   /** Payroll month when recovery should start (YYYY-MM-01). Optional for older fixtures. */
@@ -32,6 +33,7 @@ export type WorkforceAdvanceFilterSelection = {
   sources: readonly string[];
   registrationStatuses: readonly WorkforceAdvanceRegisterViewRow["linkStatus"][];
   payrollMonths?: readonly string[];
+  categories?: readonly string[];
   dateFrom: string;
   dateTo: string;
 };
@@ -52,6 +54,10 @@ export type WorkforceAdvanceFacet =
   | "status"
   | "source"
   | "registrationStatus";
+
+export function advanceCategory(row: WorkforceAdvanceRegisterViewRow) {
+  return row.workerType === "employee" ? "Employee" : row.workerType === "contractor" ? "Contractor" : row.workerType === "workforce" ? "Workforce" : "Unknown";
+}
 
 export function advanceDeductedMonths(row: WorkforceAdvanceRegisterViewRow) {
   return [...new Set((row.recoveryHistory ?? []).filter(line => Number(line.amount)>0 && ["deducted","confirmed","waived","deducted in payout"].includes(line.status))
@@ -108,6 +114,7 @@ export function matchesWorkforceAdvanceFilters(
     row.dropxId,
     row.originalDropxId,
     row.workforceName,
+    advanceCategory(row),
     row.designation,
     row.location,
     row.paidLocation,
@@ -120,6 +127,7 @@ export function matchesWorkforceAdvanceFilters(
   ].some((value) => normalized(value).includes(term));
 
   return matchesSearch
+    && includesSelected(filters.categories ?? [], advanceCategory(row))
     && includesSelected(filters.designations, row.designation)
     && includesSelected(filters.locations, row.location)
     && includesSelected(filters.paidLocations, row.paidLocation)
@@ -181,6 +189,7 @@ export function buildWorkforceAdvanceCsv(rows: readonly WorkforceAdvanceRegister
     "Advance Number",
     "DropX ID",
     `${personLabel} Name`,
+    "Category",
     "Designation",
     "Current Location",
     "Advance Paid At",
@@ -203,6 +212,7 @@ export function buildWorkforceAdvanceCsv(rows: readonly WorkforceAdvanceRegister
     row.advanceNumber,
     row.dropxId,
     row.workforceName,
+    advanceCategory(row),
     row.designation,
     row.location,
     row.paidLocation,

@@ -246,3 +246,19 @@ test('payroll month uses actual recovery history and also exposes the remaining 
  assert.deepEqual(advancePayrollMonths({...completed,pending:800}),['2026-11','2026-12']);
  assert.equal(matchesWorkforceAdvanceFilters(completed,'',{...all,payrollMonths:['2026-10','2026-11']}),true);
 });
+
+
+test("category filters combine with locations and export canonical categories", () => {
+  const categories = ["employee", "contractor", "workforce"].map((workerType, i) => ({ ...rows[0], advanceNumber: "CAT-" + i, workerType, location: i === 1 ? "JUGD" : "NLRF" }));
+  const filters = { designations: [], locations: [], paidLocations: [], paymentModes: [], statuses: [], sources: [], registrationStatuses: [], dateFrom: "", dateTo: "", categories: ["Employee", "Contractor"] };
+  assert.deepEqual(filterWorkforceAdvanceRows(categories, "", filters).map(row => row.workerType), ["employee", "contractor"]);
+  const filtered = filterWorkforceAdvanceRows(categories, "", { ...filters, locations: ["NLRF"] });
+  assert.equal(filtered.length, 1);
+  const csv = buildWorkforceAdvanceCsv(filtered);
+  assert.match(csv, /"Category"/);
+  assert.match(csv, /"Employee"/);
+  assert.doesNotMatch(csv, /"Contractor"/);
+  const simpleCsv = buildWorkforceAdvanceCsv([{ ...filtered[0], externalReference: "EXT001" }]);
+  assert.equal(simpleCsv.split("\r\n")[0].split(",").length, simpleCsv.split("\r\n")[1].split(",").length);
+  assert.equal(filterWorkforceAdvanceRows(categories, "", { ...filters, categories: ["Unknown"] }).length, 0);
+});
