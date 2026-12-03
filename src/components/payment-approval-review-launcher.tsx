@@ -1,6 +1,8 @@
 "use client";
 
 import { PaymentRequestFacts } from "@/components/payment-request-facts";
+import { VehicleServiceEvidenceDetails } from "@/components/vehicle-service-evidence";
+import type { AdhocDriverDetails, VehicleServiceEvidence } from "@/lib/adhoc-driver";
 import type { PaymentRequestFact } from "@/lib/payment-request-facts";
 import { ExternalLink, Eye, X } from "lucide-react";
 import { useRouter } from "next/navigation";
@@ -59,7 +61,8 @@ type ReviewLog = {
 };
 type ReviewDetail = {
   facts?: PaymentRequestFact[];
-  driver?: { reason_label: string; work_date: string; person_name?: string; dropx_id?: string; vehicle_no?: string; workforce_id?: string } | null;
+  driver?: AdhocDriverDetails | null;
+  serviceHistory?: { evidence: VehicleServiceEvidence | null; error: string | null } | null;
   fuelHistory?: { rows: { provider: string; reference: string; amount: number; litres: number }[]; latestDate: string | null; error?: string } | null;
   vehicle?: { vehicle_no: string } | null;
   fuel?: { vehicle_no: string; fuel_date: string; litres: number | null } | null;
@@ -276,6 +279,9 @@ export function PaymentApprovalReviewLauncher({
           {detailLoading ? <div className="payment-review-optional-loading" role="status"><span className="inline-spinner" aria-hidden="true" /><div><strong>Loading additional evidence</strong><small>You can approve, return, reject, or open another request now.</small></div></div> : null}
           {detailError ? <div className="message-panel error" role="alert"><strong>Additional evidence unavailable</strong><p>{detailError}</p><button className="button secondary compact" onClick={() => { setDetailError(""); setDetailAttempt((value) => value + 1); }} type="button">Retry details</button></div> : null}
           <PaymentRequestFacts facts={detail?.facts ?? []} />
+          {detail?.serviceHistory?.error ? <p role="alert" className="payment-form-warning">{detail.serviceHistory.error}</p> : null}
+          {detail?.serviceHistory?.evidence ? <VehicleServiceEvidenceDetails evidence={detail.serviceHistory.evidence} /> : null}
+          {detail?.driver?.service_evidence ? <details><summary>Evidence saved when requested</summary><VehicleServiceEvidenceDetails evidence={detail.driver.service_evidence} snapshotAt={detail.driver.service_evidence_recorded_at} /></details> : null}
           {detail?.replacement ? <div className="message-panel"><strong>{detail.replacement.reason}</strong><p>{detail.replacement.number} · {detail.replacement.model} · Replacement date: {detail.replacement.date}</p></div> : null}
           {detail?.answers.length ? <div className="table-wrap payment-review-answers"><table><tbody>{detail.answers.map((answer) => <tr key={answer.id}><th>{answer.questionText}</th><td>{answer.attachments.length ? <span className="payment-attachment-list">{answer.attachments.map((file) => <span className="payment-attachment-cell" key={file.url}><span>{file.name}</span><button aria-label={`View ${file.name}`} className="icon-button payment-attachment-view" onClick={() => setAttachment(file)} title="View attachment" type="button"><Eye size={16} /></button></span>)}</span> : <span className="payment-review-answer-value">{answer.answerValue || "-"}</span>}</td></tr>)}</tbody></table></div> : detail && !detail.answers.length ? <p className="subtle">No additional fields were supplied.</p> : null}
 

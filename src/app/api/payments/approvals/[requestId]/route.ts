@@ -1,5 +1,6 @@
 import { paymentRequestFacts } from "@/lib/payment-request-facts";
 import { adhocDriverDetails } from "@/lib/adhoc-driver";
+import { loadVehicleServiceEvidence } from "@/lib/vehicle-service-evidence-server";
 import { loadSameDayFuel } from "@/lib/van-fuel-server";
 import { paymentVehicleDetails } from "@/lib/vehicle-payment";
 import { vanFuelDetails } from "@/lib/van-fuel";
@@ -125,10 +126,13 @@ export async function GET(_request: Request, context: { params: { requestId: str
     const head = relation(request.payment_heads);
 
     const fuel = vanFuelDetails(request.details);
+    const driver = adhocDriverDetails(request.details);
+    const serviceHistory = await loadVehicleServiceEvidence(companyId, driver);
     const fuelHistory = fuel ? await loadSameDayFuel(companyId, fuel.vehicle_no, fuel.fuel_date).catch(() => ({ rows: [], latestDate: null, error: "Fuel history unavailable" })) : null;
     return NextResponse.json({
       facts: paymentRequestFacts(request),
-      driver: adhocDriverDetails(request.details),
+      driver,
+      serviceHistory,
       vehicle: paymentVehicleDetails(request.details),
       fuelHistory,
       fuel: vanFuelDetails(request.details),

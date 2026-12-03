@@ -2,7 +2,21 @@ export type AdhocDriverDetails = {
   reason_key: string; reason_label: string; work_date: string;
   workforce_id?: string; person_name?: string; dropx_id?: string;
   vehicle_id?: string; vehicle_no?: string;
+  service_episode_id?: string; service_evidence?: VehicleServiceEvidence;
+  service_evidence_recorded_at?: string;
 };
+export type VehicleServiceEvidence = {
+  episode_id: string; started_at: string; ended_at: string | null;
+  timeline: { id: string; status: string; label: string; reason: string | null; comment: string | null;
+    expected_operational_date: string | null; started_at: string; ended_at: string | null;
+    recorded_at: string; actor: string }[];
+};
+export function vehicleServiceDateBounds(now = new Date()) {
+  const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit' }).format(now);
+  const previous = new Date(`${today}T00:00:00Z`);
+  previous.setUTCDate(previous.getUTCDate() - 1);
+  return { today, yesterday: previous.toISOString().slice(0, 10) };
+}
 export type AdhocDriverReason = { reason_key: string; label: string; designation_codes: string[] };
 export type AdhocDriverPerson = { id: string; full_name: string; dropx_id: string; designation_code: string };
 export function adhocDriverDetails(value: unknown): AdhocDriverDetails | null {

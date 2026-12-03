@@ -9,6 +9,7 @@ export async function prepareVehiclePayment(companyId: string, code: string, sta
     // An approved estimate retains its person, work date and vehicle.
     if (preserveVehicle) return { details: previous };
     const candidate = { reason_key: String(form.get('driver_reason') ?? ''), work_date: String(form.get('driver_work_date') ?? ''),
+      service_episode_id: String(form.get('driver_service_episode_id') ?? '') || null,
       workforce_id: String(form.get('driver_workforce_id') ?? '') || null,
       vehicle_id: String(form.get('driver_vehicle_id') ?? '') || null };
     const result = await supabaseAdmin.rpc('validate_adhoc_driver_request', { p_company: companyId, p_station_code: station, p_details: candidate,

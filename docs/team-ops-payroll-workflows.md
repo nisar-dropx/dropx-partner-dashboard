@@ -1345,3 +1345,28 @@ Provider ID links in review open an in-screen month table of imported delivery/C
 Explicit Worked ID absence excludes the original mapped ID rows from payroll shipment facts, including later report imports. Raw CPS reports remain intact and available for assignment; reassigned shares are included exactly once for the actual worker. Reopening a recipient does not pay an owner with a separate absence decision. Only reopening that absence restores original eligibility. Migration: `20261203081409_worked_id_absent_delivery_exclusion.sql`. Existing paid/month locks and imported-attendance conflict checks remain in force.
 
 Final updates retain saved work dates in the selected month even if original punches are removed, a designation changes or the payment setup changes. History-only rows do not invent a punch or bypass save validation. They receive the same mapping locks and can be reopened while the period permits it. Explicit absence also excludes uploaded production from payroll through the private `workforce_payout_production_facts` view; raw inputs remain unchanged (`20261203081951_worked_id_absent_production_projection.sql`).
+
+## Vehicle-service replacement requests — 3 December 2026
+
+Adhoc Driver → Vehicle service accepts today and yesterday only, using IST calendar
+boundaries. Eligibility comes from recorded Fleet status intervals overlapping the
+selected day, not the current status or an expected return date. Consecutive
+Breakdown / Under service entries (including comment and reason edits) form one
+service episode. An operational interval or a gap starts another episode.
+
+One request reserves each episode, including drafts, rejected and cancelled
+requests. Correct/resubmit the original request instead of creating a duplicate.
+Reservations are permanent and unique in `payment_vehicle_service_claims`; existing
+legacy requests are checked without rewriting them. Stale drafts and resubmissions
+must pass the date window again. Later approval/payment of unchanged submissions
+remains possible. Driver/DCD leave and payroll absence policies are unchanged.
+
+The request saves a server-derived Fleet evidence snapshot. The authorized approval
+view also loads the current episode, showing start/end, reason, comments, expected
+return and recorded-by/timestamps; saved evidence remains available separately.
+Dates and timestamps are displayed in IST. No synthetic claims are created live.
+
+Apply only `20261203101214_adhoc_vehicle_service_episode.sql` with the matching app
+release. `pnpm run test:vehicle-service` covers repeatable migrations, dates, status
+intervals, one-request enforcement, correction lifecycle, legacy claims, access,
+UI/date boundaries and evidence rendering. It runs in `test:payment-oversight`.
