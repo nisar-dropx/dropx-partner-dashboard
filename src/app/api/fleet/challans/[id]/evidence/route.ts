@@ -1,3 +1,4 @@
+import { verifyChallanDocumentProof } from "@/lib/challan-document-proof";
 import { NextResponse } from "next/server";
 import { getAuthorization, hasPermission } from "@/lib/authorization";
 import { requireCompanyId } from "@/lib/company-scope";
@@ -18,6 +19,17 @@ export const runtime = "nodejs";
 export async function GET(request: Request) {
   try {
     if (!supabaseAdmin) return NextResponse.json({ error: "Database service is unavailable." }, { status: 500 });
+    const proof=request.headers.get("x-dropx-challan-proof");
+    if(proof) {
+      const id=new URL(request.url).pathname.split("/").filter(Boolean).at(-2)||"";
+      const verified=verifyChallanDocumentProof(process.env.CHALLAN_DOCUMENT_BRIDGE_SECRET||"",proof,id);
+      if(!verified) return NextResponse.json({error:"Invalid or expired document request."},{status:403});
+      const doc=await supabaseAdmin.from("fleet_challans").select("drive_file_id").eq("company_id",verified.company).eq("id",id).maybeSingle();
+      if(!doc.data?.drive_file_id)return NextResponse.json({error:"Document not found."},{status:404});
+      const file=await downloadFleetChallanDriveFile(doc.data.drive_file_id);
+      if(!["application/pdf","image/png","image/jpeg","image/webp"].includes(file.mime))return NextResponse.json({error:"Unsupported document."},{status:415});
+      return new NextResponse(Buffer.from(file.bytes),{headers:{"Content-Type":file.mime,"Content-Disposition":`inline; filename*=UTF-8''${encodeURIComponent(file.name)}`,"Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff"}});
+    }
     const authorization = await getAuthorization();
     if (!authorization) return NextResponse.json({ error: "Login required." }, { status: 401 });
     const companyId = requireCompanyId(authorization);

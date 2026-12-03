@@ -12,4 +12,4 @@ Recovery totals distinguish assigned amounts, draft payroll and applied deductio
 
 Validation: isolated PostgreSQL fixture applies the migration twice and exercises transfer boundaries, missing history, company isolation, payment/recovery independence, partial recovery, scope changes, audits, repeat approval and processing/posted-payroll guards. Existing bank-deposit and filter tests remain applicable. Targeted TypeScript checks cover both products.
 
-The shared migration is owned by the OpsPulse release. Fleet's specialised Git branch must be deployed to the Fleet project only. OpsPulse requires the same private Google OAuth document reader configured in Fleet; no Drive sharing permissions are changed.
+The shared migration is owned by the OpsPulse release. Fleet's specialised Git branch must be deployed to the Fleet project only. OpsPulse delegates each authorised document request to Fleet using a server-only, one-minute signature bound to the company and challan. Fleet retains its private Google OAuth reader. No Drive sharing permissions are changed.
