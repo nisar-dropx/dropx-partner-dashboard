@@ -27,6 +27,9 @@ test('van and ODCD identity choices produce auditable fields for the database po
  const form=new FormData();form.set('delivery_work_date','2026-11-04');form.set('delivery_performer_mode','existing_odcd');form.set('delivery_provider_employee_id','ODCD123');form.set('delivery_identity_confirmed','yes');
  const van=deliveryIdentityFields(form,'van_execution');
  assert.equal(van.delivery_performer_mode,'existing_odcd');assert.equal(van.delivery_provider_employee_id,'ODCD123');assert.equal(van.delivery_identity_confirmed,true);
+ for (const supplied of ['van_driver','existing_odcd','bike_da']) { form.set('delivery_performer_mode',supplied); assert.equal(deliveryIdentityFields(form,'van_execution').delivery_performer_mode,supplied,'Honor the station’s explicit performer selection'); }
+ form.set('delivery_performer_mode','');assert.throws(()=>deliveryIdentityFields(form,'van_execution'),/Choose who performed/);
+ form.set('delivery_performer_mode','bike_da');
  const odcd=deliveryIdentityFields(form,'paid_associate_day');
  assert.equal(odcd.delivery_performer_mode,'standalone_odcd');
  form.delete('delivery_identity_confirmed');assert.throws(()=>deliveryIdentityFields(form,'van_execution'),/Confirm/);

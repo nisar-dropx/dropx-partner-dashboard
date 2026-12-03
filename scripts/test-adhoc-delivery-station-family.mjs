@@ -111,4 +111,5 @@ assert.equal((await db.query('select count(*)::int n from revision_audit')).rows
 await db.exec("update payment_requests set status='processed' where id=3");
 assert.equal((await db.query('select count(*)::int n from revision_audit')).rows[0].n,before+1,'Retry does not duplicate payout refresh');
 await assert.rejects(()=>db.exec(`update payment_requests set delivery_performer_workforce_id='${id(99)}' where id=3`),/frozen/);
+await (await import('./test-vehicle-only-review-locks.mjs')).testVehicleOnlyReviewLocks(db,{company,worker,other,base,xpt,id});
 await db.close();console.log('PASS delivery identity, station family, actual payment reconciliation with overlapping payouts, refreshes and retry.');

@@ -7,14 +7,15 @@ import type { DeliveryIdentityPolicy, DeliveryPerformerMode } from "@/lib/adhoc-
 type RosterResponse = { options?: SearchableSelectOption[]; manualWorkforce?: SearchableSelectOption[]; client?: string; error?: string };
 
 const modeCopy: Record<Exclude<DeliveryPerformerMode, "standalone_odcd">, { label: string; effect: string }> = {
-  van_driver: { label: "Van driver performed the deliveries", effect: "Once this ad hoc payment is paid, all normal pay for this delivery ID on this date is excluded across its base-station and XPT mappings." },
-  bike_da: { label: "Existing bike DA performed the deliveries", effect: "Captured for audit only; the DA's normal payout remains." },
-  existing_odcd: { label: "Existing ODCD DA performed the deliveries", effect: "Once this ad hoc payment is paid, this date’s rent/base pay is excluded across the ID’s base-station and XPT mappings. Variable delivery pay remains." }
+  van_driver: { label: "Van driver delivered · exclude normal DA pay", effect: "Once paid, this request excludes normal pay for the selected delivery ID on this date, including base and linked XPT mappings." },
+  bike_da: { label: "Separate DA delivered · retain normal DA pay", effect: "The van payment is separate. The selected DA’s normal payout remains." },
+  existing_odcd: { label: "Existing ODCD DA delivered · exclude rent/base only", effect: "Once paid, this request excludes this date’s rent/base component. Variable delivery pay remains." }
 };
 
 export function AdhocDeliveryFields({ locationId, policy, initialWorkDate }: { locationId: string; policy: DeliveryIdentityPolicy; initialWorkDate?: string | null }) {
   const [workDate, setWorkDate] = useState(() => initialWorkDate || new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" }).format(new Date()));
-  const [mode, setMode] = useState<DeliveryPerformerMode>(policy === "paid_associate_day" ? "standalone_odcd" : "van_driver");
+  const [vanMode, setVanMode] = useState<Exclude<DeliveryPerformerMode, "standalone_odcd"> | "">("");
+  const mode = policy === "paid_associate_day" ? "standalone_odcd" : vanMode;
   const [options, setOptions] = useState<SearchableSelectOption[]>([]);
   const [manualWorkforce, setManualWorkforce] = useState<SearchableSelectOption[]>([]);
   const [selected, setSelected] = useState("");
@@ -43,7 +44,7 @@ export function AdhocDeliveryFields({ locationId, policy, initialWorkDate }: { l
 
   const effect = policy === "paid_associate_day"
     ? "This separately paid day will be excluded from the normal payout."
-    : modeCopy[mode as Exclude<DeliveryPerformerMode, "standalone_odcd">].effect;
+    : vanMode ? modeCopy[vanMode].effect : "Choose who actually delivered. This selection determines the DA’s payout treatment.";
 
   return (
     <fieldset className="panel-body adhoc-da-fields">
@@ -53,7 +54,8 @@ export function AdhocDeliveryFields({ locationId, policy, initialWorkDate }: { l
         {policy === "van_execution" ? (
           <label>
             Delivery performer *
-            <select className="field" name="delivery_performer_mode_display" onChange={(event) => setMode(event.target.value as DeliveryPerformerMode)} value={mode} required>
+            <select className="field" name="delivery_performer_mode_display" onChange={(event) => setVanMode(event.target.value as typeof vanMode)} value={vanMode} required>
+              <option value="" disabled>Choose who delivered</option>
               {Object.entries(modeCopy).map(([value, copy]) => <option key={value} value={value}>{copy.label}</option>)}
             </select>
           </label>

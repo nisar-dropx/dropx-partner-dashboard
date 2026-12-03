@@ -1405,3 +1405,18 @@ Apply only `20261203101214_adhoc_vehicle_service_episode.sql` with the matching 
 release. `pnpm run test:vehicle-service` covers repeatable migrations, dates, status
 intervals, one-request enforcement, correction lifecycle, legacy claims, access,
 UI/date boundaries and evidence rendering. It runs in `test:payment-oversight`.
+
+## Van delivery selection and attendance review — 3 December 2026
+
+Van requests require an explicit delivery performer; no option is selected by
+default. Honor the saved station choice: `van_driver` excludes the normal DA day,
+`bike_da` (separate DA delivered) preserves normal DA pay, and `existing_odcd`
+excludes only rent/base. Existing requests and bank amounts are unchanged.
+
+Confirmed delivery-linked vehicle expenses with `adhoc_payout_effect = 'none'`
+do not lock Worked ID attendance review or conflict with reviewed work when the
+vehicle expense is paid. Full-day/base-only exclusions, legacy ad hoc payments,
+bank transfers and finalized payroll retain their existing protections. Unknown
+effects fail closed. Migration: `20261203155632_vehicle_only_expenses_preserve_da_review.sql`.
+`verify:adhoc-da` checks both operation orders, retry, unchanged historical rows,
+restricted function access and the existing payout calculations.
