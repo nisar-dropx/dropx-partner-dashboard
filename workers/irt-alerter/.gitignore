@@ -1,0 +1,9 @@
+*.har
+cookies.json
+.env
+wa-session/
+state/
+node_modules/
+measure.log
+irt.log
+out/

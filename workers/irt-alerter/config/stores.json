@@ -1,0 +1,11 @@
+{
+  "_note": "WhatsApp groups are NOT stored here. They come from the Report Bot groups (same per-station war rooms PPI uses).",
+  "stores": [
+    { "code": "TCD4", "city": "Chennai" },
+    { "code": "TTA5", "city": "Hyderabad" },
+    { "code": "TTB3", "city": "Hyderabad" },
+    { "code": "TTG9", "city": "Hyderabad" },
+    { "code": "TCC3", "city": "Chennai" },
+    { "code": "TZC4", "city": "Kanpur" }
+  ]
+}

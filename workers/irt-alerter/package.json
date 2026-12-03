@@ -1,0 +1,23 @@
+{
+  "name": "dropx-irt-alerter",
+  "version": "0.2.0",
+  "private": true,
+  "type": "module",
+  "description": "DropX IRT (Inbound Reconciliation Tool) WhatsApp alerter. Runs on the WorkSpaces VM; reads the Amazon session from Firefox.",
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "tick": "node irt-alerter.mjs --tick",
+    "once": "node irt-alerter.mjs --once",
+    "dry-run": "node irt-alerter.mjs --once --dry-run",
+    "preview": "node irt-alerter.mjs --preview",
+    "replay": "node irt-alerter.mjs --once --dry-run --har config/irt.har --now 2026-12-03T06:30:00+05:30",
+    "check": "node scripts/check.mjs",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "@resvg/resvg-js": "^2.6.2",
+    "satori": "^0.10.14"
+  }
+}

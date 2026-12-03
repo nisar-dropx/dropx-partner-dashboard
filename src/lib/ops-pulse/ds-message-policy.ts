@@ -166,6 +166,22 @@ export function fallbackDsMessagePolicy(messageType: string): DsMessagePolicy {
       urgency: "normal", frequency: "digest", cooldownMinutes: 1440,
       quietStartMinute: null, quietEndMinute: null, thresholdSeconds: null, enabled: true
     },
+    irt_recon_status: {
+      urgency: "normal", frequency: "immediate", cooldownMinutes: 0,
+      quietStartMinute: null, quietEndMinute: null, thresholdSeconds: null, enabled: true
+    },
+    irt_action_needed: {
+      urgency: "high", frequency: "immediate", cooldownMinutes: 0,
+      quietStartMinute: null, quietEndMinute: null, thresholdSeconds: null, enabled: true
+    },
+    irt_iol_ageing: {
+      urgency: "normal", frequency: "immediate", cooldownMinutes: 0,
+      quietStartMinute: null, quietEndMinute: null, thresholdSeconds: null, enabled: true
+    },
+    irt_stow_pendency: {
+      urgency: "high", frequency: "immediate", cooldownMinutes: 0,
+      quietStartMinute: null, quietEndMinute: null, thresholdSeconds: null, enabled: true
+    },
     report_bot_cold_chain: {
       urgency: "critical", frequency: "immediate", cooldownMinutes: 0,
       quietStartMinute: null, quietEndMinute: null, thresholdSeconds: null, enabled: true

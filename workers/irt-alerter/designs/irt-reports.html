@@ -1,0 +1,577 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>IRT WhatsApp Reports Preview</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Space+Grotesk:wght@500;600;700&display=swap">
+<style>
+/* Layout: Side-by-side phone previews of WhatsApp message images */
+:root {
+  --bg: #f0f2f5;
+  --card: #ffffff;
+  --fg: #111827;
+  --muted: #6b7280;
+  --border: #e5e7eb;
+
+  /* Status colors */
+  --red: #ef4444;
+  --orange: #f97316;
+  --amber: #f59e0b;
+  --green: #22c55e;
+  --blue: #3b82f6;
+  --purple: #8b5cf6;
+  --teal: #14b8a6;
+
+  /* WA green */
+  --wa: #25d366;
+  --wa-dark: #128c7e;
+  --wa-bg: #e7f3e8;
+
+  --radius: 12px;
+  --gap: 20px;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #0f172a; --card: #1e293b; --fg: #f1f5f9; --muted: #94a3b8; --border: #334155;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] { --bg: #0f172a; --card: #1e293b; --fg: #f1f5f9; --muted: #94a3b8; --border: #334155; color-scheme: dark; }
+
+* { box-sizing: border-box; margin: 0; padding: 0; }
+body {
+  background: var(--bg); color: var(--fg);
+  font-family: 'Inter', sans-serif; font-size: 14px;
+  padding-left: max(16px, env(safe-area-inset-left,0px));
+  padding-right: max(16px, env(safe-area-inset-right,0px));
+  padding-block: 24px;
+}
+
+h1 { font-family: 'Space Grotesk', sans-serif; font-size: 22px; font-weight: 700; margin-bottom: 4px; }
+.subtitle { color: var(--muted); font-size: 13px; margin-bottom: 28px; }
+
+.section-label {
+  font-family: 'Space Grotesk', sans-serif;
+  font-size: 11px; font-weight: 600; letter-spacing: .08em;
+  text-transform: uppercase; color: var(--muted);
+  margin-bottom: 10px; margin-top: 32px;
+}
+
+/* Grid of phone frames */
+.grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+  gap: var(--gap);
+}
+
+/* Phone frame */
+.phone {
+  background: #111; border-radius: 24px;
+  padding: 12px; box-shadow: 0 8px 32px rgba(0,0,0,.25);
+}
+.phone-inner {
+  background: #e5ddd5;
+  border-radius: 16px; overflow: hidden;
+  min-height: 200px;
+}
+.phone-header {
+  background: var(--wa-dark); color: #fff;
+  padding: 10px 14px; font-size: 13px; font-weight: 600;
+  display: flex; align-items: center; gap: 8px;
+}
+.phone-header .avatar {
+  width: 30px; height: 30px; border-radius: 50%;
+  background: var(--wa); display: flex; align-items: center;
+  justify-content: center; font-weight: 700; font-size: 13px; flex-shrink: 0;
+}
+.phone-header .info { line-height: 1.3; }
+.phone-header .sub { font-size: 10px; opacity: .75; font-weight: 400; }
+
+/* WhatsApp message bubble */
+.bubble {
+  background: #fff;
+  border-radius: 0 10px 10px 10px;
+  margin: 10px 10px 4px 10px;
+  padding: 10px 12px;
+  box-shadow: 0 1px 2px rgba(0,0,0,.1);
+  font-size: 12.5px; line-height: 1.55;
+  max-width: 95%;
+  font-family: -apple-system, 'Segoe UI', sans-serif;
+}
+.bubble .wa-time {
+  text-align: right; font-size: 10px; color: #999; margin-top: 4px;
+}
+
+/* Message card inside bubble */
+.msg-title {
+  font-weight: 700; font-size: 13px;
+  display: flex; align-items: center; gap: 6px;
+  margin-bottom: 8px; border-bottom: 1px solid #eee;
+  padding-bottom: 6px; line-height: 1.3;
+}
+.msg-store {
+  font-size: 10.5px; color: #555;
+  margin-bottom: 8px; font-weight: 500;
+}
+.msg-row {
+  display: flex; justify-content: space-between; align-items: center;
+  padding: 3px 0; border-bottom: 1px solid #f3f3f3; gap: 8px;
+  font-size: 12px;
+}
+.msg-row:last-child { border-bottom: none; }
+.msg-row .label { color: #444; flex: 1; }
+.msg-row .val { font-weight: 600; font-variant-numeric: tabular-nums; }
+
+.badge {
+  display: inline-flex; align-items: center;
+  padding: 2px 7px; border-radius: 999px;
+  font-size: 10px; font-weight: 700; line-height: 1.4;
+}
+.badge.red { background: #fee2e2; color: #b91c1c; }
+.badge.orange { background: #ffedd5; color: #c2410c; }
+.badge.amber { background: #fef3c7; color: #92400e; }
+.badge.green { background: #dcfce7; color: #15803d; }
+.badge.blue { background: #dbeafe; color: #1e40af; }
+.badge.purple { background: #ede9fe; color: #6d28d9; }
+.badge.gray { background: #f3f4f6; color: #374151; }
+
+.section-divider {
+  border-top: 1.5px dashed #e0e0e0;
+  margin: 8px 0;
+}
+.msg-section-head {
+  font-size: 11px; font-weight: 700; color: #333;
+  margin: 6px 0 4px; text-transform: uppercase; letter-spacing: .04em;
+}
+.alert-row {
+  display: flex; align-items: flex-start; gap: 6px;
+  padding: 4px 6px; border-radius: 6px;
+  margin-bottom: 4px; font-size: 11.5px; line-height: 1.4;
+}
+.alert-row.red { background: #fef2f2; }
+.alert-row.amber { background: #fffbeb; }
+.alert-row.blue { background: #eff6ff; }
+.alert-row .icon { font-size: 13px; flex-shrink: 0; margin-top: 1px; }
+.alert-row .text { color: #222; font-weight: 400; }
+.alert-row .text strong { font-weight: 400; }
+
+.shipment-block {
+  background: #f8f9fa; border-radius: 6px;
+  padding: 6px 8px; margin: 4px 0; font-size: 11.5px;
+}
+.shipment-block .sh-head {
+  font-weight: 700; display: flex; justify-content: space-between; align-items: center;
+}
+.shipment-block .sh-time { font-size: 10px; color: #666; }
+.sh-row { display: flex; justify-content: space-between; padding: 1px 0; color: #333; }
+.sh-row .sh-label { color: #666; }
+
+.iol-table { width: 100%; border-collapse: collapse; font-size: 11px; }
+.iol-table th { font-size: 10px; font-weight: 700; color: #555; text-align: right; padding: 2px 4px 4px; border-bottom: 1.5px solid #ccc; }
+.iol-table th:first-child { text-align: left; }
+.iol-table td { padding: 3px 4px; border-bottom: 1px solid #f3f3f3; text-align: right; font-variant-numeric: tabular-nums; color: #222; }
+.iol-table td:first-child { text-align: left; font-weight: 600; color: #222; }
+.iol-table tr:last-child td { border-bottom: none; font-weight: 800; border-top: 1.5px solid #ccc; padding-top: 4px; }
+.iol-num-red { color: #b91c1c; font-weight: 800; }
+.iol-num-orange { color: #ef4444; font-weight: 700; }
+.iol-num-normal { color: #222; }
+
+.caption { font-size: 11px; color: var(--muted); margin-top: 6px; text-align: center; }
+
+/* Frame label */
+.frame-label {
+  font-family: 'Space Grotesk', sans-serif;
+  font-size: 12px; font-weight: 600; color: var(--muted);
+  text-align: center; margin-top: 10px;
+}
+</style>
+</head>
+<body>
+
+<h1>IRT WhatsApp Report Images</h1>
+<p class="subtitle">Sample message cards to finalise before development — dark store ops alerts sent to store-specific groups</p>
+
+<!-- ═══════════════════════════════════ MESSAGE 1 ═══════════════════════════════════ -->
+<div class="section-label">Message 1 — Action Needed Alert (triggers when pending ACKs exist)</div>
+<div class="grid">
+  <div>
+    <div class="phone">
+      <div class="phone-inner">
+        <div class="phone-header">
+          <div class="avatar">T4</div>
+          <div class="info">
+            TCD4 Ops Group
+            <div class="sub">Dark Store · Chennai</div>
+          </div>
+        </div>
+        <div class="bubble">
+          <div class="msg-title">🚨 IRT Action Needed · TCD4</div>
+          <div class="msg-store">📍 Dark Store · Chennai · 03 Dec 2026 · 06:30 AM</div>
+
+          <div class="alert-row red">
+            <span class="icon">🔴</span>
+            <span class="text">High-value Shortage: 3 pending ACK<br>Short units on items over ₹2,000 awaiting acknowledgement</span>
+          </div>
+          <div class="alert-row amber">
+            <span class="icon">🟠</span>
+            <span class="text">High-value Damage: 1 pending ACK<br>Damaged units on items over ₹2,000 awaiting acknowledgement</span>
+          </div>
+
+          <div class="section-divider"></div>
+          <div class="msg-row">
+            <span class="label">Recon Pending shipments</span>
+            <span class="val"><span class="badge blue">2</span></span>
+          </div>
+          <div class="msg-row">
+            <span class="label">Need Recon Reason</span>
+            <span class="val"><span class="badge amber">5</span></span>
+          </div>
+          <div class="msg-row">
+            <span class="label">Reconciled (Shortage)</span>
+            <span class="val"><span class="badge orange">3</span></span>
+          </div>
+
+          <div class="section-divider"></div>
+          <div style="font-size:11px;color:#555;">Pending ACKs are not date-filtered — stow flags for yesterday (D-1). Please acknowledge immediately.</div>
+          <div class="wa-time">06:30 ✓✓</div>
+        </div>
+      </div>
+    </div>
+    <div class="frame-label">Action Needed Alert (with issues)</div>
+  </div>
+
+  <div>
+    <div class="phone">
+      <div class="phone-inner">
+        <div class="phone-header">
+          <div class="avatar">T5</div>
+          <div class="info">
+            TTA5 Ops Group
+            <div class="sub">Dark Store · Hyderabad</div>
+          </div>
+        </div>
+        <div class="bubble">
+          <div class="msg-title">✅ IRT Action Needed · TTA5</div>
+          <div class="msg-store">📍 Dark Store · Hyderabad · 03 Dec 2026 · 06:30 AM</div>
+
+          <div class="alert-row" style="background:#f0fdf4;">
+            <span class="icon">✅</span>
+            <span class="text" style="color:#15803d;">All Clean — No issues detected for yesterday or pending acknowledgements.</span>
+          </div>
+
+          <div class="section-divider"></div>
+          <div class="msg-row">
+            <span class="label">Date</span>
+            <span class="val">2026-12-02</span>
+          </div>
+          <div class="msg-row">
+            <span class="label">Received</span>
+            <span class="val">4,232</span>
+          </div>
+          <div class="msg-row">
+            <span class="label">Stowed</span>
+            <span class="val">4,211 <span class="badge green">99.5%</span></span>
+          </div>
+          <div class="msg-row">
+            <span class="label">Damages</span>
+            <span class="val">13 (0.3%)</span>
+          </div>
+          <div class="msg-row">
+            <span class="label">Shortages</span>
+            <span class="val">8 (0.2%)</span>
+          </div>
+          <div class="wa-time">06:30 ✓✓</div>
+        </div>
+      </div>
+    </div>
+    <div class="frame-label">Action Needed Alert (All Clean)</div>
+  </div>
+</div>
+
+<!-- ═══════════════════════════════════ MESSAGE 2 ═══════════════════════════════════ -->
+<div class="section-label">Message 2 — Stow Pendency Check (sent at SLA threshold times per category)</div>
+<div class="grid">
+  <div>
+    <div class="phone">
+      <div class="phone-inner">
+        <div class="phone-header">
+          <div class="avatar">T4</div>
+          <div class="info">TCD4 Ops Group<div class="sub">Dark Store · Chennai</div></div>
+        </div>
+        <div class="bubble">
+          <div class="msg-title">⏰ Stow Pendency Alert · TCD4</div>
+          <div class="msg-store">📍 Dark Store · Chennai · 03 Dec 2026 · 06:10 AM</div>
+          <div style="font-size:11px;background:#fef3c7;border-radius:5px;padding:5px 7px;margin-bottom:7px;color:#78350f;">
+            SLA clock starts at vehicle arrival. Stow immediately upon unloading.
+          </div>
+
+          <div class="msg-section-head">🧊 Frozen (SLA: 60 min) <span class="badge red">⚠️ BREACH RISK</span></div>
+          <div class="shipment-block">
+            <div class="sh-head">
+              HCI2_TCD4_1960c1d6<span class="sh-time">Arrived 4:10 AM IST</span>
+            </div>
+            <div class="sh-row"><span class="sh-label">Received</span><span>797</span></div>
+            <div class="sh-row"><span class="sh-label">Stowed</span><span style="color:#15803d;font-weight:700;">705</span></div>
+            <div class="sh-row"><span class="sh-label">Pending</span><span style="color:#ef4444;font-weight:700;">92 units</span></div>
+            <div class="sh-row"><span class="sh-label">Time elapsed</span><span style="color:#ef4444;font-weight:700;">2h 00m ⚠️ BREACH</span></div>
+          </div>
+
+          <div class="section-divider"></div>
+          <div class="msg-section-head">🥬 FNV & Perishable (SLA: 2 hr) <span class="badge amber">In Progress</span></div>
+          <div class="shipment-block">
+            <div class="sh-head">
+              HCI2_TCD4_8a572ab6<span class="sh-time">Arrived 4:09 AM IST</span>
+            </div>
+            <div class="sh-row"><span class="sh-label">Received</span><span>352</span></div>
+            <div class="sh-row"><span class="sh-label">Stowed</span><span style="color:#15803d;font-weight:700;">329</span></div>
+            <div class="sh-row"><span class="sh-label">Pending</span><span style="color:#f97316;font-weight:700;">23 units</span></div>
+            <div class="sh-row"><span class="sh-label">Time elapsed</span><span style="color:#f97316;font-weight:700;">2h 01m ⚠️ BREACH</span></div>
+          </div>
+
+          <div class="section-divider"></div>
+          <div class="msg-section-head">📦 Dry Grocery (SLA: 4 hr) <span class="badge green">On Track</span></div>
+          <div class="shipment-block">
+            <div class="sh-head">
+              HCI3_TCD4_2a3b979c<span class="sh-time">Arrived 3:34 AM IST</span>
+            </div>
+            <div class="sh-row"><span class="sh-label">Received</span><span>206</span></div>
+            <div class="sh-row"><span class="sh-label">Stowed</span><span style="color:#15803d;font-weight:700;">202</span></div>
+            <div class="sh-row"><span class="sh-label">Pending</span><span style="color:#22c55e;font-weight:700;">4 units</span></div>
+            <div class="sh-row"><span class="sh-label">Time elapsed</span><span style="color:#22c55e;font-weight:700;">2h 36m ✅</span></div>
+          </div>
+
+          <div class="section-divider"></div>
+          <div style="font-size:11px;color:#b91c1c;">Escalate immediately — Frozen & FNV SLA breached.</div>
+          <div class="wa-time">06:10 ✓✓</div>
+        </div>
+      </div>
+    </div>
+    <div class="frame-label">Stow Pendency — SLA Breach Alert</div>
+  </div>
+
+  <div>
+    <div class="phone">
+      <div class="phone-inner">
+        <div class="phone-header">
+          <div class="avatar">T5</div>
+          <div class="info">TTA5 Ops Group<div class="sub">Dark Store · Hyderabad</div></div>
+        </div>
+        <div class="bubble">
+          <div class="msg-title">⏰ Stow Pendency Check · TTA5</div>
+          <div class="msg-store">📍 Dark Store · Hyderabad · 03 Dec 2026 · 05:30 AM</div>
+
+          <div class="msg-section-head">🧊 Frozen (SLA: 60 min)</div>
+          <div class="shipment-block">
+            <div class="sh-head">
+              HHY7_TTA5_5290b452<span class="sh-time">Arrived 1:22 AM IST</span>
+            </div>
+            <div class="sh-row"><span class="sh-label">ASINS</span><span>1,508</span></div>
+            <div class="sh-row"><span class="sh-label">Received</span><span>3,146</span></div>
+            <div class="sh-row"><span class="sh-label">Stowed</span><span style="color:#15803d;font-weight:700;">3,131</span></div>
+            <div class="sh-row"><span class="sh-label">Pending</span><span style="color:#22c55e;font-weight:700;">15 units ✅</span></div>
+            <div class="sh-row"><span class="sh-label">Status</span><span style="color:#15803d;">SLA OK (4h 08m)</span></div>
+          </div>
+
+          <div class="section-divider"></div>
+          <div class="msg-section-head">📦 Dry Grocery (SLA: 4 hr)</div>
+          <div class="shipment-block">
+            <div class="sh-head">
+              HHY8_TTA5_8e015b2f<span class="sh-time">Arrived 3:07 AM IST</span>
+            </div>
+            <div class="sh-row"><span class="sh-label">Received</span><span>962</span></div>
+            <div class="sh-row"><span class="sh-label">Stowed</span><span style="color:#f97316;font-weight:700;">956</span></div>
+            <div class="sh-row"><span class="sh-label">Pending</span><span style="color:#f97316;font-weight:700;">6 units</span></div>
+            <div class="sh-row"><span class="sh-label">Status</span><span style="color:#f97316;">2h 23m remaining</span></div>
+          </div>
+
+          <div class="wa-time">05:30 ✓✓</div>
+        </div>
+      </div>
+    </div>
+    <div class="frame-label">Stow Pendency — On Track</div>
+  </div>
+</div>
+
+<!-- ═══════════════════════════════════ MESSAGE 3 ═══════════════════════════════════ -->
+<div class="section-label">Message 3 — IOL/IOG Ageing Alert (only items &gt; 2 days shown; 1-2 days excluded)</div>
+<div class="grid">
+  <div>
+    <div class="phone">
+      <div class="phone-inner">
+        <div class="phone-header">
+          <div class="avatar">T5</div>
+          <div class="info">TTA5 Ops Group<div class="sub">Dark Store · Hyderabad</div></div>
+        </div>
+        <div class="bubble">
+          <div class="msg-title">📦 IOL Ageing Alert · TTA5</div>
+          <div class="msg-store">📍 Dark Store · Hyderabad · 03 Dec 2026 · 07:00 AM</div>
+          <div style="font-size:11px;background:#fef3c7;border-radius:5px;padding:5px 7px;margin-bottom:7px;color:#78350f;">
+            Items on ground more than 2 days need immediate action. 1–2 day items are excluded from this report.
+          </div>
+
+          <table class="iol-table">
+            <thead><tr>
+              <th>Type</th><th>2-7d</th><th>7-14d</th><th>&gt;14d</th>
+            </tr></thead>
+            <tbody>
+              <tr><td>BIN.IOL</td><td class="iol-num-orange">40</td><td class="iol-num-orange">61</td><td class="iol-num-red">22</td></tr>
+              <tr><td>TransferTote</td><td class="iol-num-normal">0</td><td class="iol-num-normal">0</td><td class="iol-num-red">25</td></tr>
+              <tr><td>DMG001</td><td class="iol-num-normal">1</td><td class="iol-num-orange">9</td><td class="iol-num-red">29</td></tr>
+              <tr><td>Total</td><td>41</td><td>70</td><td class="iol-num-red">76</td></tr>
+            </tbody>
+          </table>
+
+          <div class="section-divider"></div>
+          <div style="font-size:11px;color:#b91c1c;">76 units on ground more than 14 days — escalate to SM immediately.</div>
+          <div style="font-size:11px;color:#555;margin-top:3px;">Full ASIN list available on the IRT dashboard.</div>
+          <div class="wa-time">07:00 ✓✓</div>
+        </div>
+      </div>
+    </div>
+    <div class="frame-label">IOL Ageing — Escalation Alert</div>
+  </div>
+
+  <div>
+    <div class="phone">
+      <div class="phone-inner">
+        <div class="phone-header">
+          <div class="avatar">T4</div>
+          <div class="info">TCD4 Ops Group<div class="sub">Dark Store · Chennai</div></div>
+        </div>
+        <div class="bubble">
+          <div class="msg-title">📦 IOL Ageing · TCD4</div>
+          <div class="msg-store">📍 Dark Store · Chennai · 03 Dec 2026 · 07:00 AM</div>
+
+          <table class="iol-table">
+            <thead><tr>
+              <th>Type</th><th>2-7d</th><th>7-14d</th><th>&gt;14d</th>
+            </tr></thead>
+            <tbody>
+              <tr><td>BIN.IOL</td><td class="iol-num-normal">8</td><td class="iol-num-orange">12</td><td class="iol-num-red">5</td></tr>
+              <tr><td>TransferTote</td><td class="iol-num-normal">3</td><td class="iol-num-normal">0</td><td class="iol-num-red">2</td></tr>
+              <tr><td>DMG001</td><td class="iol-num-normal">0</td><td class="iol-num-normal">1</td><td class="iol-num-red">3</td></tr>
+              <tr><td>Total</td><td>11</td><td>13</td><td class="iol-num-red">10</td></tr>
+            </tbody>
+          </table>
+          <div class="section-divider"></div>
+          <div style="font-size:11px;color:#555;">1–2 day items not shown. Act on items older than 7 days immediately.</div>
+          <div class="wa-time">07:00 ✓✓</div>
+        </div>
+      </div>
+    </div>
+    <div class="frame-label">IOL Ageing — TCD4</div>
+  </div>
+</div>
+
+<!-- ═══════════════════════════════════ MESSAGE 4 ═══════════════════════════════════ -->
+<div class="section-label">Message 4 — Recon Status (non-clean statuses shown; "Clean" suppressed)</div>
+<div class="grid">
+  <div>
+    <div class="phone">
+      <div class="phone-inner">
+        <div class="phone-header">
+          <div class="avatar">T4</div>
+          <div class="info">TCD4 Ops Group<div class="sub">Dark Store · Chennai</div></div>
+        </div>
+        <div class="bubble">
+          <div class="msg-title">🔄 Recon Status · TCD4 · 2026-12-02</div>
+          <div class="msg-store">📍 Daily Receipt Summary — Non-Clean statuses only</div>
+
+          <div class="msg-row">
+            <span class="label">Total Received</span>
+            <span class="val">2,563</span>
+          </div>
+          <div class="msg-row">
+            <span class="label">Stowed</span>
+            <span class="val">2,354 <span class="badge green">91.8%</span></span>
+          </div>
+          <div class="msg-row">
+            <span class="label">Damages</span>
+            <span class="val">14 <span class="badge orange">0.5%</span></span>
+          </div>
+          <div class="msg-row">
+            <span class="label">Shortages</span>
+            <span class="val">37 <span class="badge red">1.4%</span></span>
+          </div>
+
+          <div class="section-divider"></div>
+          <div class="msg-section-head">Shipment Recon Issues (5 shipments)</div>
+
+          <div class="alert-row amber">
+            <span class="icon">🟡</span>
+            <span class="text">5 shipments need recon reason — provide recon reason in IRT</span>
+          </div>
+          <div class="alert-row red">
+            <span class="icon">🔴</span>
+            <span class="text">3 shipments reconciled with shortage — review and acknowledge</span>
+          </div>
+          <div class="alert-row blue">
+            <span class="icon">🔵</span>
+            <span class="text">2 shipments recon pending — awaiting reconciliation within 2-day window</span>
+          </div>
+
+          <div class="section-divider"></div>
+          <div style="font-size:11px;color:#555;">
+            Recon pending means the shipment is within 2 days — no reconcile date yet, normal D-1 lag.<br>
+            Log recon reason immediately for the 5 need-recon-reason shipments.
+          </div>
+          <div class="wa-time">06:00 ✓✓</div>
+        </div>
+      </div>
+    </div>
+    <div class="frame-label">Recon Status — Issues Only</div>
+  </div>
+
+  <div>
+    <div class="phone">
+      <div class="phone-inner">
+        <div class="phone-header">
+          <div class="avatar">T5</div>
+          <div class="info">TTA5 Ops Group<div class="sub">Dark Store · Hyderabad</div></div>
+        </div>
+        <div class="bubble">
+          <div class="msg-title">🔄 Recon Status · TTA5 · 2026-12-02</div>
+          <div class="msg-store">📍 Daily Receipt Summary</div>
+
+          <div class="msg-row">
+            <span class="label">Total Received</span>
+            <span class="val">4,232</span>
+          </div>
+          <div class="msg-row">
+            <span class="label">Stowed</span>
+            <span class="val">4,211 <span class="badge green">99.5%</span></span>
+          </div>
+
+          <div class="section-divider"></div>
+          <div class="msg-section-head">Shipment Summary (3 shipments)</div>
+
+          <div class="alert-row" style="background:#f0fdf4;">
+            <span class="icon">✅</span>
+            <span class="text" style="color:#15803d;">1 shipment clean — no issues</span>
+          </div>
+          <div class="alert-row red">
+            <span class="icon">🔴</span>
+            <span class="text">1 shipment reconciled with shortage — review required</span>
+          </div>
+          <div class="alert-row blue">
+            <span class="icon">🔵</span>
+            <span class="text">1 shipment recon pending — monitor, within 2-day window</span>
+          </div>
+
+          <div class="section-divider"></div>
+          <div style="font-size:11px;color:#555;">No critical actions needed. Monitor the recon pending shipment.</div>
+          <div class="wa-time">06:00 ✓✓</div>
+        </div>
+      </div>
+    </div>
+    <div class="frame-label">Recon Status — Mostly Clean</div>
+  </div>
+</div>
+
+<p class="subtitle" style="margin-top:32px;text-align:center;">
+  4 message types · Confirm format then proceed with Cursor implementation
+</p>
+
+</body>
+</html>

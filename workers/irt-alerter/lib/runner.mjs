@@ -1,0 +1,303 @@
+/**
+ * One scheduler tick: decide what is due, scrape once, build / deliver the alerts, update state.
+ * Every side effect is injected (deps) so the whole flow is unit-testable without WhatsApp or Amazon.
+ *
+ * Delivery modes
+ *   live    IRT_MODE=live, no --group   -> send to station war rooms, write dedupe state
+ *   test    --group <jid>               -> send to that group only, never write dedupe state
+ *   preview anything else               -> render PNGs to out/, send nothing, never write dedupe state
+ */
+import { createHash } from "node:crypto";
+import { addDays, istDate } from "./model.mjs";
+import { DAILY_JOBS, JOB_BY_ID, dueDailyJobs, jobKey, pollDue } from "./schedule.mjs";
+import { resolveGroup } from "./sender.mjs";
+import { doneJobKeys, hasSent, markJobDone, markSent, pruneState, touchStowWatch } from "./state.mjs";
+import { buildReconStatus } from "../alerts/recon-status.mjs";
+import { buildActionNeeded } from "../alerts/action-needed.mjs";
+import { buildIolAgeing } from "../alerts/iol-ageing.mjs";
+import { buildStowPendency, stowFingerprint, stowKey } from "../alerts/stow-pendency.mjs";
+
+const JOB_PARTS = {
+  recon: ["summary", "shipments"],
+  action: ["alerts", "summary", "shipments"],
+  iol: ["iol"],
+};
+const JOB_BUILDERS = { recon: buildReconStatus, action: buildActionNeeded, iol: buildIolAgeing };
+const ALL_PARTS = ["alerts", "summary", "shipments", "iol"];
+
+const MAX_STOW_MESSAGES = 3;
+const RETRY_GAP_MIN = 10;
+const MAX_ATTEMPTS = 4;
+
+export const DEFAULT_OPTS = Object.freeze({
+  live: false,
+  preview: false,
+  offline: false, // HAR replay: never persists anything
+  job: null,
+  testGroup: "", // --group: send everything to this group, no dedupe state (manual test)
+  routeOverride: "", // TESTING_GROUP_JID: pilot routing, real run (state IS written so nothing repeats)
+  stationMap: {},
+  fallbackGroup: "",
+  pollMinutes: 30,
+  catchUpMin: 60,
+  staleAfterMin: 0,
+  maxLateMin: 180,
+  minPending: 1,
+  yesterdayRefreshMin: 60,
+  yesterdayUntilHour: 12,
+  sendGapMs: 2000,
+});
+
+const hash = (s) => createHash("sha1").update(s).digest("hex").slice(0, 12);
+const istHour = (ms) => Math.floor((((ms + 330 * 60_000) % 86_400_000) + 86_400_000) % 86_400_000 / 3_600_000);
+
+/**
+ * @param ctx.stores  [{code, city}]
+ * @param ctx.deps    { scrape, render, send, policy, recordSend, postPortal, saveState, writePreview, sleep }
+ * @returns {Promise<{ran: boolean, sent: string[], skipped: string[], failed: string[], scraped: boolean}>}
+ */
+export async function runTick({ nowMs, stores, state, deps, opts: o = {}, log = console.log }) {
+  const opts = { ...DEFAULT_OPTS, ...o };
+  const deliverEnabled = opts.live || Boolean(opts.testGroup);
+  const persistSent = opts.live && !opts.testGroup && !opts.preview;
+  const persistPoll = !opts.job && !opts.preview && !opts.testGroup && !opts.offline;
+  const result = { ran: false, sent: [], skipped: [], failed: [], scraped: false };
+  const codes = stores.map((s) => s.code);
+  const today = istDate(nowMs);
+  const yesterday = addDays(today, -1);
+
+  // Preview / --job / --group runs never touch state (they must not consume real dedupe slots).
+  const save = () => {
+    if (persistSent || persistPoll) deps.saveState(state);
+  };
+
+  pruneState(state, nowMs);
+
+  // ---- what is due -------------------------------------------------------------------------------------------
+  let dailyDue = [];
+  let runPoll = false;
+  if (opts.job) {
+    if (opts.job === "stow") runPoll = true;
+    else if (JOB_BY_ID[opts.job]) dailyDue = [{ job: JOB_BY_ID[opts.job], stores: codes }];
+    else throw new Error(`unknown --job ${opts.job} (use recon, action, iol or stow)`);
+  } else if (opts.preview) {
+    dailyDue = DAILY_JOBS.map((job) => ({ job, stores: codes }));
+    runPoll = true;
+  } else {
+    dailyDue = dueDailyJobs({ nowMs, stores: codes, jobsDone: persistSent ? doneJobKeys(state) : new Set(), catchUpMin: opts.catchUpMin });
+    // Retry gating: a failed/unavailable job is retried every RETRY_GAP_MIN, at most MAX_ATTEMPTS times.
+    dailyDue = dailyDue
+      .map((d) => ({
+        ...d,
+        stores: d.stores.filter((s) => {
+          const a = state.jobAttempts?.[jobKey(today, d.job.id, s)];
+          return !a || (a.n < MAX_ATTEMPTS && nowMs - a.at >= RETRY_GAP_MIN * 60_000);
+        }),
+      }))
+      .filter((d) => d.stores.length);
+    runPoll = pollDue({ nowMs, lastPollAtMs: state.lastPollAt, intervalMin: opts.pollMinutes });
+  }
+
+  if (!dailyDue.length && !runPoll) {
+    log("[irt] nothing due this tick");
+    return result;
+  }
+  result.ran = true;
+
+  // ---- scrape plan -------------------------------------------------------------------------------------------
+  const parts = new Set();
+  const wantStores = new Set();
+  let needYesterday = false;
+  for (const d of dailyDue) {
+    JOB_PARTS[d.job.id].forEach((p) => parts.add(p));
+    d.stores.forEach((s) => wantStores.add(s));
+    if (d.job.id !== "iol") needYesterday = true;
+  }
+  if (runPoll) {
+    ALL_PARTS.forEach((p) => parts.add(p));
+    codes.forEach((s) => wantStores.add(s));
+    const lastY = state.yesterdayFetchedAt ?? 0;
+    const refreshDue =
+      state.yesterdayDate !== yesterday || (istHour(nowMs) < opts.yesterdayUntilHour && nowMs - lastY >= opts.yesterdayRefreshMin * 60_000);
+    if (refreshDue && (parts.has("shipments") || opts.preview)) needYesterday = true;
+  }
+  const scrapeStores = stores.filter((s) => wantStores.has(s.code));
+  log(
+    `[irt] due: ${dailyDue.map((d) => `${d.job.id}(${d.stores.join(",")})`).join(" ") || "-"}${runPoll ? " poll" : ""} | parts ${[...parts].join(",")} | yesterday ${needYesterday ? "yes" : "cached"}`,
+  );
+
+  const scrape = await deps.scrape({
+    stores: scrapeStores,
+    parts: [...parts],
+    shipmentDays: needYesterday ? ["yesterday", "today"] : ["today"],
+  });
+  result.scraped = true;
+  const snaps = Object.fromEntries(scrape.stores.map((s) => [s.store, s]));
+
+  // yesterday cache (only still-open shipments) so night-time SLA breaches of late arrivals are still seen
+  state.yesterdayCache ??= {};
+  if (needYesterday && parts.has("shipments")) {
+    for (const s of scrape.stores) {
+      if (s.shipmentCounts?.[yesterday]) {
+        state.yesterdayCache[s.store] = { date: yesterday, shipments: (s.shipments ?? []).filter((x) => x.receivedDate === yesterday && x.pending > 0) };
+      }
+    }
+    if (scrape.stores.some((s) => s.shipmentCounts?.[yesterday])) {
+      state.yesterdayFetchedAt = nowMs;
+      state.yesterdayDate = yesterday;
+    }
+  }
+
+  const groupOpts = { testGroup: opts.testGroup || opts.routeOverride, stationMap: opts.stationMap, fallback: opts.fallbackGroup };
+  let sentCount = 0;
+
+  async function deliver({ built, store, dedupeKey, clientRef }) {
+    const decision = await deps.policy(built.messageType, store, nowMs);
+    if (!decision.allowSend) return { outcome: "policy", reason: decision.reason };
+    let png;
+    try {
+      png = await deps.render(built.card);
+    } catch (err) {
+      return { outcome: "failed", reason: `render failed: ${String(err?.message ?? err)}` };
+    }
+    if (!deliverEnabled) {
+      deps.writePreview?.(`${store}-${built.card.kind}.png`, png);
+      return { outcome: "preview" };
+    }
+    const group = resolveGroup(store, groupOpts);
+    if (!group.to) return { outcome: "failed", reason: "no WhatsApp group configured for this store" };
+    if (sentCount > 0 && opts.sendGapMs) await deps.sleep?.(opts.sendGapMs);
+    try {
+      await deps.send({ to: group.to, clientRef, png, caption: built.caption });
+    } catch (err) {
+      return { outcome: "failed", reason: String(err?.message ?? err) };
+    }
+    sentCount++;
+    if (persistSent) {
+      await deps.recordSend?.({ messageType: built.messageType, store, policyVersion: decision.policyVersion, dedupeKey, meta: { via: group.via } });
+    }
+    return { outcome: "sent", via: group.via };
+  }
+
+  // ---- daily jobs ---------------------------------------------------------------------------------------------
+  for (const { job, stores: jobStores } of dailyDue) {
+    for (const store of jobStores) {
+      const snap = snaps[store];
+      const key = jobKey(today, job.id, store);
+      const label = `${job.id}/${store}`;
+      if (!snap) {
+        result.failed.push(`${label}: no data`);
+        continue;
+      }
+      let built;
+      try {
+        built = JOB_BUILDERS[job.id](snap, { nowMs });
+      } catch (err) {
+        // One store with unexpected data must not stop the other stores.
+        log(`[irt] ${label}: build error - ${err?.message ?? err}`);
+        result.failed.push(`${label}: build error ${err?.message ?? err}`);
+        continue;
+      }
+      if (built.status === "skip") {
+        log(`[irt] ${label}: skipped - ${built.reason}`);
+        if (persistSent) markJobDone(state, key, nowMs, "skipped");
+        result.skipped.push(`${label}: ${built.reason}`);
+        continue;
+      }
+      if (built.status === "retry") {
+        log(`[irt] ${label}: will retry - ${built.reason}`);
+        if (persistSent) state.jobAttempts = { ...state.jobAttempts, [key]: { n: (state.jobAttempts?.[key]?.n ?? 0) + 1, at: nowMs } };
+        result.failed.push(`${label}: ${built.reason}`);
+        continue;
+      }
+      const r = await deliver({ built, store, dedupeKey: key, clientRef: `irt-${job.id}-${store}-${today}` });
+      log(`[irt] ${label}: ${r.outcome}${r.reason ? ` - ${r.reason}` : ""}${r.via ? ` (${r.via})` : ""}`);
+      if (r.outcome === "sent") {
+        result.sent.push(label);
+        if (persistSent) {
+          markSent(state, key, { type: built.messageType, store }, nowMs);
+          markJobDone(state, key, nowMs, "sent");
+        }
+      } else if (r.outcome === "policy") {
+        result.skipped.push(`${label}: ${r.reason}`);
+        if (persistSent) markJobDone(state, key, nowMs, "policy");
+      } else if (r.outcome === "failed") {
+        result.failed.push(`${label}: ${r.reason}`);
+        if (persistSent) state.jobAttempts = { ...state.jobAttempts, [key]: { n: (state.jobAttempts?.[key]?.n ?? 0) + 1, at: nowMs } };
+      } else {
+        result.skipped.push(`${label}: ${r.outcome}`);
+      }
+      save();
+    }
+  }
+
+  // ---- stow pendency ------------------------------------------------------------------------------------------
+  if (runPoll) {
+    for (const store of codes) {
+      const snap = snaps[store];
+      const label = `stow/${store}`;
+      if (!snap) continue;
+      const watch = persistPoll
+        ? touchStowWatch(state, store, stowFingerprint(snap), nowMs)
+        : { changedAt: nowMs, staleMin: 0, changed: true };
+      const cached = state.yesterdayCache[store];
+      const extraShipments = cached?.date === yesterday ? cached.shipments : [];
+      // A message holds a few shipments; if more are due, up to MAX_STOW_MESSAGES follow in the same tick.
+      // `sentNow` keeps this loop from repeating shipments when nothing is persisted (preview / test runs).
+      const sentNow = new Set();
+      for (let round = 0; round < MAX_STOW_MESSAGES; round++) {
+        let built;
+        try {
+          built = buildStowPendency(snap, {
+            nowMs,
+            sent: (ref) => sentNow.has(ref) || hasSent(state, stowKey(ref)),
+            watch,
+            staleAfterMin: opts.staleAfterMin,
+            maxLateMin: opts.maxLateMin,
+            minPending: opts.minPending,
+            extraShipments,
+          });
+        } catch (err) {
+          log(`[irt] ${label}: build error - ${err?.message ?? err}`);
+          result.failed.push(`${label}: build error ${err?.message ?? err}`);
+          break;
+        }
+        if (built.status !== "send") {
+          if (round === 0) log(`[irt] ${label}: ${built.status} - ${built.reason}`);
+          if (built.status === "retry") result.failed.push(`${label}: ${built.reason}`);
+          break;
+        }
+        const refsKey = hash([...built.refs].sort().join(","));
+        const r = await deliver({ built, store, dedupeKey: `stow|${store}|${refsKey}`, clientRef: `irt-stow-${store}-${refsKey}` });
+        log(`[irt] ${label}: ${r.outcome} (${built.refs.length} shipment${built.refs.length === 1 ? "" : "s"})${r.reason ? ` - ${r.reason}` : ""}`);
+        if (r.outcome === "sent" || r.outcome === "preview") {
+          built.refs.forEach((ref) => sentNow.add(ref));
+          if (r.outcome === "sent") {
+            result.sent.push(`${label} x${built.refs.length}`);
+            if (persistSent) {
+              for (const ref of built.refs) markSent(state, stowKey(ref), { type: built.messageType, store }, nowMs);
+              save();
+            }
+            continue;
+          }
+          result.skipped.push(`${label}: preview`);
+          continue;
+        }
+        if (r.outcome === "failed") result.failed.push(`${label}: ${r.reason}`);
+        else result.skipped.push(`${label}: ${r.outcome}${r.reason ? ` - ${r.reason}` : ""}`);
+        break;
+      }
+    }
+    if (persistPoll) state.lastPollAt = nowMs;
+  }
+
+  // ---- dashboard ----------------------------------------------------------------------------------------------
+  if (deps.postPortal && scrape.stores.length) {
+    const p = await deps.postPortal(scrape);
+    if (p && !p.ok && !p.skipped) log(`[irt] portal snapshot not saved: ${p.reason}`);
+    else if (p?.ok) log("[irt] portal snapshot saved");
+  }
+
+  save();
+  return result;
+}

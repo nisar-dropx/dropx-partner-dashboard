@@ -32,6 +32,23 @@ payout cross-checks, the COD cash position, the delivery scorecard or training w
 `docs/team-ops-payroll-workflows.md`. It lists the state machines, recovery keys, payroll rules, the
 safe way to apply migrations to the shared Supabase project, and the pending work.
 
+## IRT alerter (Dark Store WhatsApp alerts)
+
+`workers/irt-alerter/` runs on the WorkSpaces VM (Task Scheduler, every 5 minutes, no admin) and is NOT deployed by
+Render. It reads the Amazon IRT with the Firefox session and sends PNG alerts through the Report Bot `/send`. Read
+`workers/irt-alerter/README.md` before changing it. Rules that must keep holding:
+
+- Nothing is sent to station groups unless `IRT_MODE=live`. `--preview`, `--job` and `--group` runs must never write
+  the once-only dedupe state (`state/sent-alerts.json`). A daily job is marked done only after a successful send.
+- Never report "all clean" from missing data: a builder returns `retry` when a needed part failed to load.
+- `lib/ds-message-policy-rest.mjs` is a vendored copy of `workers/ds-message-policy-rest.mjs`; a test fails when they
+  drift. Re-copy it (keep the two header lines).
+- The portal side is `src/app/api/irt/snapshot/route.ts` (worker POST with `IRT_WORKER_SECRET`, dashboard GET),
+  `src/lib/ops-pulse/irt-snapshot*.ts`, the IRT tab under `src/app/ops-pulse/operations/irt/` and the
+  `irt_store_snapshots` migration (also seeds the four `irt_*` message types/policies). Apply the migration the way
+  `docs/team-ops-payroll-workflows.md` describes. Change the payload shape on both sides together.
+- Tests: `pnpm test:irt`.
+
 ## Data-dependent filters across DropX
 
 For every list, register, queue, dashboard and report in People, OpsPulse, Finance,
