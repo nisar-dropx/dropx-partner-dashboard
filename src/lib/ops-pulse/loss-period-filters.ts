@@ -23,3 +23,9 @@ export function lossPeriodFacets(facts: Fact[], filters: Filters) {
   ])];
   return {period:values('period'),station:values('station'),reason:values('reason').sort(),cluster:values('cluster')};
 }
+
+/** Single-period views need a month tag only for a rejected redispute carried forward. */
+export function needsLossMonthTag(selection:string, month:string, redispute?:{workflow_status?:string|null;recovery_cycle_month?:string|null}|null) {
+  return selection==='all' || lossFilterValues(selection).length>1 ||
+    (redispute?.workflow_status==='lost' && !!redispute.recovery_cycle_month && redispute.recovery_cycle_month>month);
+}

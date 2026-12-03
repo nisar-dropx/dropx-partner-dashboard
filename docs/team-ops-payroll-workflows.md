@@ -1262,4 +1262,6 @@ NL Final and SLP Final retain searchable multiple loss-month/source-period selec
 
 The Redispute final-outcome download orders Station, Loss month, Shipment ID, Current status, Shipment value (₹), Loss reason, then the three editable outcome fields. There is no duplicate Loss period. Value and reason are reference-only source fields; uploads cannot change them. Prior five/seven-column and appended-metadata downloads remain accepted. Tests: `test-redispute-template.cjs`, `test-loss-recovery-views.cjs`, `test-loss-period-close-view.cjs`.
 
-Final NL/SLP tracking-ID rows use a compact original-month tag (e.g. Sep ’26); earlier months have a muted amber treatment. The full month and SLP source period are available on hover/accessibility text. This does not relabel an old loss with its later recovery cycle.
+In multiple/all-period selections, final NL/SLP tracking-ID rows use a compact original-month tag (e.g. Sep ’26); earlier months have a muted amber treatment. The full month and SLP source period are available on hover/accessibility text. This does not relabel an old loss with its later recovery cycle.
+
+Single-period views omit month tags, except rejected redisputes carried forward from an earlier original month; those keep their original-month tag and rejection highlight.

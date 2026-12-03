@@ -53,7 +53,13 @@ data={stations:[{id:'a',company_id:'co',station_code:'ERSE',station_name:'Statio
  assert.ok(carried.cases.find(r=>r.month==='2026-09').recovery);assert.equal(carried.cases.find(r=>r.month==='2026-10').recovery,null,'Original recovery plan stays on original key');
  assert.equal((await loadNlLive(auth,{station:'ERSE',month:'2026-09'},'final')).cases.some(r=>r.case_key==='nl:1'),false,'Active recovery is not stranded in the old month');
  assert.equal((await loadRecoveryView(auth,'nl',{station:'ERSE',month:'2026-10'})).cases.length,2);
- const {lossPeriodFacets,selectedLossPeriods}=load('src/lib/ops-pulse/loss-period-filters');
+ const {lossPeriodFacets,selectedLossPeriods,needsLossMonthTag}=load('src/lib/ops-pulse/loss-period-filters');
+ assert.equal(needsLossMonthTag('2026-11','2026-11'),false);
+ assert.equal(needsLossMonthTag('2026-09','2026-09'),false);
+ assert.equal(needsLossMonthTag('all','2026-09'),true);
+ assert.equal(needsLossMonthTag('["2026-09","2026-11"]','2026-11'),true);
+ assert.equal(needsLossMonthTag('2026-11','2026-09',{workflow_status:'lost',recovery_cycle_month:'2026-11'}),true);
+ assert.equal(needsLossMonthTag('2026-11','2026-09',{workflow_status:'won',recovery_cycle_month:'2026-11'}),false);
  assert.equal(selectedLossPeriods(undefined,['2026-10','2026-09']),'2026-10');
  assert.equal(selectedLossPeriods('', ['2026-10','2026-09']),'all');
  const facts=[{period:'2026-09',station:'ERSE',reason:'Ageing',clusters:['A']},{period:'2026-10',station:'ERSE',reason:'Missing',clusters:['A']},{period:'2026-10',station:'SPBE',reason:'Ageing',clusters:['B']}];
