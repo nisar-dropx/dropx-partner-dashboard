@@ -13,6 +13,7 @@ import {
 import { workedIdTrainingRouting } from "./worked-id-training-routing";
 import { workedIdPayoutStatus } from "./worked-id-payout-status";
 import { unpunchedDeliveryDays } from "./worked-id-delivery-gap";
+import { missingWorkedIdHistoryDays, workedIdHistoryKey, workedIdRowVisible } from "./worked-id-history";
 import { compareBulkAttendancePeriod } from "./worked-id-bulk-period";
 import { todayKolkata } from "./ops-pulse/cod";
 import {
@@ -192,6 +193,7 @@ export async function loadWorkedIdReview(
   // Check the candidate's IDs across stations privately. A transfer or report station
   // mismatch must not manufacture a "no delivery" attendance exception.
   const candidateIds = new Set([
+    ...reviews.map(r => r.workforce_id),
     ...(dailyUsage ? mids.map(m => m.workforceId) : deliveriesWithoutPunch
       ? mids.filter(m => selectedCodes.includes(m.stationCode)).map(m => m.workforceId) : []),
     ...bulkInputs.map((p) => p.workforce_id),
@@ -290,6 +292,8 @@ export async function loadWorkedIdReview(
     shipments.map((s) => `${s.station_code}|${s.work_date}`),
   );
   const dayEvidence = [...punches];
+  const savedDayKeys = new Set(reviews.map(r => workedIdHistoryKey(r.station_id, r.workforce_id, r.work_date)));
+  if (!deliveriesWithoutPunch) dayEvidence.push(...missingWorkedIdHistoryDays(reviews, dayEvidence, wm));
   if (deliveriesWithoutPunch) {
     // A single biometric punch on the person's work date is sufficient, even
     // at a linked parent/XPT or another station. Only the presence flag is used.
@@ -363,14 +367,16 @@ export async function loadWorkedIdReview(
     let w = wm.get(
       p.account_id || p.field_executive_id || p.contractor_id || p.employee_id,
     );
+    const savedDay = !deliveriesWithoutPunch && savedDayKeys.has(workedIdHistoryKey(p.location_id, w?.id || '', p.punch_date));
     if (
       !w ||
-      (!dailyUsage &&
-        !workedIdDeliveryRoles.includes(
-          first(w.designations)?.code || w.designation,
-        )) ||
-      (w.date_of_join && p.punch_date < w.date_of_join) ||
-      (w.last_working_date && p.punch_date > w.last_working_date)
+      (!savedDay &&
+        ((!dailyUsage &&
+          !workedIdDeliveryRoles.includes(
+            first(w.designations)?.code || w.designation,
+          )) ||
+          (w.date_of_join && p.punch_date < w.date_of_join) ||
+          (w.last_working_date && p.punch_date > w.last_working_date)))
     )
       continue;
     const stationId = p.location_id;
@@ -507,7 +513,7 @@ export async function loadWorkedIdReview(
   }
   const locksByWorker = new Map<string, any[]>();
   const mappingLocks = deliveriesWithoutPunch ? { data: [], error: null } : await db.rpc("worked_id_mapping_locks", {
-    p_company: company, p_workers: [...new Set([...rows.values()].filter(r => dailyUsage || r.hasPaySetup).map(r => r.workerId))], p_from: from, p_to: to,
+    p_company: company, p_workers: [...new Set([...rows.values()].filter(r => dailyUsage || r.hasPaySetup || savedDayKeys.has(r.key)).map(r => r.workerId))], p_from: from, p_to: to,
   });
   if (mappingLocks.error) throw Error("Mapping locks could not be checked. Please retry.");
   for (const lock of mappingLocks.data || []) locksByWorker.set(lock.workforce_id, [...(locksByWorker.get(lock.workforce_id) || []), lock]);
@@ -921,9 +927,7 @@ export async function loadWorkedIdReview(
       .filter(
         (r) =>
           (!evidenceWorker || r.workerId === evidenceWorker) &&
-          (dailyUsage ||
-            (r.hasPaySetup &&
-              (deliveriesWithoutPunch ? r.ownDeliveries > 0 && r.punches === 0 : r.ownDeliveries === 0 || r.decision !== "pending"))),
+          workedIdRowVisible(r, dailyUsage, deliveriesWithoutPunch),
       )
       .sort(
         (a, b) => a.date.localeCompare(b.date) || a.name.localeCompare(b.name),
