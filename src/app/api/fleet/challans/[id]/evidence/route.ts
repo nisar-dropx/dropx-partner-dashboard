@@ -1,3 +1,4 @@
+import { challanAttachmentId } from "@/lib/challan-attachments";
 import { verifyChallanDocumentProof } from "@/lib/challan-document-proof";
 import { NextResponse } from "next/server";
 import { getAuthorization, hasPermission } from "@/lib/authorization";
@@ -19,14 +20,17 @@ export const runtime = "nodejs";
 export async function GET(request: Request) {
   try {
     if (!supabaseAdmin) return NextResponse.json({ error: "Database service is unavailable." }, { status: 500 });
+    const original=new URL(request.url).searchParams.get("original")==="1";
     const proof=request.headers.get("x-dropx-challan-proof");
     if(proof) {
       const id=new URL(request.url).pathname.split("/").filter(Boolean).at(-2)||"";
       const verified=verifyChallanDocumentProof(process.env.CHALLAN_DOCUMENT_BRIDGE_SECRET||"",proof,id);
       if(!verified) return NextResponse.json({error:"Invalid or expired document request."},{status:403});
-      const doc=await supabaseAdmin.from("fleet_challans").select("drive_file_id").eq("company_id",verified.company).eq("id",id).maybeSingle();
-      if(!doc.data?.drive_file_id)return NextResponse.json({error:"Document not found."},{status:404});
-      const file=await downloadFleetChallanDriveFile(doc.data.drive_file_id);
+      const doc=await supabaseAdmin.from("fleet_challans").select("drive_file_id,official_pdf_file_id").eq("company_id",verified.company).eq("id",id).maybeSingle();
+      const fileId=challanAttachmentId(doc.data,original);
+      if(!fileId)return NextResponse.json({error:original?"Original government PDF has not been imported.":"Evidence not found."},{status:404});
+      const file=await downloadFleetChallanDriveFile(fileId);
+      if(original && (file.mime!=="application/pdf" || Buffer.from(file.bytes).subarray(0,5).toString()!=="%PDF-")) return NextResponse.json({error:"Original attachment is not a valid PDF."},{status:415});
       if(!["application/pdf","image/png","image/jpeg","image/webp"].includes(file.mime))return NextResponse.json({error:"Unsupported document."},{status:415});
       return new NextResponse(Buffer.from(file.bytes),{headers:{"Content-Type":file.mime,"Content-Disposition":`inline; filename*=UTF-8''${encodeURIComponent(file.name)}`,"Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff"}});
     }
@@ -49,7 +53,7 @@ export async function GET(request: Request) {
 
     const existing = await supabaseAdmin
       .from("fleet_challans")
-      .select("station_code,recovery_station_codes,drive_file_id")
+      .select("station_code,recovery_station_codes,drive_file_id,official_pdf_file_id")
       .eq("company_id", companyId)
       .eq("id", id)
       .maybeSingle();
@@ -61,10 +65,11 @@ export async function GET(request: Request) {
       return NextResponse.json({ error: "This challan is outside your assigned stations." }, { status: 403 });
     }
 
-    const fileId = String(existing.data.drive_file_id || "").trim();
-    if (!fileId) return NextResponse.json({ error: "No Drive evidence is attached to this challan." }, { status: 404 });
+    const fileId = String(challanAttachmentId(existing.data,original)||"").trim();
+    if (!fileId) return NextResponse.json({ error: original?"Original government PDF has not been imported.":"No Drive evidence is attached to this challan." }, { status: 404 });
 
     const file = await downloadFleetChallanDriveFile(fileId);
+    if(original && (file.mime!=="application/pdf" || Buffer.from(file.bytes).subarray(0,5).toString()!=="%PDF-")) return NextResponse.json({error:"Original attachment is not a valid PDF."},{status:415});
     const download = url.searchParams.get("download") === "1";
     const asciiName = file.name.replace(/[^\x20-\x7e]/g, "_").replace(/"/g, "'");
     const disposition = `${download ? "attachment" : "inline"}; filename="${asciiName}"; filename*=UTF-8''${encodeURIComponent(file.name)}`;

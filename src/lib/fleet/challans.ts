@@ -31,6 +31,7 @@ export type FleetChallan = {
   source: string;
   evidenceUrl: string;
   driveFileId: string;
+  hasOfficialPdf: boolean;
   driveViewUrl: string;
   driveMimeType: string;
   responsibleNote: string;
@@ -71,6 +72,7 @@ export function mapFleetChallan(row: any): FleetChallan {
     source: text(row.source) || "manual",
     evidenceUrl: text(row.evidence_url),
     driveFileId: text(row.drive_file_id),
+    hasOfficialPdf: !!row.official_pdf_file_id,
     driveViewUrl: text(row.drive_view_url),
     driveMimeType: text(row.drive_mime_type),
     responsibleNote: text(row.responsible_note),

@@ -1,4 +1,5 @@
 "use client";
+import { ChallanDocumentViewer } from "@/components/challan-document-viewer";
 import { challanPaymentLabel, challanRecoveryLabel, type ChallanContext } from "@/lib/challan-context";
 
 import {
@@ -51,6 +52,7 @@ type FleetChallan = {
   source: string;
   evidenceUrl: string;
   driveFileId: string;
+  hasOfficialPdf: boolean;
   driveViewUrl: string;
   driveMimeType: string;
   responsibleNote: string;
@@ -232,7 +234,21 @@ export function FleetChallansWorkspace({
     evidenceUrl: ""
   });
   const [evidenceFile, setEvidenceFile] = useState<File | null>(null);
+  const [originalOpen,setOriginalOpen]=useState(false);
+  const [originalFile,setOriginalFile]=useState<File|null>(null);
+  const [confirmedOriginal,setConfirmedOriginal]=useState(false);
   const [evidenceOpen, setEvidenceOpen] = useState(false);
+
+  async function uploadOriginal() {
+    if(!detail || !originalFile || !confirmedOriginal)return;
+    setBusy(true);setError("");
+    try {
+      const body=new FormData();body.set("pdf",originalFile);body.set("confirmedOriginal","true");body.set("expectedUpdatedAt",detail.challan.updatedAt);
+      const response=await fetch(`/api/fleet/challans/${detail.challan.id}/original-pdf`,{method:"POST",body});
+      const result=await response.json();if(!response.ok)throw new Error(result.error||"Unable to upload PDF.");
+      setDetail(result);setOriginalFile(null);setConfirmedOriginal(false);await loadList();
+    }catch(e){setError(e instanceof Error?e.message:"PDF upload failed.");}finally{setBusy(false);}
+  }
 
   async function loadList() {
     setLoading(true);
@@ -258,6 +274,7 @@ export function FleetChallansWorkspace({
 
   useEffect(() => {
     setEvidenceOpen(false);
+    setOriginalFile(null);setConfirmedOriginal(false);setOriginalOpen(false);
     if (!selectedId) {
       setDetail(null);
       setPending(null);
@@ -640,6 +657,12 @@ export function FleetChallansWorkspace({
                   <p>{detailChallan.offenseDescription || "No violation detail recorded."}</p>
                 </div>
 
+                <section className="fc-challan-review">
+                  <h3>Original government challan PDF</h3>
+                  {detailChallan.hasOfficialPdf ? <button type="button" className="fc-button secondary" onClick={()=>setOriginalOpen(true)}>View challan PDF</button>:<p>Not imported. Camera evidence below is separate from the official challan print.</p>}
+                  <a href="https://echallan.parivahan.nic.in/challan/challan-services" target="_blank" rel="noreferrer">Get original PDF from Parivahan ↗</a>
+                  {canEdit ? <details><summary>Attach original PDF</summary><p>Use Download Challan Print on Parivahan, then attach the unchanged PDF for {detailChallan.challanNumber}. Available in OpsPulse after saving.</p><input type="file" accept="application/pdf" onChange={e=>{setOriginalFile(e.target.files?.[0]||null);setConfirmedOriginal(false);}}/><label><input type="checkbox" checked={confirmedOriginal} onChange={e=>setConfirmedOriginal(e.target.checked)}/> Original government PDF; challan number matches {detailChallan.challanNumber}.</label><button type="button" className="fc-button primary" disabled={busy||!originalFile||!confirmedOriginal} onClick={()=>void uploadOriginal()}>Save original PDF</button></details>:null}
+                </section>
                 <div className={`fc-challan-evidence${evidenceLink ? "" : " empty"}`}>
                   <span className="fc-challan-evidence-ico"><ImageIcon size={16} /></span>
                   {evidenceLink ? (
@@ -750,6 +773,7 @@ export function FleetChallansWorkspace({
         </div>
       ) : null}
 
+      {originalOpen && detailChallan ? <ChallanDocumentViewer title={`Original challan PDF · ${detailChallan.challanNumber}`} url={`/api/fleet/challans/${detailChallan.id}/evidence?original=1`} onClose={()=>setOriginalOpen(false)}/>:null}
       {evidenceOpen && detailChallan && evidenceViewSrc ? (
         <div className="fc-modal-backdrop fc-evidence-backdrop" onClick={() => setEvidenceOpen(false)}>
           <section
