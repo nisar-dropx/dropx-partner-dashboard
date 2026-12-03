@@ -20,8 +20,18 @@ export async function GET(request: Request) {
     const url = new URL(request.url);
     const station = url.searchParams.get("station");
     if (station) {
-      const options = await loadChallanAssignOptions(auth, station);
+      const options = await loadChallanAssignOptions(auth, station, url.searchParams.get("case") || undefined);
       return reply(options);
+    }
+    if (url.searchParams.has("document")) {
+      if (!supabaseAdmin) return reply({error:"Database unavailable."},500);
+      const view=await loadChallanRecovery(auth);
+      const target=view.cases.find(c=>c.id===url.searchParams.get("case"));
+      if (!target) return reply({error:"Challan is outside your stations."},403);
+      const doc=await supabaseAdmin.from("fleet_challans").select("drive_file_id").eq("company_id",requireCompanyId(auth)).eq("id",target.challanId).maybeSingle();
+      if (!doc.data?.drive_file_id) return reply({error:"No challan document is attached."},404);
+      const {downloadChallanDocument}=await import("@/lib/challan-document");
+      return await downloadChallanDocument(requireCompanyId(auth),target.challanId);
     }
     const attachmentId = url.searchParams.get("attachment");
     const caseId = url.searchParams.get("case");
@@ -163,6 +173,9 @@ export async function POST(request: Request) {
 
     const splitMode = String(body.splitMode || "custom").trim().toLowerCase();
     const remarks = String(body.remarks || "").trim();
+    if (target.status === "awaiting_approval") return reply({error:"Approve the challan in Fleet before assigning recovery."},400);
+    const options=await loadChallanAssignOptions(auth,target.stationCode,target.id);
+    const eligible=new Map(options.people.map(p=>[p.ref,p]));
     const allocations = Array.isArray(body.allocations) ? (body.allocations as AllocInput[]) : [];
     if (!allocations.length) return reply({ error: "Add at least one associate to recover from." }, 400);
     if (target.status === "bank_pending")
@@ -179,6 +192,8 @@ export async function POST(request: Request) {
       remarks: String(a.remarks || "").trim(),
     }));
 
+    if (payload.some(a=>!eligible.has(a.ref))) return reply({error:"Choose an associate from the approved recovery locations."},400);
+    for (const a of payload) a.name=eligible.get(a.ref)!.fullName;
     const result = await supabaseAdmin.rpc("fleet_challan_recovery_assign_v1", {
       p_company: companyId,
       p_case: caseId,

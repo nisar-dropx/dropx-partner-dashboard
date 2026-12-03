@@ -12,7 +12,7 @@ export const emptyChallanRecoveryFilters = (): ChallanRecoveryFilters => ({
 
 export function challanRecoveryFacts(row: ChallanRecoveryCase): ChallanRecoveryFacts {
   return {
-    station: [row.stationCode || "Unmapped"],
+    station: row.context?.recoveryStations?.length ? row.context.recoveryStations : [row.stationCode || "Unmapped"],
     status: [row.status || "open"],
     month: [row.month || ""]
   };
@@ -74,6 +74,7 @@ export function challanRecoverySearchHaystack(row: ChallanRecoveryCase) {
     row.challanNumber,
     row.vehicleNo,
     row.stationCode,
+    ...(row.context?.recoveryStations||[]),
     row.offenseDescription,
     row.issuingAuthority,
     row.approvedByName,
