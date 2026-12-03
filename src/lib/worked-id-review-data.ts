@@ -602,6 +602,10 @@ export async function loadWorkedIdReview(
     for (const r of rows.values()) {
       const ownSources =
         sourcesByDay.get(`${r.stationCode}|${r.workerId}|${r.date}`) || [];
+      // Reference counters also include pickup-only rows with zero deliveries.
+      r.sourceCounts = workedIdCounts({});
+      for (const source of ownSources) for (const metric of Object.keys(r.sourceCounts))
+        r.sourceCounts[metric] += Number(source[metric] || 0);
       r.dailyUsage = true;
       const received = incoming.get(r.key) || [];
       r.ownDeliveries = ownSources.reduce(
