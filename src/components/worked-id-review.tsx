@@ -1260,6 +1260,7 @@ export function WorkedIdReview({
                           Verify the import before deciding absence.
                         </p>
                       )}
+                      {d.decision === "not_worked" && <p className={styles.warning}>Absent on {r.date}: attendance and delivery earnings are excluded from this person’s payout. Imported deliveries remain available to assign to the actual worker.</p>}
                       <details className={styles.payDetails}>
                         <summary>
                           Payment structure effective on {r.date}
