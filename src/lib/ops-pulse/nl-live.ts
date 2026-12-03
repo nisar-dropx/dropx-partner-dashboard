@@ -1,3 +1,4 @@
+import {selectedLossPeriods, matchesLossPeriod, lossPeriodFacets} from "./loss-period-filters";
 import { assertLossPeriodOpen, loadLossPeriodClosures } from "./loss-period-close";
 import {
   recoveryDetailsUpdated,
@@ -133,8 +134,9 @@ export async function loadNlLive(auth: AuthorizationContext, filters: NlFilters,
   const redisputeByCase=new Map((responseWindows.data||[]).map(r=>[caseId(r),r]));
   const periodOf=(r:{month:string;case_key:string})=>redisputeByCase.get(caseId(r))?.recovery_cycle_month||r.month;
   const months = [...new Set(all.map(periodOf))].sort().reverse();
-  const month=filters.month&&months.includes(filters.month)?filters.month:(months[0]??null);
-  const sourceMonths=[...new Set(all.filter(r=>periodOf(r)===month).map(r=>r.month))];
+  const month=stageView === "final" ? selectedLossPeriods(filters.month, months) : filters.month&&months.includes(filters.month)?filters.month:(months[0]??null);
+  const inPeriod=(r:{month:string;case_key:string})=>matchesLossPeriod(month,periodOf(r));
+  const sourceMonths=[...new Set(all.filter(inPeriod).map(r=>r.month))];
   // Original source month remains the identifier for evidence and recovery plans.
   const latestLiveMonth=((meta.data??[]) as LiveMeta[]).filter(r=>r.data_source==='live').map(r=>r.month).sort().at(-1);
   const window=month===latestLiveMonth?storedWindow(source.data?.live_window):{};
@@ -142,18 +144,18 @@ export async function loadNlLive(auth: AuthorizationContext, filters: NlFilters,
     .in('month',sourceMonths.length?sourceMonths:['__NONE__']).order('month').order('case_key')):{data:[],error:null};
   if(requests.error)throw Error('Dispute requests could not be loaded.');
   const requestByCase=new Map((requests.data??[]).map(r=>[caseId(r),r as DisputeRequest]));
-  const cluster = lossFilterValue(lossFilterValues(filters.cluster).filter(v => clusterOptions.some(o => o.value === v)));
+  const cluster = lossFilterValue(lossFilterValues(filters.cluster));
   const matchingStations = stations.filter(
     (s) => !cluster || s.clusterKeys.some((k: string) => lossFilterValues(cluster).includes(k)),
   );
   const allowed = new Set(matchingStations.map((s) => s.source_code));
-  const station = lossFilterValue(lossFilterValues(filters.station).filter(v => allowed.has(v)));
+  const station = lossFilterValue(lossFilterValues(filters.station));
   // Opens the case list on a status group: todo (waiting on station), amazon or decided.
   const phase = ["todo", "amazon", "decided", "recoverable", "nonrecoverable", "pending_updates", "updated", "redispute", "all"].includes(filters.phase ?? "")
     ? filters.phase!
     : "";
   const monthRows = all
-    .filter((r) => periodOf(r) === month)
+    .filter(inPeriod)
     .map((r) => {
       const phase = redisputeByCase.get(caseId(r))?.workflow_status==='won'?'won':casePhase({
         case_status: r.status,
@@ -166,10 +168,10 @@ export async function loadNlLive(auth: AuthorizationContext, filters: NlFilters,
         requestSent(requestByCase.get(caseId(r)), r.stage);
       return { ...r, phase: sent ? ("amazon" as PhaseKey) : phase };
     });
-  const reasons = [
-    ...new Set(monthRows.map((r) => r.reason || "Unspecified")),
-  ].sort();
-  const reason = lossFilterValue(lossFilterValues(filters.reason).filter(v => reasons.includes(v)));
+  const reason = lossFilterValue(lossFilterValues(filters.reason));
+  const stationClusters=new Map(stations.map(s=>[s.source_code,s.clusterKeys]));
+  const facets=lossPeriodFacets(all.map(r=>({period:periodOf(r),station:r.station_code,reason:r.reason||"Unspecified",clusters:stationClusters.get(r.station_code)||[]})),{period:month,cluster,station,reason});
+  const reasons=facets.reason;
   // Station totals ignore the phase filter so the overview always adds up; the case list applies it.
   const filtered = monthRows.filter(
     (r) =>
@@ -214,7 +216,7 @@ export async function loadNlLive(auth: AuthorizationContext, filters: NlFilters,
   // Final recovery needs case rows for all-station CSV download; Initial still loads per station.
   const wantedStations =
     station
-      ? lossFilterValues(station)
+      ? lossFilterValues(station).filter(code=>allowed.has(code))
       : stageView === "final"
         ? [...new Set(filtered.map((r) => r.station_code))]
         : [];
@@ -238,7 +240,7 @@ export async function loadNlLive(auth: AuthorizationContext, filters: NlFilters,
     const planByKey = new Map((plans.data ?? []).map(r => [caseId(r), r as Recovery]));
     cases = (rows.data ?? [])
       .filter(
-        (r) => periodOf(r)===month && inStage(r.source_status, r.details?.case_status, r.details?.extra?.current_sla_stage) && lossFilterMatches(reason, r.details?.category || "Unspecified"),
+        (r) => inPeriod(r) && allowed.has(r.station_code) && inStage(r.source_status, r.details?.case_status, r.details?.extra?.current_sla_stage) && lossFilterMatches(reason, r.details?.category || "Unspecified"),
       )
       .map((r) => ({
         ...r,
@@ -257,17 +259,17 @@ export async function loadNlLive(auth: AuthorizationContext, filters: NlFilters,
     stageView,
     ready,
     month,
-    months,
+    months: months.filter(m=>facets.period.includes(m)).concat(facets.period.filter(m=>!months.includes(m))),
     window,
     windowCheckedAt: (source.data?.live_window_checked_at as string) ?? null,
     stage: windowSummary(window),
     cluster,
-    clusterOptions,
+    clusterOptions: clusterOptions.filter(o=>facets.cluster.includes(o.value)),
     reason,
     reasons,
     phase,
     station,
-    stations: matchingStations,
+    stations: stations.filter(s=>facets.station.includes(s.source_code)),
     overviewRows: filtered.map(r => ({ ...r, report: "nl", source_present: true,
       source_updated_at: r.last_seen_at, source_file: "", amount: Number(r.amount || 0),
       details: { case_status: r.status, category: r.reason, extra: { current_sla_stage: r.stage } },

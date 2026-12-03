@@ -1,3 +1,4 @@
+import {selectedLossPeriods, lossPeriodFacets} from "./loss-period-filters";
 import { loadLossPeriodClosures } from "./loss-period-close";
 import {
   recoveryDetailsUpdated,
@@ -262,33 +263,24 @@ export async function loadRecoveryView(
     .sort((a, b) => b[1].localeCompare(a[1]) || b[0].localeCompare(a[0]))
     .map(([p]) => p);
   const requested = slp ? filters.period : filters.month;
-  const requestedPeriods = lossFilterValues(requested).filter(p => periods.includes(p));
-  const month = (requested === ALL_PERIODS || (!requested && filters.periodFallback === "all")) ? ALL_PERIODS : requestedPeriods.length ? lossFilterValue(requestedPeriods) : (periods[0] ?? null);
-  const periodOptions = [
-    ...periods.map((value) => ({
-      value,
-      label: slp ? value : monthLabel(value),
-    })),
-    ...(periods.length > 1
-      ? [{ value: ALL_PERIODS, label: "All periods" }]
-      : []),
-  ];
-  const cluster = lossFilterValue(lossFilterValues(filters.cluster).filter(v => clusterOptions.some(o => o.value === v)));
+  const month = selectedLossPeriods(requested,periods,filters.periodFallback === "all");
+  const cluster = lossFilterValue(lossFilterValues(filters.cluster));
   const inPeriod = (r: MetaRow) => month === ALL_PERIODS || lossFilterMatches(month || "", periodOf(r));
   const recoverable = (r: { source_status: string | null }) =>
     slp || isRecoverable(r.source_status, accepted);
   const monthRows = all.filter(
     (r) => inPeriod(r) && r.source_present && recoverable(r),
   );
-  const reasons = [
-    ...new Set(monthRows.map((r) => r.reason || "Unspecified")),
-  ].sort();
-  const reason = lossFilterValue(lossFilterValues(filters.reason).filter(v => reasons.includes(v)));
+  const reason = lossFilterValue(lossFilterValues(filters.reason));
   const matchingStations = stations.filter(
     (s) => !cluster || s.clusterKeys.some((k: string) => lossFilterValues(cluster).includes(k)),
   );
   const allowed = new Set(matchingStations.map((s) => s.source_code));
-  const station = lossFilterValue(lossFilterValues(filters.station).filter(v => allowed.has(v)));
+  const station = lossFilterValue(lossFilterValues(filters.station));
+  const stationClusters=new Map(stations.map(s=>[s.source_code,s.clusterKeys]));
+  const facets=lossPeriodFacets(all.filter(r=>r.source_present&&recoverable(r)).map(r=>({period:periodOf(r),station:r.station_code,reason:r.reason||"Unspecified",clusters:stationClusters.get(r.station_code)||[]})),{period:month,cluster,station,reason});
+  const reasons=facets.reason;
+  const periodOptions=periods.filter(p=>facets.period.includes(p)).concat(facets.period.filter(p=>!periods.includes(p))).map(value=>({value,label:slp?value:monthLabel(value)}));
   const filtered = monthRows.filter(
     (r) =>
       allowed.has(r.station_code) &&
@@ -314,7 +306,7 @@ export async function loadRecoveryView(
   let cases: NlCase[] = [];
   // Final recovery CSV needs case rows on the all-stations overview; Initial stays per-station.
   const wanted = station
-    ? lossFilterValues(station)
+    ? lossFilterValues(station).filter(code=>allowed.has(code))
     : options.allStations || kind === "slp_final" || kind === "nl"
       ? totals.map((t) => t.source_code)
       : [];
@@ -380,11 +372,11 @@ export async function loadRecoveryView(
     periodOptions,
     periodParam: slp ? ("period" as const) : ("month" as const),
     cluster,
-    clusterOptions,
+    clusterOptions: clusterOptions.filter(o=>facets.cluster.includes(o.value)),
     reason,
     reasons,
     station,
-    stations: matchingStations,
+    stations: stations.filter(s=>facets.station.includes(s.source_code)),
     overviewRows: filtered.map(r => ({ ...r, report: slp ? "slp" : "nl",
       source_updated_at: r.last_seen_at, source_file: "", amount: Number(r.amount || 0),
       details: { period: r.period || r.month, case_status: r.status, category: r.reason,

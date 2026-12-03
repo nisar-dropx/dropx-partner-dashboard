@@ -49,7 +49,7 @@ export function NlLiveReport({
   const base = `${LOSSES_PATH}/nl`;
   const href = (next: { station?: string; phase?: string }) => {
     const q = new URLSearchParams({ view: viewKey });
-    if (v.month && v.month !== v.months[0]) q.set("month", v.month);
+    if (v.month) q.set("month", v.month);
     if (v.cluster) q.set("cluster", v.cluster);
     if (v.reason) q.set("reason", v.reason);
     if (v.sort) q.set("sort", v.sort);
@@ -168,7 +168,7 @@ export function NlLiveReport({
           ) : null}
           <form className={styles.filters} action={base}>
             <input type="hidden" name="view" value={viewKey} />
-            {v.months.length > 1 ? (
+            {isFinal ? <LossMultiFilter key={`month:${v.month}`} name="month" label="Loss month" value={v.month === "all" ? "" : v.month} options={v.months.map(value=>({value,label:monthLabel(value)}))} allLabel="All months" emptyValue="all" alwaysSearch /> : v.months.length > 1 ? (
               <label>
                 Loss month
                 <select name="month" defaultValue={v.month} key={v.month}>
@@ -189,7 +189,7 @@ export function NlLiveReport({
             </Link>
           </form>
           {isFinal ? <LossPeriodClose key={`${v.month}:${v.station}:${v.cluster}`} report="nl"
-            period={v.month} label={monthLabel(v.month)} stations={v.closureStations}
+            period={v.month !== "all" && lossFilterValues(v.month).length === 1 ? v.month : null} label={v.month !== "all" && lossFilterValues(v.month).length === 1 ? monthLabel(v.month) : "Selected months"} stations={v.closureStations}
             closures={v.closures} canClose={v.canApprove}/> : null}
           {isFinal && v.totals.length ? <details className={styles.compactDetails}><summary>Bulk recovery update</summary><LossWorkbook kind="nl" query={new URLSearchParams({ kind: "nl", month: v.month, station: v.station || "", cluster: v.cluster || "", reason: v.reason || "" }).toString()} canUpload={v.canDispute} scope={v.station ? `stations ${v.station}` : "your stations"} /></details> : null}
           {!ledgerReady && isFinal ? <p className={styles.notice}>Payroll collections are unavailable; recovery amounts are incomplete.</p> : null}

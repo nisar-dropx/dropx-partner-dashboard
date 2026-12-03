@@ -53,6 +53,37 @@ data={stations:[{id:'a',company_id:'co',station_code:'ERSE',station_name:'Statio
  assert.ok(carried.cases.find(r=>r.month==='2026-09').recovery);assert.equal(carried.cases.find(r=>r.month==='2026-10').recovery,null,'Original recovery plan stays on original key');
  assert.equal((await loadNlLive(auth,{station:'ERSE',month:'2026-09'},'final')).cases.some(r=>r.case_key==='nl:1'),false,'Active recovery is not stranded in the old month');
  assert.equal((await loadRecoveryView(auth,'nl',{station:'ERSE',month:'2026-10'})).cases.length,2);
+ const {lossPeriodFacets,selectedLossPeriods}=load('src/lib/ops-pulse/loss-period-filters');
+ assert.equal(selectedLossPeriods(undefined,['2026-10','2026-09']),'2026-10');
+ assert.equal(selectedLossPeriods('', ['2026-10','2026-09']),'all');
+ const facts=[{period:'2026-09',station:'ERSE',reason:'Ageing',clusters:['A']},{period:'2026-10',station:'ERSE',reason:'Missing',clusters:['A']},{period:'2026-10',station:'SPBE',reason:'Ageing',clusters:['B']}];
+ const facets=lossPeriodFacets(facts,{period:'2026-09',station:'ERSE',reason:'Missing',cluster:'A'});
+ assert.deepEqual(facets.period,['2026-10','2026-09'],'Month options respect other filters and retain zero-match selection');
+ assert.deepEqual(facets.reason,['Ageing','Missing']);assert.deepEqual(facets.station,['ERSE']);
+ const absent=await loadRecoveryView(auth,'slp_final',{station:'SPBE',period:'Absent'});
+ assert.equal(absent.cases.length,0);assert.equal(absent.month,'Absent');assert.ok(absent.periodOptions.some(o=>o.value==='Absent'));
+ // Multiple periods include projected old losses only once, preserving month identity.
+ for(const month of ['["2026-09","2026-10"]','all']) {
+   const multi=await loadNlLive(auth,{station:'ERSE',month},'final');
+   assert.equal(multi.cases.length,3);
+   assert.equal(new Set(multi.cases.map(r=>r.month+'|'+r.case_key)).size,3);
+   assert.equal(multi.cases.filter(r=>r.case_key==='nl:1').length,2);
+   assert.equal(multi.month,month);
+   assert.equal((await loadRecoveryView(auth,'nl',{station:'ERSE',month})).cases.length,2);
+ }
+ const empty=await loadNlLive(auth,{station:'ERSE',month:'2025-01'},'final');
+ assert.equal(empty.cases.length,0);assert.equal(empty.month,'2025-01');assert.ok(empty.months.includes('2025-01'));
+ const outside=await loadNlLive(auth,{station:'UNAUTHORIZED',month:'all'},'final');
+ assert.equal(outside.cases.length,0);assert.equal(outside.station,'UNAUTHORIZED');
+ const conflict=await loadNlLive(auth,{station:'ERSE',cluster:'aom:aom1',month:'all'},'final');
+ assert.equal(conflict.cases.length,0);assert.equal(conflict.station,'ERSE');
+ data.nl_loss_month_cases.push({...row('slp:second','SPBE',600,'slp','SLP Final'),month:'2026-10',period:'Oct',details:{period:'Oct',in_final:true}});
+ for(const period of ['["Aug-Sep","Oct"]','all']) {
+   const multi=await loadRecoveryView(auth,'slp_final',{station:'SPBE',period});
+   assert.equal(multi.cases.length,2);assert.equal(multi.month,period);
+   assert.equal(new Set(multi.cases.map(r=>r.month)).size,2);
+ }
+ data.nl_loss_month_cases.pop();
  data.nl_case_response_windows[0]={...data.nl_case_response_windows[0],workflow_status:'won',recovery_cycle_month:null};
  const wonCase=(await loadNlLive(auth,{station:'ERSE',month:'2026-09'},'final')).cases.find(r=>r.case_key==='nl:1');assert.equal(wonCase.recoverable,false,'Final Amazon win stops displaying the case as recoverable');
  data.nl_loss_month_cases.pop();data.nl_case_response_windows=[];

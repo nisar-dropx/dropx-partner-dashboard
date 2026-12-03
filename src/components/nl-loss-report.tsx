@@ -75,7 +75,7 @@ const COPY = {
     title: "SLP · Initial recovery",
     intro:
       "Amazon’s first recovery list for the period. Assign each amount to the responsible employees.",
-    period: "Period",
+    period: "Loss month / period",
     value: "Initial recovery",
     valueHint: "From the EDSP SLP Initial Recovery File",
     decision: "SLP Initial file",
@@ -88,7 +88,7 @@ const COPY = {
     title: "SLP · Final recovery",
     intro:
       "The settled recovery for the period. Assign each amount to the responsible employees.",
-    period: "Period",
+    period: "Loss month / period",
     value: "Final recovery",
     valueHint: "From the EDSP SLP Final Recovery File",
     decision: "SLP Final file",
@@ -152,7 +152,7 @@ export function NlLossReport({
         {v.kind === "nl" ? (
           <input type="hidden" name="view" value="historic" />
         ) : null}
-        <LossMultiFilter key={`period:${v.month}`} name={v.periodParam} label={copy.period} value={v.month === ALL_PERIODS ? "" : v.month || ""} options={v.periodOptions.filter(p => p.value !== ALL_PERIODS)} allLabel="All periods" />
+        <LossMultiFilter key={`period:${v.month}`} name={v.periodParam} label={copy.period} value={v.month === ALL_PERIODS ? "" : v.month || ""} options={v.periodOptions.filter(p => p.value !== ALL_PERIODS)} allLabel="All periods" emptyValue="all" alwaysSearch />
         <input type="hidden" name="periodFallback" value="all" />
         <LossMultiFilter key={`cluster:${v.cluster}`} name="cluster" label="Cluster / AOM" value={v.cluster} options={v.clusterOptions} allLabel="All my clusters" />
         <LossMultiFilter key={`station:${v.station}`} name="station" label="Station" value={v.station} options={v.stations.map(s => ({ value: s.source_code, label: `${s.station_code} · ${s.station_name}` }))} allLabel="All my stations" />

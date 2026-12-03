@@ -5,23 +5,23 @@ function load(file){file=path.resolve(file);if(!path.extname(file))file+='.ts';c
  const {parseFinalOutcomeRows}=load('src/lib/ops-pulse/loss-final-outcome');
  const {submitOutcomeBatches}=load('src/lib/ops-pulse/loss-outcome-batches');
  const {redisputeProgress,emptyQueueFilters,queueFacetOptions,matchesQueueFilters}=load('src/lib/ops-pulse/loss-redispute-queue');
- const entries=Array.from({length:251},(_,i)=>({station:i%2?'KOZA':'PEUA',month:'2026-09',tid:'000'+i,status:i%3?'Approved':'Awaiting review',report:i%2?'slp':'nl',amount:i===0?0:i===1?1234.56:i===2?null:100}));
+ const entries=Array.from({length:251},(_,i)=>({station:i%2?'KOZA':'PEUA',month:'2026-09',tid:'000'+i,status:i%3?'Approved':'Awaiting review',reason:i%2?'Package Loss · Fluid received':'Ageing',amount:i===0?0:i===1?1234.56:i===2?null:100}));
  const bytes=await buildOutcomeWorkbook(entries),XLSX=require('xlsx'),book=XLSX.read(bytes,{type:'array'});
  assert.deepEqual(book.SheetNames,['Final outcomes','README']);
  const data=XLSX.utils.sheet_to_json(book.Sheets['Final outcomes'],{header:1,raw:false,defval:''});
- assert.deepEqual(data[0].slice(7),['Loss period','Shipment value (₹)']);
- assert.equal(data[1][7],'September 2026 · NL');assert.equal(data[2][7],'September 2026 · SLP');
- assert.equal(book.Sheets['Final outcomes'].I2.v,0);assert.equal(book.Sheets['Final outcomes'].I3.v,1234.56);assert.equal(book.Sheets['Final outcomes'].I3.t,'n');assert.equal(data[2][8],'1,234.56');assert.equal(data[3][8],'');
+ assert.deepEqual(data[0],['Station','Loss month','Shipment ID','Current status','Shipment value (₹)','Loss reason','Final outcome','Amazon response date','Final response / reason']);
+ assert.equal(data[1][5],'Ageing');assert.equal(data[2][5],'Package Loss · Fluid received');
+ assert.equal(book.Sheets['Final outcomes'].E2.v,0);assert.equal(book.Sheets['Final outcomes'].E3.v,1234.56);assert.equal(book.Sheets['Final outcomes'].E3.t,'n');assert.equal(data[2][4],'1,234.56');assert.equal(data[3][4],'');
  assert.equal(book.Sheets['Final outcomes']['!autofilter'].ref,'A1:I252');
  assert.equal(data.length,252,'No silent 100-row cap');assert.equal(data[251][2],'000250');assert.equal(book.Sheets['Final outcomes'].C2.t,'s');
  const zip=await require('jszip').loadAsync(bytes),xml=await zip.file('xl/worksheets/sheet1.xml').async('string');
- assert.match(xml,/sqref="E2:E252"/);assert.match(xml,/errorStyle="stop"/);assert.match(xml,/Recoverable,Non-recoverable/);assert.match(xml,/state="frozen"/);
+ assert.match(xml,/sqref="G2:G252"/);assert.match(xml,/errorStyle="stop"/);assert.match(xml,/Recoverable,Non-recoverable/);assert.match(xml,/state="frozen"/);
  assert.throws(()=>parseFinalOutcomeRows(data),/No final outcomes/);
  const today=new Date().toLocaleDateString('en-CA',{timeZone:'Asia/Kolkata'});
- data[1][4]='Recoverable';data[1][5]=today;data[1][6]='Amazon rejected the redispute';
- data[251][4]='Non-recoverable';data[251][5]=today;data[251][6]='Amazon accepted the redispute';
- let parsed=parseFinalOutcomeRows(data);assert.deepEqual(parseFinalOutcomeRows(data.map(r=>r.slice(0,7))),parsed,'Existing seven-column files remain accepted');data[1][7]='Edited reference';data[1][8]='999999';assert.deepEqual(parseFinalOutcomeRows(data),parsed,'Reference fields never update loss identity or amount');assert.equal(parsed.length,2);assert.equal(parsed[1].action,'won');assert.equal(parsed[0].station,'PEUA');assert.equal(parsed[0].error,'');
- data[2][4]='recoevrable';parsed=parseFinalOutcomeRows(data);assert.match(parsed[1].inputError,/Choose Recoverable/);assert.match(parsed[1].error,/Row 3/);
+ data[1][6]='Recoverable';data[1][7]=today;data[1][8]='Amazon rejected the redispute';
+ data[251][6]='Non-recoverable';data[251][7]=today;data[251][8]='Amazon accepted the redispute';
+ let parsed=parseFinalOutcomeRows(data);assert.deepEqual(parseFinalOutcomeRows(data.map(r=>[...r.slice(0,4),...r.slice(6)])),parsed,'Existing seven-column files remain accepted');assert.deepEqual(parseFinalOutcomeRows(data.map(r=>[...r.slice(0,4),...r.slice(6),'September 2026 · NL',r[4]])),parsed,'Previous nine-column downloads remain accepted');data[1][5]='Edited reason';data[1][4]='999999';assert.deepEqual(parseFinalOutcomeRows(data),parsed,'Reference fields never update loss identity or amount');assert.equal(parsed.length,2);assert.equal(parsed[1].action,'won');assert.equal(parsed[0].station,'PEUA');assert.equal(parsed[0].error,'');
+ data[2][6]='recoevrable';parsed=parseFinalOutcomeRows(data);assert.match(parsed[1].inputError,/Choose Recoverable/);assert.match(parsed[1].error,/Row 3/);
  const identities=entries.map(e=>({month:e.month,case_key:e.tid}));let calls=[],saved=[];
  let result=await submitOutcomeBatches(identities,async batch=>{calls.push(batch.length);return {results:batch.map((r,i)=>({...r,ok:!(r.case_key==='000101'),window:r,error:'Stale version'}))};},w=>saved.push(...w));
  assert.deepEqual(calls,[100,100,51]);assert.equal(saved.length,250);assert.equal(result.results.filter(r=>!r.ok).length,1);
@@ -41,10 +41,10 @@ function load(file){file=path.resolve(file);if(!path.extname(file))file+='.ts';c
  new Function('require','module','exports',componentJs)(id=>id==='react'?hookReact:id==='@/lib/ops-pulse/loss-outcome-workbook'?{buildOutcomeWorkbook:async rows=>{downloaded=rows;return new Uint8Array();}}:id.endsWith('.css')?{default:{}}:id.startsWith('@/lib/')?load('src/lib/'+id.slice('@/lib/'.length)):id.startsWith('./')?{}:require(id),component,component.exports);
  global.document={createElement:()=>({click(){},remove(){}}),body:{appendChild(){}}};
  const windows=[{month:'2026-09',case_key:'SAME',enabled:true,workflow_status:'approved'},{month:'2026-10',case_key:'SAME',enabled:true,workflow_status:'approved'}];
- const sourceRows=windows.map((w,i)=>({...w,station_code:'PEUA',report:i?'slp':'nl',amount:i?2345.67:100,details:{tid:'000123'}}));
+ const sourceRows=windows.map((w,i)=>({...w,station_code:'PEUA',report:i?'slp':'nl',amount:i?2345.67:100,details:{tid:'000123',category:'Package Loss',sub_category:i?'Fluid received':'Missing'}}));
  function buttons(node){return !node||typeof node!=='object'?[]:[...(node.type==='button'?[node]:[]),...[node.props?.children].flat(Infinity).flatMap(buttons)];}
  async function download(selected){const tree=component.exports.LossFinalOutcomeBatch({selected,windows,rows:sourceRows,canExport:true,onSaved(){}});buttons(tree).find(b=>String(b.props.children).startsWith('Download outcomes')).props.onClick();await new Promise(setImmediate);await new Promise(setImmediate);return downloaded;}
- assert.deepEqual((await download([windows[1]])).map(r=>[r.month,r.report,r.amount]),[['2026-10','slp',2345.67]],'Selected download uses the correct original-month case');
- assert.deepEqual((await download([])).map(r=>[r.month,r.report,r.amount]),[['2026-09','nl',100],['2026-10','slp',2345.67]],'All filtered outcomes retain each original month and value');
+ assert.deepEqual((await download([windows[1]])).map(r=>[r.month,r.reason,r.amount]),[['2026-10','Package Loss · Fluid received',2345.67]],'Selected download uses the correct original-month case');
+ assert.deepEqual((await download([])).map(r=>[r.month,r.reason,r.amount]),[['2026-09','Package Loss · Missing',100],['2026-10','Package Loss · Fluid received',2345.67]],'All filtered outcomes retain each original month and value');
  console.log('PASS: 251-row workbook, literal TIDs, dropdown and README, blank outcome skip, typo validation, partial batches, uncertain response stop, stage separation and cascading filters');
 })().catch(e=>{console.error(e);process.exit(1)});

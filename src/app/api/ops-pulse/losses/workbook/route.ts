@@ -191,8 +191,8 @@ export async function GET(request: Request) {
       ],
       [4, 140],
     );
-    const label = view.month && view.month !== ALL_PERIODS ? view.month : "all";
-    const scope = view.station || (view.cluster ? "cluster" : "my-stations");
+    const label = view.month && view.month !== ALL_PERIODS ? view.month.replace(/[^a-zA-Z0-9_-]+/g, "_") : "all";
+    const scope = (view.station || (view.cluster ? "cluster" : "my-stations")).replace(/[^a-zA-Z0-9_-]+/g, "_");
     return new Response(XLSX.write(book, { type: "buffer", bookType: "xlsx" }), {
       headers: {
         "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",

@@ -1254,3 +1254,10 @@ A rejected redispute resolves the latest common eligible open payroll for its un
 Migration: `20261201094744_unified_redispute_outcomes.sql`; run individually after committing/pushing. It adds service-role-only eligibility helpers and patches the existing recovery-due function without replacing unrelated payroll logic. Regression: `node scripts/test-unified-redispute.mjs` (also included in `test:lsc-followup`).
 
 A final decision can include one shared reviewer response and/or one screenshot/PDF for the selected TIDs. The file is uploaded once to private storage; each successful transition records its attachment ID and verified filename in its own audit event. Station users open it from normal shipment history, with company/station and per-case event-link checks on every file read. Unsubmitted uploads are visible only to their uploader. Screenshot-only decisions receive a neutral recorded note; the actual file remains the evidence.
+
+
+### Multi-month final recovery and final-outcome reference columns — 3 December 2026
+
+NL Final and SLP Final retain searchable multiple loss-month/source-period selections (including all) across station drill-down, case lists and exports. Default remains the latest available source period. Options derive from scoped metadata under the other filters; zero-match selections remain selected. Rejected redisputes are displayed once in their assigned NL recovery cycle while keeping original month + case identity for evidence and mutations. Final period closure still requires exactly one period; historical closure and payroll safeguards are unchanged.
+
+The Redispute final-outcome download orders Station, Loss month, Shipment ID, Current status, Shipment value (₹), Loss reason, then the three editable outcome fields. There is no duplicate Loss period. Value and reason are reference-only source fields; uploads cannot change them. Prior five/seven-column and appended-metadata downloads remain accepted. Tests: `test-redispute-template.cjs`, `test-loss-recovery-views.cjs`, `test-loss-period-close-view.cjs`.

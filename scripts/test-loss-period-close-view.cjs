@@ -24,7 +24,7 @@ function report(component, view) {
    'next/link':{__esModule:true,default:({children,...props})=>React.createElement('a',props,children)},
    './nl-loss-report':{LossHeader:()=>null,NlViewSwitch:()=>null,LOSSES_PATH:'/team-ops/losses'},
    '@/lib/ops-pulse/nl-loss':{ALL_PERIODS:'all'},
-   '@/lib/ops-pulse/loss-list-controls':{lossFilterValues:v=>v?[v]:[]},
+   '@/lib/ops-pulse/loss-list-controls':{lossFilterValues:v=>v?(v.startsWith('[')?JSON.parse(v):[v]):[]},
    '@/lib/ops-pulse/nl-loss-policy':{monthLabel:m=>m==='2026-09'?'September 2026':m},
    '@/lib/ops-pulse/date-format':{formatOpsDate:v=>v,formatOpsDateTime:v=>v},
    '@/lib/ops-pulse/nl-dispute-policy':{WINDOW_STAGES:[],STAGE_COPY:{},daysUntil:()=>1},
@@ -49,4 +49,13 @@ test('closed NL period shows read-only state and submitter, with no close button
 });
 test('SLP Final also renders the same close control',()=>{
  assert.match(report('nl-loss-report',{...view,kind:'slp_final'}),/Final submit \/ Close period/);
+});
+
+test('NL and SLP multiple/all periods cannot close a batch of periods',()=>{
+ for(const component of ['nl-live-report','nl-loss-report']) for(const month of ['all','["2026-09","2026-10"]']) {
+   const html=report(component,{...view,kind:'slp_final',month,station:'KLZA'});
+   assert.doesNotMatch(html,/Final submit \/ Close period/);
+   assert.match(html,/Select one loss period/);
+   assert.ok(html.includes(encodeURIComponent(month)),'Station back link retains all selected months');
+ }
 });
