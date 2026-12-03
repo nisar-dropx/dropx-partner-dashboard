@@ -31,7 +31,7 @@ export async function GET(request: Request) {
       const doc=await supabaseAdmin.from("fleet_challans").select("drive_file_id").eq("company_id",requireCompanyId(auth)).eq("id",target.challanId).maybeSingle();
       if (!doc.data?.drive_file_id) return reply({error:"No challan document is attached."},404);
       const {downloadChallanDocument}=await import("@/lib/challan-document");
-      return await downloadChallanDocument(doc.data.drive_file_id);
+      return await downloadChallanDocument(requireCompanyId(auth),target.challanId);
     }
     const attachmentId = url.searchParams.get("attachment");
     const caseId = url.searchParams.get("case");
