@@ -80,5 +80,5 @@ test('recovery read failure does not silently display zero deductions', async ()
 test('register displays the scheduled recovery month without rewriting paid principal or confirmed deductions',async()=>{
  const f=fixture({pay_advances:[advance('scheduled','employee')],pay_advance_recovery_months:[{company_id:'our-company',advance_id:'scheduled',recovery_month:'2026-12-01'}],pay_advance_deductions:[{id:'old',company_id:'our-company',advance_id:'scheduled',amount:500,status:'confirmed',period_start:'2026-10-01'}]});
  const [row]=await loadPaidAdvanceRegisterView(f.db,'our-company');
- assert.equal(row.firstDuePeriod,'2026-12-01');assert.equal(row.total,2000);assert.equal(row.deducted,500);assert.equal(row.recoverableBalance,1500);
+ assert.equal(row.firstDuePeriod,'2026-12-01');assert.equal(row.total,2000);assert.equal(row.deducted,500);assert.equal(row.recoverableBalance,1500);assert.match(row.recoveryState,/\|confirmed$/);
 });

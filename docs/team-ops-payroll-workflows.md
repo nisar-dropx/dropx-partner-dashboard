@@ -1,3 +1,18 @@
+## Advance payroll month filter and open deduction reallocation — 3 December 2026
+
+The register payroll-month facet derives actual deducted months from recovery
+history and includes the scheduled month for remaining balances. Options follow
+other filters and preserve selected zero-match months. The same bulk month
+action warns before moving deductions already included in open payroll. The
+server verifies the observed deduction ledger and due month, reverses only
+open reservations, audits their original evidence, and excludes replaced months
+from taking the advance again. Old payroll snapshots are ignored in the register
+until refreshed; People and Workforce refresh through the existing pipelines.
+Confirmed/waived recoveries are never relabelled or reversed. Paid/processing
+bank files and reviewed/approved/locked payroll require their original correction
+workflow. Older five-argument clients remain remaining-balance-only. Migration:
+`20261203080244_advance_recovery_reallocation.sql`.
+
 ## Bulk advance recovery month — 3 December 2026
 
 Advance Register editors can select up to 100 paid advances and submit a payroll

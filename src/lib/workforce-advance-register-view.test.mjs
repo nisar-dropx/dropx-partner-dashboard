@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  advanceDeductedMonths,
+  advancePayrollMonths,
   buildWorkforceAdvanceCsv,
   filterWorkforceAdvanceRows,
   matchesWorkforceAdvanceFilters,
@@ -233,4 +235,14 @@ test("export filenames describe the selected paid-on date boundary", () => {
   assert.equal(workforceAdvanceExportFilename("2026-09-01"), "workforce-advances-from-2026-09-01.csv");
   assert.equal(workforceAdvanceExportFilename("", "2026-09-30"), "workforce-advances-through-2026-09-30.csv");
   assert.equal(workforceAdvanceExportFilename("2026-09-01", "2026-09-30"), "workforce-advances-2026-09-01-to-2026-09-30.csv");
+});
+
+test('payroll month uses actual recovery history and also exposes the remaining scheduled month',()=>{
+ const completed={...rows[0],pending:0,firstDuePeriod:'2026-12-01',recoveryHistory:[{amount:200,periodStart:'2026-11-01',status:'deducted'},{amount:200,periodStart:'2026-12-01',status:'reversed'}]};
+ assert.deepEqual(advanceDeductedMonths(completed),['2026-11']);
+ assert.deepEqual(advancePayrollMonths(completed),['2026-11']);
+ assert.equal(matchesWorkforceAdvanceFilters(completed,'',{...all,payrollMonths:['2026-11']}),true);
+ assert.equal(matchesWorkforceAdvanceFilters(completed,'',{...all,payrollMonths:['2026-12']}),false);
+ assert.deepEqual(advancePayrollMonths({...completed,pending:800}),['2026-11','2026-12']);
+ assert.equal(matchesWorkforceAdvanceFilters(completed,'',{...all,payrollMonths:['2026-10','2026-11']}),true);
 });

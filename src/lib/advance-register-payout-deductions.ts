@@ -50,7 +50,7 @@ export async function applyPayoutDeductionsToAdvanceRegister(db: any, companyId:
         const person = personById.get(item.run_person_id);
         const advance = byId.get(String(item.metadata?.advance_id ?? ""));
         if (!person || !advance || advance.workerType !== person.worker_type || advance.workforceId !== person.worker_id) continue;
-        add(applied,advance.id,runs.get(person.run_id).period_start,item.amount);
+        if (!advance.reallocatedFromMonths?.includes(runs.get(person.run_id).period_start)) add(applied,advance.id,runs.get(person.run_id).period_start,item.amount);
       }
     }
   }
@@ -70,7 +70,7 @@ export async function applyPayoutDeductionsToAdvanceRegister(db: any, companyId:
         if (line.code !== "ADVANCE_RECOVERY" || !String(line.recoveryKey).startsWith("ADVANCE:")) continue;
         const advance = byId.get(String(line.recoveryKey).replace(/^ADVANCE:/,""));
         if (!advance || advance.workforceId !== publication.workforce_id || (advance.workerType ?? "workforce") !== "workforce") continue;
-        add(applied,advance.id,publication.period_start,line.amount);
+        if (!advance.reallocatedFromMonths?.includes(publication.period_start.slice(0,7)+"-01")) add(applied,advance.id,publication.period_start,line.amount);
       }
     }
   }

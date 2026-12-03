@@ -8,6 +8,8 @@ import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type Keybo
 import { useRouter } from "next/navigation";
 import { WorkforceAdvanceBulkUpload } from "@/components/workforce-advance-bulk-upload";
 import {
+  advancePayrollMonths,
+  advanceDeductedMonths,
   buildWorkforceAdvanceCsv,
   matchesWorkforceAdvanceFilters,
   summarizeWorkforceAdvanceRows,
@@ -35,6 +37,8 @@ export type WorkforceAdvanceRegisterRow = {
   pending: number;
   /** Principal not yet confirmed or waived; display deductions may include draft payouts. */
   recoverableBalance?: number;
+  recoveryState?: string;
+  reallocatedFromMonths?: string[];
   status: "Awaiting Workforce registration" | "Pending" | "Partially deducted" | "Fully deducted";
   linkStatus: "pending" | "linked";
   paymentMode: string;
@@ -460,6 +464,12 @@ function AdvanceMultiFilter({ allLabel, label, onChange, options, selected }: {
   </div>;
 }
 
+type RecoveryMonthMove = {
+  month: string;
+  rows: Array<{ id: string; expected_month: string; expected_state: string }>;
+  warnings: Array<{ advance: string; months: string[] }>;
+};
+
 export function WorkforceAdvanceRegister({ canAdd, canEdit, canBulkUpload = false, canSchedule = false, rows, workforceOptions, personLabel = "Workforce", exportPrefix = "workforce-advances", registerDescription }: {
   canBulkUpload?: boolean;
   canSchedule?: boolean;
@@ -472,10 +482,12 @@ export function WorkforceAdvanceRegister({ canAdd, canEdit, canBulkUpload = fals
   workforceOptions: WorkforceAdvanceOption[];
 }) {
   const router = useRouter();
+  const [pendingMove, setPendingMove] = useState<RecoveryMonthMove | null>(null);
   const [scheduleIds, setScheduleIds] = useState<string[]>([]);
   const [recoveryMonth, setRecoveryMonth] = useState("");
   const [search, setSearch] = useState("");
   const [locations, setLocations] = useState<string[]>([]);
+  const [payrollMonths, setPayrollMonths] = useState<string[]>([]);
   const [paidLocations, setPaidLocations] = useState<string[]>([]);
   const [designations, setDesignations] = useState<string[]>([]);
   const [paymentModes, setPaymentModes] = useState<string[]>([]);
@@ -513,10 +525,12 @@ export function WorkforceAdvanceRegister({ canAdd, canEdit, canBulkUpload = fals
     statuses,
     sources,
     registrationStatuses,
+    payrollMonths,
     dateFrom,
     dateTo
-  }), [designations, locations, paidLocations, paymentModes, statuses, sources, registrationStatuses, dateFrom, dateTo]);
+  }), [designations, locations, paidLocations, paymentModes, statuses, sources, registrationStatuses, payrollMonths, dateFrom, dateTo]);
   const facets = useMemo(() => facetRows(rows, {
+    payrollMonth: { selected: payrollMonths, values: row => advancePayrollMonths(row) },
     location: { selected: locations, normalize: value => value.toLocaleLowerCase(), values: row => (row.location).trim() || "—" },
     paidLocation: { selected: paidLocations, normalize: value => value.toLocaleLowerCase(), values: row => (row.paidLocation).trim() || "—" },
     designation: { selected: designations, normalize: value => value.toLocaleLowerCase(), values: row => (row.designation).trim() || "—" },
@@ -524,13 +538,13 @@ export function WorkforceAdvanceRegister({ canAdd, canEdit, canBulkUpload = fals
     status: { selected: statuses, normalize: value => value.toLocaleLowerCase(), values: row => (row.status).trim() || "—" },
     source: { selected: sources, normalize: value => value.toLocaleLowerCase(), values: row => (row.source).trim() || "—" },
     registration: { selected: registrationStatuses, normalize: value => value.toLocaleLowerCase(), values: row => (row.linkStatus).trim() || "—" }
-  }, row => matchesWorkforceAdvanceFilters(row, search, { ...filters, locations: [], paidLocations: [], designations: [], paymentModes: [], statuses: [], sources: [], registrationStatuses: [] })), [rows, search, filters]);
+  }, row => matchesWorkforceAdvanceFilters(row, search, { ...filters, locations: [], paidLocations: [], designations: [], paymentModes: [], statuses: [], sources: [], registrationStatuses: [], payrollMonths: [] })), [rows, search, filters]);
   const filtered = facets.rows;
   const summary = useMemo(() => summarizeWorkforceAdvanceRows(filtered), [filtered]);
   const invalidDateRange = Boolean(dateFrom && dateTo && dateFrom > dateTo);
   const activeFilterCount = (search.trim() ? 1 : 0)
     + locations.length + paidLocations.length + designations.length + paymentModes.length
-    + statuses.length + sources.length + registrationStatuses.length
+    + statuses.length + sources.length + registrationStatuses.length + payrollMonths.length
     + (dateFrom ? 1 : 0) + (dateTo ? 1 : 0);
   const pageSize = size === "all" ? Math.max(1, filtered.length) : Number(size);
   const pages = Math.max(1, Math.ceil(filtered.length / pageSize));
@@ -541,24 +555,37 @@ export function WorkforceAdvanceRegister({ canAdd, canEdit, canBulkUpload = fals
     [reassignRow, workforceOptions]
   );
 
-  async function scheduleRecovery(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (busy || !canSchedule) return;
-    if (!recoveryMonth || scheduleIds.length < 1 || scheduleIds.length > 100) {
-      setMessage({ tone: "error", text: "Select up to 100 advances and choose a deduction month." }); return;
-    }
-    setBusy(true); setMessage(null);
+  async function submitRecoveryMonth(move: RecoveryMonthMove, confirmedReallocation: boolean) {
+    setBusy(true); setMessage(null); setPendingMove(null);
     try {
       const response = await fetch("/api/payments/advance-register/schedule", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ month: recoveryMonth, rows: rows.filter(row => scheduleIds.includes(row.id))
-          .map(row => ({ id: row.id, expected_month: row.firstDuePeriod })) })
+        body: JSON.stringify({ month: move.month, rows: move.rows, confirmedReallocation })
       });
       const result = await response.json();
       if (!response.ok) throw new Error(result.error || "Unable to schedule advance recovery.");
       setMessage({ tone: "success", text: result.message }); setScheduleIds([]); router.refresh();
     } catch (cause) { setMessage({ tone: "error", text: cause instanceof Error ? cause.message : "Unable to schedule advance recovery." }); }
     finally { setBusy(false); }
+  }
+  async function scheduleRecovery(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (busy || !canSchedule) return;
+    if (!recoveryMonth || scheduleIds.length < 1 || scheduleIds.length > 100) {
+      setMessage({ tone: "error", text: "Select up to 100 advances and choose a deduction month." }); return;
+    }
+    const selected = rows.filter(row => scheduleIds.includes(row.id));
+    const move: RecoveryMonthMove = {
+      month: recoveryMonth,
+      rows: selected.map(row => ({ id: row.id, expected_month: row.firstDuePeriod, expected_state: row.recoveryState ?? "" })),
+      warnings: selected.flatMap(row => {
+        const months = [...new Set(row.recoveryHistory.filter(line => Number(line.amount)>0 && ["reserved","deducted in payout"].includes(line.status))
+          .map(line => line.periodStart.slice(0,7)).filter(month => month !== recoveryMonth))].sort();
+        return months.length ? [{ advance: row.advanceNumber, months }] : [];
+      })
+    };
+    if (move.warnings.length) { setPendingMove(move); return; }
+    await submitRecoveryMonth(move,false);
   }
   const scheduleable = visible.filter(row => (row.recoverableBalance ?? row.pending) > 0);
   const allScheduleVisible = scheduleable.length > 0 && scheduleable.every(row => scheduleIds.includes(row.id));
@@ -607,6 +634,7 @@ export function WorkforceAdvanceRegister({ canAdd, canEdit, canBulkUpload = fals
     setSearch("");
     setLocations([]);
     setPaidLocations([]);
+    setPayrollMonths([]);
     setDesignations([]);
     setPaymentModes([]);
     setStatuses([]);
@@ -682,6 +710,7 @@ export function WorkforceAdvanceRegister({ canAdd, canEdit, canBulkUpload = fals
         <AdvanceMultiFilter allLabel="All deduction statuses" label="Deduction status" onChange={(values) => { setStatuses(values); setPage(1); }} options={facets.options("status", statusOptions)} selected={statuses} />
         <AdvanceMultiFilter allLabel="All registration statuses" label="Registration status" onChange={(values) => { setRegistrationStatuses(values.filter((value): value is WorkforceAdvanceRegisterRow["linkStatus"] => value === "linked" || value === "pending")); setPage(1); }} options={facets.options("registration", registrationOptions)} selected={registrationStatuses} />
         <AdvanceMultiFilter allLabel="All sources" label="Source" onChange={(values) => { setSources(values); setPage(1); }} options={facets.options("source", sourceOptions)} selected={sources} />
+        <AdvanceMultiFilter allLabel="All payroll months" label="Payroll month" onChange={values => { setPayrollMonths(values); setPage(1); }} options={facets.values("payrollMonth").map(value => ({ value, label: payrollMonthLabel(value+"-01") }))} selected={payrollMonths} />
         <label className="workforce-advance-filter-field"><span>Paid from</span><input className="field" max={dateTo || undefined} onChange={(event) => { setDateFrom(event.target.value); setPage(1); }} type="date" value={dateFrom} /></label>
         <label className="workforce-advance-filter-field"><span>Paid to</span><input className="field" min={dateFrom || undefined} onChange={(event) => { setDateTo(event.target.value); setPage(1); }} type="date" value={dateTo} /></label>
         <button className="button secondary" disabled={!activeFilterCount} onClick={clearFilters} type="button">Clear filters</button>
@@ -689,9 +718,9 @@ export function WorkforceAdvanceRegister({ canAdd, canEdit, canBulkUpload = fals
       {invalidDateRange ? <div aria-live="polite" className="payout-inline-message error">Paid from date must be on or before paid to date.</div> : null}
       <div className={`table-wrap workforce-advance-table-wrap ${actionMenuId ? "menu-open" : ""}`}><ReportTable className="workforce-advance-table"><thead><tr>{canSchedule ? <th><input type="checkbox" aria-label="Select visible advances for deduction month" disabled={busy || !scheduleable.length} checked={allScheduleVisible} onChange={toggleVisibleSchedules} /></th> : null}<th>Advance</th><th>{personLabel}</th><th>Designation</th><th>Location</th><th>Paid on</th><th>Payroll due</th><th>Payment details</th><th className="payout-money">Total</th><th className="payout-money">Deducted</th><th className="payout-money">Pending</th><th>Status</th><th>Source / remark</th><th className="workforce-advance-action-cell">Actions</th></tr></thead>
         <tbody>{visible.length ? visible.map((row) => <tr className={row.linkStatus === "pending" ? "workforce-advance-pending-row" : undefined} key={row.id}>
-          {canSchedule ? <td><input type="checkbox" aria-label={`Select advance ${row.advanceNumber} for deduction month`} disabled={busy || (row.recoverableBalance ?? row.pending) <= 0} checked={scheduleIds.includes(row.id)} onChange={() => toggleSchedule(row.id)} /></td> : null}<td><strong>{row.advanceNumber}</strong></td>
+          {canSchedule ? <td><input type="checkbox" title={(row.recoverableBalance ?? row.pending) <= 0 ? "Bank-confirmed recovery is final. Correct the original payroll to move it." : "Select advance"} aria-label={`Select advance ${row.advanceNumber} for deduction month`} disabled={busy || (row.recoverableBalance ?? row.pending) <= 0} checked={scheduleIds.includes(row.id)} onChange={() => toggleSchedule(row.id)} /></td> : null}<td><strong>{row.advanceNumber}</strong></td>
           <td><strong>{row.dropxId}</strong><small>{row.workforceName}</small>{row.reassignmentHistory.length > 0 && row.originalDropxId !== row.dropxId ? <small>Originally imported for {row.originalDropxId}</small> : null}</td>
-          <td>{row.designation || "—"}</td><td><strong>{row.location}</strong>{row.linkStatus === "linked" && row.paidLocation !== row.location ? <small>Advance paid at {row.paidLocation}</small> : null}</td><td>{dateLabel(row.advanceDate)}</td><td><strong>{payrollMonthLabel(row.firstDuePeriod || row.advanceDate)}</strong><small>Live / payout month</small></td>
+          <td>{row.designation || "—"}</td><td><strong>{row.location}</strong>{row.linkStatus === "linked" && row.paidLocation !== row.location ? <small>Advance paid at {row.paidLocation}</small> : null}</td><td>{dateLabel(row.advanceDate)}</td><td><strong>{payrollMonthLabel(row.firstDuePeriod || row.advanceDate)}</strong><small>Live / payout month</small>{advanceDeductedMonths(row).length ? <small>Deducted: {advanceDeductedMonths(row).map(value => payrollMonthLabel(value+"-01")).join(", ")}</small> : null}</td>
           <td><strong>{modeLabel(row.paymentMode)}</strong><small>{row.paymentReference || row.externalReference || "No reference"}</small>{row.paymentReference && row.externalReference ? <small>{row.externalReference}</small> : null}</td>
           <td className="payout-money"><strong>{money(row.total)}</strong></td><td className="payout-money good-text">{money(row.deducted)}</td><td className="payout-money"><strong>{money(row.pending)}</strong></td>
           <td><span className={`status-pill ${row.status === "Fully deducted" ? "good" : row.status === "Partially deducted" || row.status === "Awaiting Workforce registration" ? "warn" : "payout-status-neutral"}`}>{row.status}</span>{row.linkStatus === "pending" ? <small>Not eligible for payout deduction</small> : null}</td>
@@ -701,6 +730,15 @@ export function WorkforceAdvanceRegister({ canAdd, canEdit, canBulkUpload = fals
       </ReportTable></div>
       <div className="workforce-advance-pagination"><label>Rows <select className="field" onChange={(event) => { setSize(event.target.value); setPage(1); }} value={size}><option value="50">50</option><option value="100">100</option><option value="500">500</option><option value="all">All</option></select></label><span>{filtered.length ? `${(safePage - 1) * pageSize + 1}–${Math.min(safePage * pageSize, filtered.length)} of ${filtered.length}` : "0 records"} · Page {safePage} of {pages}</span><button className="button secondary compact" disabled={safePage <= 1} onClick={() => setPage((value) => Math.max(1, value - 1))} type="button">Previous</button><button className="button secondary compact" disabled={safePage >= pages} onClick={() => setPage((value) => Math.min(pages, value + 1))} type="button">Next</button></div>
     </section>
+    {pendingMove ? <div className="modal-backdrop"><section className="modal-panel" role="dialog" aria-modal="true" aria-label="Move advance deductions" onKeyDown={event => { if (event.key === "Escape") setPendingMove(null); }}>
+      <div className="panel-head"><h2>Move advance deductions?</h2></div>
+      <div className="panel-body">
+        <p>These advances are already included in open payroll. Confirm moving the deductions to the selected month.</p>
+        <div className="payout-inline-message warn" style={{ maxHeight: 280, overflow: "auto" }}>{pendingMove.warnings.map(warning => <p key={warning.advance}><strong>{warning.advance}</strong>: Already deducted from {warning.months.map(month => payrollMonthLabel(month+"-01")).join(", ")}. Move to <strong>{payrollMonthLabel(pendingMove.month+"-01")}</strong>?</p>)}</div>
+        <p className="subtle">The old open-payroll deduction will be removed and payroll refreshed. Completed bank-confirmed recoveries remain unchanged.</p>
+        <div className="form-actions modal-actions"><button type="button" className="button secondary" autoFocus onClick={() => setPendingMove(null)}>Cancel</button><button type="button" className="button" onClick={() => void submitRecoveryMonth(pendingMove,true)}>Confirm move</button></div>
+      </div>
+    </section></div> : null}
     {reassignRow ? <AdvanceReassignmentModal
       onClose={() => setReassignRow(null)}
       onSuccess={(text) => {

@@ -3,6 +3,7 @@ export type WorkforceAdvanceRegisterViewRow = {
   advanceDate: string;
   /** Payroll month when recovery should start (YYYY-MM-01). Optional for older fixtures. */
   firstDuePeriod?: string;
+  recoveryHistory?: readonly { periodStart: string; amount: number; status: string }[];
   dropxId: string;
   originalDropxId: string;
   workforceName: string;
@@ -30,6 +31,7 @@ export type WorkforceAdvanceFilterSelection = {
   statuses: readonly string[];
   sources: readonly string[];
   registrationStatuses: readonly WorkforceAdvanceRegisterViewRow["linkStatus"][];
+  payrollMonths?: readonly string[];
   dateFrom: string;
   dateTo: string;
 };
@@ -50,6 +52,19 @@ export type WorkforceAdvanceFacet =
   | "status"
   | "source"
   | "registrationStatus";
+
+export function advanceDeductedMonths(row: WorkforceAdvanceRegisterViewRow) {
+  return [...new Set((row.recoveryHistory ?? []).filter(line => Number(line.amount)>0 && ["deducted","confirmed","waived","deducted in payout"].includes(line.status))
+    .map(line => line.periodStart.slice(0,7)).filter(month => /^\d{4}-\d{2}$/.test(month)))].sort();
+}
+export function advancePayrollMonths(row: WorkforceAdvanceRegisterViewRow) {
+  const months = advanceDeductedMonths(row);
+  if (row.pending > 0 || !months.length) {
+    const due = (row.firstDuePeriod || row.advanceDate).slice(0,7);
+    if (/^\d{4}-\d{2}$/.test(due)) months.push(due);
+  }
+  return [...new Set(months)].sort();
+}
 
 function normalized(value: unknown) {
   return String(value ?? "").trim().toLocaleLowerCase();
@@ -112,6 +127,7 @@ export function matchesWorkforceAdvanceFilters(
     && includesSelected(filters.statuses, row.status)
     && includesSelected(filters.sources, row.source)
     && includesSelected(filters.registrationStatuses, row.linkStatus)
+    && (!(filters.payrollMonths?.length) || advancePayrollMonths(row).some(month => filters.payrollMonths!.includes(month)))
     && dateIsInRange(row.advanceDate, filters.dateFrom, filters.dateTo);
 }
 
@@ -170,6 +186,7 @@ export function buildWorkforceAdvanceCsv(rows: readonly WorkforceAdvanceRegister
     "Advance Paid At",
     "Advance Date",
     "Payroll Due",
+    "Deducted Payroll Months",
     "Payment Mode",
     "Payment Reference",
     "External Reference",
@@ -191,6 +208,7 @@ export function buildWorkforceAdvanceCsv(rows: readonly WorkforceAdvanceRegister
     row.paidLocation,
     row.advanceDate,
     row.firstDuePeriod || row.advanceDate,
+    advanceDeductedMonths(row).join("; "),
     row.paymentMode,
     row.paymentReference,
     row.externalReference,

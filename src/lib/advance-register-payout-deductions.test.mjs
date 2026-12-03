@@ -65,3 +65,10 @@ test('missing workers stay pending and payout verification failures cannot displ
   await assert.rejects(reconcile(db(payroll,'hr_payroll_run_items'),'company',[row()],noWorkforce),/Read failed/);
   await assert.rejects(reconcile(db({}),'company',[row('advance','workforce')],async()=>({rows:[],error:'Payout unavailable'})),/Payout unavailable/);
 });
+
+test('reallocated open deduction is not counted again from a stale old payroll snapshot',async()=>{
+ const a={...row(),firstDuePeriod:'2026-11-01',reallocatedFromMonths:['2026-10-01'],recoveryHistory:[history(500,'2026-09-01')]};
+ const [result]=await reconcile(db(payroll),'company',[a],noWorkforce);
+ assert.equal(result.deducted,500);assert.equal(result.pending,1500);
+ assert.equal(result.recoveryHistory.some(line=>line.status==='deducted in payout'),false);
+});
