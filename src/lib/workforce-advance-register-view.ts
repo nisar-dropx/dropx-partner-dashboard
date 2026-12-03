@@ -212,6 +212,7 @@ export function buildWorkforceAdvanceCsv(rows: readonly WorkforceAdvanceRegister
     row.advanceNumber,
     row.dropxId,
     row.workforceName,
+    advanceCategory(row),
     row.designation,
     row.location,
     row.paidLocation,
