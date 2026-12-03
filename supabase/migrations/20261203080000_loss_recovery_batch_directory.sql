@@ -33,8 +33,12 @@ begin
       patched := true; continue;
     end if;
 
+    if position('station_audit_employee_directory' in d) = 0 then
+      raise exception 'save_nl_recovery: station_audit_employee_directory not found at all. Function length: %', length(d);
+    end if;
     if position('station_audit_employee_directory(p_company,station)d' in d) = 0 then
-      raise exception 'save_nl_recovery: expected directory lookup pattern not found. Cannot apply directory-prefetch patch.';
+      raise exception 'save_nl_recovery: lookup pattern mismatch. Actual text around directory call: [%]',
+        substr(d, greatest(1, position('station_audit_employee_directory' in d) - 20), 120);
     end if;
 
     -- Inject the prefetch right before the allocation loop.
