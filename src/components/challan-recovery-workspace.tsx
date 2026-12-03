@@ -131,6 +131,7 @@ export function ChallanRecoveryWorkspace({ view: initial }: { view: ChallanRecov
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [originalDocument,setOriginalDocument] = useState(true);
   const [documentCase,setDocumentCase] = useState<ChallanRecoveryCase|null>(null);
   const [people, setPeople] = useState<ChallanRecoveryPerson[]>([]);
   const [payrollMonths, setPayrollMonths] = useState<string[]>([]);
@@ -586,7 +587,8 @@ export function ChallanRecoveryWorkspace({ view: initial }: { view: ChallanRecov
                             : "Assign recovery"}
                       </button>
                     ) : null}
-                    {c.hasDocument ? <button type="button" className={styles.button} onClick={()=>setDocumentCase(c)}>View challan</button> : <small>Document not available</small>}
+                    {c.hasOfficialPdf ? <button type="button" className={styles.button} onClick={()=>{setOriginalDocument(true);setDocumentCase(c);}}>View challan PDF</button> : <small>Original PDF not imported</small>}
+                    {c.hasDocument ? <button type="button" className={styles.button} onClick={()=>{setOriginalDocument(false);setDocumentCase(c);}}>View evidence</button>:null}
                     {c.status==="awaiting_approval" ? <a href="https://fleet.dropxlogistics.com/?view=challans" target="_blank" rel="noreferrer">Review in Fleet ↗</a>:null}
                   </div>
                 </article>
@@ -605,7 +607,7 @@ export function ChallanRecoveryWorkspace({ view: initial }: { view: ChallanRecov
         )}
       </section>
 
-      {documentCase ? <ChallanDocumentViewer title={`Challan · ${documentCase.challanNumber}`} url={`/api/ops-pulse/losses/challan-recovery?document=1&case=${encodeURIComponent(documentCase.id)}`} onClose={()=>setDocumentCase(null)}/>:null}
+      {documentCase ? <ChallanDocumentViewer title={`${originalDocument?"Original challan PDF":"Challan evidence"} · ${documentCase.challanNumber}`} url={`/api/ops-pulse/losses/challan-recovery?${originalDocument?"document":"evidence"}=1&case=${encodeURIComponent(documentCase.id)}`} onClose={()=>setDocumentCase(null)}/>:null}
       {openCase ? (
         <div className={styles.dialogBackdrop}>
           <section
@@ -630,7 +632,8 @@ export function ChallanRecoveryWorkspace({ view: initial }: { view: ChallanRecov
             </header>
 
             <small>Recovery locations: {(openCase.context?.recoveryStations||[openCase.stationCode]).join(", ")} · Includes linked base / XPT stations.</small>
-            {openCase.hasDocument ? <button type="button" className={styles.button} onClick={()=>setDocumentCase(openCase)}>View challan</button>:null}
+            {openCase.hasOfficialPdf ? <button type="button" className={styles.button} onClick={()=>{setOriginalDocument(true);setDocumentCase(openCase);}}>View challan PDF</button>:<small>Original government PDF not imported. Evidence photos are separate.</small>}
+            {openCase.hasDocument ? <button type="button" className={styles.button} onClick={()=>{setOriginalDocument(false);setDocumentCase(openCase);}}>View evidence</button>:null}
             {openCase.context?.mappedAssociates.length ? <p className={crw.context}>Incident-date mapping: {openCase.context.mappedAssociates.map(p=>p.name).join(", ")}. Confirm responsibility before selecting an associate.</p>:null}
             {openCase.status !== "bank_pending" && (view.canBankDeposit || recoveryMode === "bank_deposit") ? (
               <div className={crw.split}>

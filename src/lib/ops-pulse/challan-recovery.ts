@@ -38,6 +38,7 @@ export type ChallanBankDeposit = {
 export type ChallanRecoveryCase = {
   context?: ChallanContext;
   hasDocument?: boolean;
+  hasOfficialPdf?: boolean;
   documentMime?: string;
   id: string;
   challanId: string;
@@ -188,6 +189,7 @@ export async function loadChallanRecovery(auth: AuthorizationContext): Promise<C
       status: contextById.get(c.challan_id)?.recoveryStatus || text(c.status),
       context: contextById.get(c.challan_id),
       hasDocument: !!c.drive_file_id,
+      hasOfficialPdf: !!c.official_pdf_file_id,
       documentMime: text(c.drive_mime_type),
       offenseDescription: text(c.offense_description),
       evidenceUrl: text(c.evidence_url),

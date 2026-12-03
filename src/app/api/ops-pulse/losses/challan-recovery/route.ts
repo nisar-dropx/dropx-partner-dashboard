@@ -23,15 +23,16 @@ export async function GET(request: Request) {
       const options = await loadChallanAssignOptions(auth, station, url.searchParams.get("case") || undefined);
       return reply(options);
     }
-    if (url.searchParams.has("document")) {
+    if ((url.searchParams.has("document") || url.searchParams.has("evidence"))) {
       if (!supabaseAdmin) return reply({error:"Database unavailable."},500);
       const view=await loadChallanRecovery(auth);
       const target=view.cases.find(c=>c.id===url.searchParams.get("case"));
       if (!target) return reply({error:"Challan is outside your stations."},403);
-      const doc=await supabaseAdmin.from("fleet_challans").select("drive_file_id").eq("company_id",requireCompanyId(auth)).eq("id",target.challanId).maybeSingle();
-      if (!doc.data?.drive_file_id) return reply({error:"No challan document is attached."},404);
+      const doc=await supabaseAdmin.from("fleet_challans").select("drive_file_id,official_pdf_file_id").eq("company_id",requireCompanyId(auth)).eq("id",target.challanId).maybeSingle();
+      const original=url.searchParams.has("document");
+      if (!(original?doc.data?.official_pdf_file_id:doc.data?.drive_file_id)) return reply({error:original?"Original government challan PDF has not been imported. Camera evidence is separate.":"No evidence is attached."},404);
       const {downloadChallanDocument}=await import("@/lib/challan-document");
-      return await downloadChallanDocument(requireCompanyId(auth),target.challanId);
+      return await downloadChallanDocument(requireCompanyId(auth),target.challanId,original);
     }
     const attachmentId = url.searchParams.get("attachment");
     const caseId = url.searchParams.get("case");

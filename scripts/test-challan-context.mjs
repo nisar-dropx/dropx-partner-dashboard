@@ -57,4 +57,14 @@ assert.equal((await db.query('select month from fleet_challan_recovery_cases whe
 const other='00000000-0000-0000-0000-000000000099';
 assert.equal((await db.query('select * from fleet_challan_context_v1($1)',[other])).rows.length,0,'Company isolation');
 assert.equal((await db.query("select count(*)::int n from fleet_challan_events where action in ('payment_recorded','recovery_locations')")).rows[0].n,2,'Audited updates');
+const pdfMigration=fs.readFileSync('supabase/migrations/20261203101002_challan_original_pdf_attachment.sql','utf8');
+await db.exec(pdfMigration);await db.exec(pdfMigration);
+await db.query("update fleet_challans set drive_file_id='original-camera-photo' where id=$1",[id]);
+await db.query('select fleet_challan_attach_official_pdf_v1($1,$2,$3,$4,$5,$6,$7)',[company,id,actor,'Fleet','original-official-pdf','CH1.pdf',await timestamp()]);
+const savedPdf=(await db.query('select * from fleet_challans where id=$1',[id])).rows[0];
+assert.equal(savedPdf.official_pdf_file_id,'original-official-pdf');assert.equal(savedPdf.drive_file_id,'original-camera-photo');assert.equal(Number(savedPdf.amount),1000);assert.equal(savedPdf.payment_status,'company_paid');
+assert.equal((await db.query('select official_pdf_file_id from fleet_challan_recovery_scope where challan_id=$1',[id])).rows[0].official_pdf_file_id,'original-official-pdf');
+await assert.rejects(async()=>db.query('select fleet_challan_attach_official_pdf_v1($1,$2,$3,$4,$5,$6,$7)',[other,id,actor,'Fleet','another-official-pdf','CH1.pdf',await timestamp()]),/not found/);
+await assert.rejects(async()=>db.query('select fleet_challan_attach_official_pdf_v1($1,$2,$3,$4,$5,$6,$7)',[company,id,actor,'Fleet','another-official-pdf','CH1.pdf','2020-01-01']),/changed/);
+assert.equal((await db.query("select count(*)::int n from fleet_challan_events where action='official_pdf_attached'")).rows[0].n,1);
 await db.close();console.log('PASS: migration twice; historical transfer boundary; unknown history; suggestion only; company isolation; independent payment; partial recovery; audit; processing and posted-payroll locks.');
