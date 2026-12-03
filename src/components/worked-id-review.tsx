@@ -1313,7 +1313,7 @@ export function WorkedIdReview({
                           Verify the import before deciding absence.
                         </p>
                       )}
-                      {d.decision === "not_worked" && <p className={styles.warning}>{r.decision==='not_worked'?'Saved absence':'After saving'} · {r.date}: this day’s earnings are excluded. Uploaded attendance uses the total adjustment selected below. Deliveries remain available for the actual worker.</p>}
+                      {d.decision === "not_worked" && <p className={styles.warning}>{r.decision==='not_worked'?'Saved absence':'After saving'} · {r.date}: this day’s earnings are excluded.{!!r.bulkPeriods?.length && ' Uploaded attendance uses the total adjustment selected below.'} Deliveries remain available for the actual worker.</p>}
                       <details className={styles.payDetails}>
                         <summary>
                           Payment structure effective on {r.date}
