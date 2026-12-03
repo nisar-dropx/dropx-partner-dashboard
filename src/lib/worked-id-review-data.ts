@@ -507,7 +507,7 @@ export async function loadWorkedIdReview(
   }
   const locksByWorker = new Map<string, any[]>();
   const mappingLocks = deliveriesWithoutPunch ? { data: [], error: null } : await db.rpc("worked_id_mapping_locks", {
-    p_company: company, p_workers: [...new Set([...rows.values()].map(r => r.workerId))], p_from: from, p_to: to,
+    p_company: company, p_workers: [...new Set([...rows.values()].filter(r => dailyUsage || r.hasPaySetup).map(r => r.workerId))], p_from: from, p_to: to,
   });
   if (mappingLocks.error) throw Error("Mapping locks could not be checked. Please retry.");
   for (const lock of mappingLocks.data || []) locksByWorker.set(lock.workforce_id, [...(locksByWorker.get(lock.workforce_id) || []), lock]);
