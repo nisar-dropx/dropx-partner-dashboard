@@ -49,6 +49,19 @@ function define(
     definitions[path] = { kind, description, columns, examples, action };
 }
 define(
+  ["/operations/irt"],
+  "performance",
+  "Inbound reconciliation, pending acknowledgements and stow progress by dark store.",
+  ["Inbound reference", "Pending ACKs", "Stow progress", "Ageing", "Status"],
+  [
+    ["SAMPLE-IN-101", "0", "100%", "Today", "Reconciled"],
+    ["SAMPLE-IN-102", "2", "80%", "1 day", "Acknowledgement pending"],
+    ["SAMPLE-IN-103", "0", "65%", "2 days", "Stow pending"],
+  ],
+  "View details",
+);
+
+define(
   ["/workforce/amazon-onboarding", "/workforce/onboarding"], "workforce",
   "Station-scoped Amazon onboarding, current status and recorded user actions.",
   ["Associate", "Amazon status", "Current step", "Next action"],
