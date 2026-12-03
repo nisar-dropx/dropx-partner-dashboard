@@ -31,6 +31,14 @@ export async function loadPaidAdvanceRegister(db: any, companyId: string) {
     .order("paid_at", { ascending: false }).order("id"));
   if (result.error) throw new Error(result.error.message);
   const advances = (result.data ?? []) as PaidAdvanceRegisterRow[];
+  const schedules = new Map<string, string>();
+  const advanceIds = (result.data ?? []).map((row: any) => row.id);
+  for (let start = 0; start < advanceIds.length; start += 100) {
+    const scheduled = await readAllRows(db.from("pay_advance_recovery_months").select("advance_id,recovery_month")
+      .eq("company_id",companyId).in("advance_id",advanceIds.slice(start,start+100)).order("advance_id"));
+    if (scheduled.error) throw new Error(scheduled.error.message);
+    for (const row of scheduled.data ?? []) schedules.set(row.advance_id,row.recovery_month);
+  }
   const workers = new Map<string, { full_name: string; location_id: string | null; designation?: string; designations?: { name?: string } | { name?: string }[] }>();
   for (const [kind, table] of [["employee", "employees"], ["contractor", "contractors"], ["workforce", "workforce"]] as const) {
     const ids = [...new Set(advances.filter(a => a.worker_type === kind && a.worker_id).map(a => a.worker_id!))];
@@ -51,7 +59,7 @@ export async function loadPaidAdvanceRegister(db: any, companyId: string) {
   return advances.map(a => {
     const worker = workers.get(`${a.worker_type}:${a.worker_id}`);
     const designation = Array.isArray(worker?.designations) ? worker.designations[0] : worker?.designations;
-    return { ...a, amount: Number(a.amount),
+    return { ...a, first_due_period: schedules.get(a.id) ?? a.first_due_period, amount: Number(a.amount),
       name: worker?.full_name || String(a.provenance?.worker_name || "Awaiting registration"),
       designation: designation?.name || worker?.designation || "",
       paidStation: stations.get(String(a.provenance?.station_id ?? "")) ?? "—",
@@ -89,7 +97,7 @@ export async function loadPaidAdvanceRegisterView(db: any, companyId: string): P
       advanceDate: a.paid_at.slice(0, 10), firstDuePeriod: a.first_due_period.slice(0, 10),
       dropxId: a.worker_code ?? "", originalDropxId: a.worker_code ?? "", identityRevision: 0,
       workforceName: a.name, designation: a.designation, location: a.station, paidLocation: a.paidStation,
-      total: a.amount, deducted, pending,
+      total: a.amount, deducted, pending, recoverableBalance: pending,
       status: pending <= 0 ? "Fully deducted" : deducted > 0 ? "Partially deducted" : "Pending",
       linkStatus: a.worker_id ? "linked" : "pending", paymentMode: String(a.provenance?.payment_mode ?? "bank"), paymentReference: a.bank_reference ?? "",
       externalReference: "", remark: String(a.provenance?.remark || (a.evidence_type === "legacy_recorded" ? "Historical paid advance" : "Bank confirmed")),

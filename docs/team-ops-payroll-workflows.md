@@ -1,3 +1,18 @@
+## Bulk advance recovery month — 3 December 2026
+
+Advance Register editors can select up to 100 paid advances and submit a payroll
+month for the unconfirmed remaining balance. Money, paid date, original
+installment plan and completed recoveries remain immutable. A service-only
+override plus audit events stores the chosen month; HRMS and Workforce use the
+same due function. Explicitly scheduled outstanding balance carries forward
+from that month until recovered, subject to normal payroll capacity. Unedited
+advances retain existing installment/month rules. Draft reservations, Workforce
+bank processing and approved/locked HRMS payroll reject scheduling atomically.
+The server rechecks tenant, worker location, current due month and confirmed
+balance under locks. Workforce dependency revisions and affected publications
+refresh after a schedule change; open HRMS payroll must be recalculated.
+Migration: `20261203064522_paid_advance_bulk_recovery_month.sql`.
+
 ## Nill Map replaces overlapping mapping coverage — 3 December 2026
 
 Saving Nill Map now replaces the exact company/provider/station/member mapping

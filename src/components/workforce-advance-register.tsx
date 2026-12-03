@@ -33,6 +33,8 @@ export type WorkforceAdvanceRegisterRow = {
   total: number;
   deducted: number;
   pending: number;
+  /** Principal not yet confirmed or waived; display deductions may include draft payouts. */
+  recoverableBalance?: number;
   status: "Awaiting Workforce registration" | "Pending" | "Partially deducted" | "Fully deducted";
   linkStatus: "pending" | "linked";
   paymentMode: string;
@@ -458,8 +460,9 @@ function AdvanceMultiFilter({ allLabel, label, onChange, options, selected }: {
   </div>;
 }
 
-export function WorkforceAdvanceRegister({ canAdd, canEdit, canBulkUpload = false, rows, workforceOptions, personLabel = "Workforce", exportPrefix = "workforce-advances", registerDescription }: {
+export function WorkforceAdvanceRegister({ canAdd, canEdit, canBulkUpload = false, canSchedule = false, rows, workforceOptions, personLabel = "Workforce", exportPrefix = "workforce-advances", registerDescription }: {
   canBulkUpload?: boolean;
+  canSchedule?: boolean;
   personLabel?: string;
   exportPrefix?: string;
   registerDescription?: string;
@@ -469,6 +472,8 @@ export function WorkforceAdvanceRegister({ canAdd, canEdit, canBulkUpload = fals
   workforceOptions: WorkforceAdvanceOption[];
 }) {
   const router = useRouter();
+  const [scheduleIds, setScheduleIds] = useState<string[]>([]);
+  const [recoveryMonth, setRecoveryMonth] = useState("");
   const [search, setSearch] = useState("");
   const [locations, setLocations] = useState<string[]>([]);
   const [paidLocations, setPaidLocations] = useState<string[]>([]);
@@ -536,6 +541,37 @@ export function WorkforceAdvanceRegister({ canAdd, canEdit, canBulkUpload = fals
     [reassignRow, workforceOptions]
   );
 
+  async function scheduleRecovery(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (busy || !canSchedule) return;
+    if (!recoveryMonth || scheduleIds.length < 1 || scheduleIds.length > 100) {
+      setMessage({ tone: "error", text: "Select up to 100 advances and choose a deduction month." }); return;
+    }
+    setBusy(true); setMessage(null);
+    try {
+      const response = await fetch("/api/payments/advance-register/schedule", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ month: recoveryMonth, rows: rows.filter(row => scheduleIds.includes(row.id))
+          .map(row => ({ id: row.id, expected_month: row.firstDuePeriod })) })
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || "Unable to schedule advance recovery.");
+      setMessage({ tone: "success", text: result.message }); setScheduleIds([]); router.refresh();
+    } catch (cause) { setMessage({ tone: "error", text: cause instanceof Error ? cause.message : "Unable to schedule advance recovery." }); }
+    finally { setBusy(false); }
+  }
+  const scheduleable = visible.filter(row => (row.recoverableBalance ?? row.pending) > 0);
+  const allScheduleVisible = scheduleable.length > 0 && scheduleable.every(row => scheduleIds.includes(row.id));
+  function toggleSchedule(id: string) {
+    if (!scheduleIds.includes(id) && scheduleIds.length >= 100) { setMessage({ tone: "error", text: "Select up to 100 advances per submission." }); return; }
+    setScheduleIds(current => current.includes(id) ? current.filter(value => value !== id) : [...current,id]);
+  }
+  function toggleVisibleSchedules() {
+    const next = allScheduleVisible ? scheduleIds.filter(id => !scheduleable.some(row => row.id === id)) : [...new Set([...scheduleIds,...scheduleable.map(row => row.id)])];
+    if (next.length > 100) { setMessage({ tone: "error", text: "Select up to 100 advances per submission. Choose 50 or 100 rows per page." }); return; }
+    setScheduleIds(next);
+  }
+
   async function addAdvance(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (busy) return;
@@ -601,6 +637,12 @@ export function WorkforceAdvanceRegister({ canAdd, canEdit, canBulkUpload = fals
       <article><span>Pending</span><strong className={summary.pending > 0 ? "negative" : "good-text"}>{money(summary.pending)}</strong><small>Balance to recover, including unregistered IDs</small></article>
     </section>
 
+    {canSchedule ? <form onSubmit={scheduleRecovery} className="panel" style={{ padding: 16, display: "flex", flexWrap: "wrap", alignItems: "end", gap: 12 }}>
+      <div><strong>{scheduleIds.length} selected</strong><p className="subtle">Schedule the remaining balance only. Completed deductions stay unchanged. Select up to 100 advances.</p></div>
+      <label>Deduct from payroll month<input className="field" type="month" required value={recoveryMonth} onChange={event => setRecoveryMonth(event.target.value)} disabled={busy} /></label>
+      <button className="button" type="submit" disabled={busy || !scheduleIds.length || !recoveryMonth}>{busy ? "Submitting…" : "Submit"}</button>
+      <button className="button secondary" type="button" disabled={busy || !scheduleIds.length} onClick={() => setScheduleIds([])}>Clear selection</button>
+    </form> : null}
     <div className="workforce-advance-actions">
       {canBulkUpload ? <WorkforceAdvanceBulkUpload manuallyPaid /> : null}
       {canAdd ? <>
@@ -645,9 +687,9 @@ export function WorkforceAdvanceRegister({ canAdd, canEdit, canBulkUpload = fals
         <button className="button secondary" disabled={!activeFilterCount} onClick={clearFilters} type="button">Clear filters</button>
       </div>
       {invalidDateRange ? <div aria-live="polite" className="payout-inline-message error">Paid from date must be on or before paid to date.</div> : null}
-      <div className={`table-wrap workforce-advance-table-wrap ${actionMenuId ? "menu-open" : ""}`}><ReportTable className="workforce-advance-table"><thead><tr><th>Advance</th><th>{personLabel}</th><th>Designation</th><th>Location</th><th>Paid on</th><th>Payroll due</th><th>Payment details</th><th className="payout-money">Total</th><th className="payout-money">Deducted</th><th className="payout-money">Pending</th><th>Status</th><th>Source / remark</th><th className="workforce-advance-action-cell">Actions</th></tr></thead>
+      <div className={`table-wrap workforce-advance-table-wrap ${actionMenuId ? "menu-open" : ""}`}><ReportTable className="workforce-advance-table"><thead><tr>{canSchedule ? <th><input type="checkbox" aria-label="Select visible advances for deduction month" disabled={busy || !scheduleable.length} checked={allScheduleVisible} onChange={toggleVisibleSchedules} /></th> : null}<th>Advance</th><th>{personLabel}</th><th>Designation</th><th>Location</th><th>Paid on</th><th>Payroll due</th><th>Payment details</th><th className="payout-money">Total</th><th className="payout-money">Deducted</th><th className="payout-money">Pending</th><th>Status</th><th>Source / remark</th><th className="workforce-advance-action-cell">Actions</th></tr></thead>
         <tbody>{visible.length ? visible.map((row) => <tr className={row.linkStatus === "pending" ? "workforce-advance-pending-row" : undefined} key={row.id}>
-          <td><strong>{row.advanceNumber}</strong></td>
+          {canSchedule ? <td><input type="checkbox" aria-label={`Select advance ${row.advanceNumber} for deduction month`} disabled={busy || (row.recoverableBalance ?? row.pending) <= 0} checked={scheduleIds.includes(row.id)} onChange={() => toggleSchedule(row.id)} /></td> : null}<td><strong>{row.advanceNumber}</strong></td>
           <td><strong>{row.dropxId}</strong><small>{row.workforceName}</small>{row.reassignmentHistory.length > 0 && row.originalDropxId !== row.dropxId ? <small>Originally imported for {row.originalDropxId}</small> : null}</td>
           <td>{row.designation || "—"}</td><td><strong>{row.location}</strong>{row.linkStatus === "linked" && row.paidLocation !== row.location ? <small>Advance paid at {row.paidLocation}</small> : null}</td><td>{dateLabel(row.advanceDate)}</td><td><strong>{payrollMonthLabel(row.firstDuePeriod || row.advanceDate)}</strong><small>Live / payout month</small></td>
           <td><strong>{modeLabel(row.paymentMode)}</strong><small>{row.paymentReference || row.externalReference || "No reference"}</small>{row.paymentReference && row.externalReference ? <small>{row.externalReference}</small> : null}</td>
@@ -655,7 +697,7 @@ export function WorkforceAdvanceRegister({ canAdd, canEdit, canBulkUpload = fals
           <td><span className={`status-pill ${row.status === "Fully deducted" ? "good" : row.status === "Partially deducted" || row.status === "Awaiting Workforce registration" ? "warn" : "payout-status-neutral"}`}>{row.status}</span>{row.linkStatus === "pending" ? <small>Not eligible for payout deduction</small> : null}</td>
           <td><strong>{modeLabel(row.source)}</strong><small>{row.remark || `Added ${dateLabel(row.createdAt)}`}</small>{row.linkStatus === "pending" ? <small>Links automatically when this exact DropX ID is registered.</small> : null}{row.recoveryHistory.length ? <details className="workforce-advance-history"><summary>Recovery history ({row.recoveryHistory.length})</summary><div>{row.recoveryHistory.map((recovery) => <p key={recovery.id}><strong>{money(recovery.amount)}</strong> · {recovery.type === "opening_balance" ? "Opening deduction" : `${dateLabel(recovery.periodStart)}–${dateLabel(recovery.periodEnd)}`}<small>{modeLabel(recovery.status)}{recovery.reversalReason ? ` · ${recovery.reversalReason}` : ""}</small></p>)}</div></details> : null}{row.reassignmentHistory.length ? <details className="workforce-advance-history"><summary>Reassignment history ({row.reassignmentHistory.length})</summary><div>{row.reassignmentHistory.map((entry) => <p key={entry.id}><strong>Revision {entry.revision}</strong> · {entry.fromDropxId || entry.originalDropxId} → {entry.toDropxId}<small>{entry.fromWorkforceName || "Unregistered ID"} → {entry.toWorkforceName}{entry.toLocation ? ` · ${entry.toLocation}` : ""}</small><small>{entry.reason} · {dateLabel(entry.reassignedAt)}</small></p>)}</div></details> : null}</td>
           <td className="workforce-advance-action-cell"><AdvanceActionMenu canEdit={canEdit} onOpenChange={(open) => setActionMenuId(open ? row.id : null)} onReassign={() => setReassignRow(row)} open={actionMenuId === row.id} row={row} /></td>
-        </tr>) : <tr><td className="empty-cell" colSpan={13}>No {personLabel === "Workforce" ? "Workforce advances" : "paid advances"} match this view.</td></tr>}</tbody>
+        </tr>) : <tr><td className="empty-cell" colSpan={canSchedule ? 14 : 13}>No {personLabel === "Workforce" ? "Workforce advances" : "paid advances"} match this view.</td></tr>}</tbody>
       </ReportTable></div>
       <div className="workforce-advance-pagination"><label>Rows <select className="field" onChange={(event) => { setSize(event.target.value); setPage(1); }} value={size}><option value="50">50</option><option value="100">100</option><option value="500">500</option><option value="all">All</option></select></label><span>{filtered.length ? `${(safePage - 1) * pageSize + 1}–${Math.min(safePage * pageSize, filtered.length)} of ${filtered.length}` : "0 records"} · Page {safePage} of {pages}</span><button className="button secondary compact" disabled={safePage <= 1} onClick={() => setPage((value) => Math.max(1, value - 1))} type="button">Previous</button><button className="button secondary compact" disabled={safePage >= pages} onClick={() => setPage((value) => Math.min(pages, value + 1))} type="button">Next</button></div>
     </section>
