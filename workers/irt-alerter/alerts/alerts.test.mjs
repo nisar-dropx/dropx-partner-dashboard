@@ -138,3 +138,27 @@ test("subtitle omits an unknown city instead of showing an empty segment", () =>
   assert.ok(!s.includes("\u00b7 \u00b7"));
   assert.ok(s.startsWith("Dark Store \u00b7 03 Dec 2026"));
 });
+
+test("stow clock 'data': a shipment that arrived just before the IRT cut-off is not breached yet", () => {
+  const sh = shipment({ refId: "HHY7_TTG9_late0001", received: 1704, stow: 28, receivedOn: "2026-12-03T08:50:00" }); // SLA ~4h19m
+  const snap = snapshot({ shipments: [sh], dataUntilMs: IST("2026-12-03T09:25:00"), dataRefreshedAtMs: IST("2026-12-03T13:38:00") });
+  const now = IST("2026-12-03T16:03:00");
+  assert.equal(buildStowPendency(snap, { nowMs: now, sent: () => false, clock: "data" }).status, "skip");
+  // judged at the wall clock it would (wrongly) alert
+  assert.equal(buildStowPendency(snap, { nowMs: now, sent: () => false, clock: "now" }).status, "send");
+});
+
+test("stow clock 'data': alerts once the refreshed data still shows pending units past the SLA, and says so", () => {
+  const sh = shipment({ refId: "HHY7_TTG9_late0002", received: 1704, stow: 28, receivedOn: "2026-12-03T08:50:00" });
+  const snap = snapshot({ shipments: [sh], dataUntilMs: IST("2026-12-03T14:00:00"), dataRefreshedAtMs: IST("2026-12-03T18:10:00") });
+  const r = buildStowPendency(snap, { nowMs: IST("2026-12-03T18:15:00"), sent: () => false, clock: "data", maxLateMin: 0 });
+  assert.equal(r.status, "send");
+  assert.match(r.card.dataAsOf, /^02:00 PM IST \(IRT refreshed 06:10 PM\)/);
+  assert.equal(r.card.groups[0].items[0].elapsed, "5h 10m");
+});
+
+test("stow clock 'data': missing data_until is a retry, never a silent all-clear", () => {
+  const snap = snapshot({ shipments: [shipment()] });
+  snap.dataUntilMs = null;
+  assert.equal(buildStowPendency(snap, { nowMs: Date.now(), sent: () => false, clock: "data" }).status, "retry");
+});

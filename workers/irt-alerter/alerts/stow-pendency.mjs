@@ -28,10 +28,19 @@ export function stowFingerprint(snap) {
  */
 export function buildStowPendency(
   snap,
-  { nowMs, sent, watch, staleAfterMin = 0, maxLateMin = 180, minPending = 1, extraShipments = [], cfg = SLA_DEFAULTS },
+  { nowMs, sent, watch, staleAfterMin = 0, maxLateMin = 180, minPending = 1, extraShipments = [], cfg = SLA_DEFAULTS, clock = "now" },
 ) {
   const { store } = snap;
   if (!snap.shipments) return { status: "retry", reason: `shipments unavailable (${snap.errors?.shipments ?? "not fetched"})` };
+
+  // clock "data": judge the SLA at the moment the IRT data describes (data_until), never later than now. The
+  // IRT lags the wall clock by hours, so judging at "now" would report shipments as unstowed that were already
+  // stowed. A breach is then reported when a refresh still shows units pending past the SLA.
+  let evalMs = nowMs;
+  if (clock === "data") {
+    if (!Number.isFinite(snap.dataUntilMs)) return { status: "retry", reason: "IRT data-freshness (data_until) unavailable" };
+    evalMs = Math.min(nowMs, snap.dataUntilMs);
+  }
 
   // extraShipments: still-open shipments from yesterday, cached so a late-night arrival is still watched after midnight.
   const seen = new Set(snap.shipments.map((s) => s.refId));
@@ -39,7 +48,7 @@ export function buildStowPendency(
   const alreadyAlerted = new Set(shipments.filter((s) => sent(s.refId)).map((s) => s.refId));
   // maxLateMin: a shipment that breached its SLA long ago is old news (and on the very first run would flood the
   // group with every historic shipment), so only shipments that breached within the last maxLateMin minutes alert.
-  const due = dueStowAlerts(shipments, nowMs, { alreadyAlerted, minPending, cfg }).filter(
+  const due = dueStowAlerts(shipments, evalMs, { alreadyAlerted, minPending, cfg }).filter(
     (d) => maxLateMin <= 0 || d.elapsedMin - d.slaMin <= maxLateMin,
   );
   if (!due.length) return { status: "skip", reason: "no shipment past its SLA with pending units" };
@@ -72,7 +81,10 @@ export function buildStowPendency(
   })).filter((g) => g.items.length);
 
   const breachedLabels = groups.map((g) => g.label);
-  const dataAsOf = watch?.changedAt ? `${fmtIstClock(watch.changedAt)} IST` : null;
+  const dataAsOf =
+    clock === "data"
+      ? `${fmtIstClock(evalMs)} IST${Number.isFinite(snap.dataRefreshedAtMs) ? ` (IRT refreshed ${fmtIstClock(snap.dataRefreshedAtMs)})` : ""}`
+      : null;
 
   return {
     status: "send",

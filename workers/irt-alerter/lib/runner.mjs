@@ -43,6 +43,7 @@ export const DEFAULT_OPTS = Object.freeze({
   staleAfterMin: 0,
   maxLateMin: 180,
   minPending: 1,
+  stowClock: "data", // judge stow SLAs at the IRT data time (data_until), not at wall-clock now
   yesterdayRefreshMin: 60,
   yesterdayUntilHour: 12,
   sendGapMs: 2000,
@@ -256,6 +257,7 @@ export async function runTick({ nowMs, stores, state, deps, opts: o = {}, log = 
             maxLateMin: opts.maxLateMin,
             minPending: opts.minPending,
             extraShipments,
+            clock: opts.stowClock,
           });
         } catch (err) {
           log(`[irt] ${label}: build error - ${err?.message ?? err}`);

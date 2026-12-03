@@ -180,7 +180,7 @@ function stowCard(d) {
   });
   if (d.moreCount > 0) body.push(text(`+ ${d.moreCount} more shipment${d.moreCount === 1 ? "" : "s"} past SLA, sent in the next message.`, { fontSize: 10.5, color: C.muted, marginBottom: 4 }));
   body.push(noteBox("red", d.escalate));
-  if (d.dataAsOf) body.push(footer(`Stow data last updated ${d.dataAsOf}.`));
+  if (d.dataAsOf) body.push(footer(`Stow data as of ${d.dataAsOf}.`));
   return [title(d.title), subtitle(d.subtitle), ...body];
 }
 

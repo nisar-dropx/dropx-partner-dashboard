@@ -1,4 +1,4 @@
-/**
+﻿/**
  * DropX IRT alerter - entry point (runs on the WorkSpaces VM via Task Scheduler every 5 minutes).
  *
  *   node irt-alerter.mjs --tick                    scheduler mode: does whatever is due right now (default)
@@ -63,7 +63,7 @@ const WARN_HOURS = envNum("SESSION_WARN_HOURS", 24, { min: 1 });
 
 function liveOpts() {
   return {
-    timeoutMs: envNum("SCRAPE_TIMEOUT_MS", 45000, { min: 1000 }),
+    timeoutMs: envNum("SCRAPE_TIMEOUT_MS", 120000, { min: 1000 }),
     retries: envNum("IRT_RETRIES", 2, { min: 0, max: 5 }),
     maxConcurrent: envNum("IRT_MAX_CONCURRENT", 3, { min: 1, max: 10 }),
   };
@@ -274,6 +274,7 @@ async function tickRun() {
         staleAfterMin: envNum("STOW_STALE_AFTER_MIN", 0, { min: 0 }),
         maxLateMin: envNum("STOW_MAX_LATE_MIN", 180, { min: 0 }),
         minPending: envNum("STOW_MIN_PENDING_UNITS", 1, { min: 1 }),
+        stowClock: String(process.env.STOW_CLOCK ?? "data").toLowerCase() === "now" ? "now" : "data",
       },
     });
     if (result.failed.length) {
