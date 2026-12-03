@@ -173,6 +173,17 @@ export async function testDailyIdUsage(
     /ad hoc or finalized payment/,
     "A different payment station must not bypass the owner lock",
   );
+  // A paid vehicle expense with a separate DA is not a second DA salary.
+  await db.exec(readFileSync('supabase/migrations/20261203155632_vehicle_only_expenses_preserve_da_review.sql','utf8'));
+  await db.query("insert into payment_requests(id,company_id,location_id,status,request_no,delivery_work_date,delivery_performer_workforce_id,delivery_provider_employee_id,adhoc_client,delivery_identity_confirmed,adhoc_payout_effect) values($1,$2,$3,'paid','SEPARATE-DA','2026-10-27',$4,'DAILY-OWNER','Amazon',true,'none')",[id(912),company,station,owner]);
+  await db.query("insert into cps_shipment_daily select (jsonb_populate_record(null::cps_shipment_daily,to_jsonb(d)||jsonb_build_object('id',$1::uuid,'work_date','2026-10-27'))).* from cps_shipment_daily d where id=$2",[id(913),src]);
+  const separateDa=entry(0);separateDa.date='2026-10-27';separateDa.shares[0].source_shipment_id=id(913);
+  await assert.rejects(save(separateDa),/An ad hoc payment already covers/,'Reproduces the additional split-save guard');
+  const splitFix=readFileSync('supabase/migrations/20261203155939_vehicle_only_split_review_guard.sql','utf8');
+  await db.exec(splitFix);await db.exec(splitFix);
+  await save(separateDa);
+  assert.equal((await db.query('select version from workforce_worked_id_reviews where workforce_id=$1 and work_date=$2',[worker,separateDa.date])).rows[0].version,1,'Actual split review saves after vehicle-only payment');
+  assert.equal((await db.query('select sum(total_delivery)::int n from workforce_payout_shipment_facts where work_date=$1',[separateDa.date])).rows[0].n,100,'No duplicate deliveries after review');
   assert.equal(
     (
       await db.query(

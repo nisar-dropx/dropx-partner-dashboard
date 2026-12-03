@@ -1417,6 +1417,8 @@ Confirmed delivery-linked vehicle expenses with `adhoc_payout_effect = 'none'`
 do not lock Worked ID attendance review or conflict with reviewed work when the
 vehicle expense is paid. Full-day/base-only exclusions, legacy ad hoc payments,
 bank transfers and finalized payroll retain their existing protections. Unknown
-effects fail closed. Migration: `20261203155632_vehicle_only_expenses_preserve_da_review.sql`.
+effects fail closed. Migrations: `20261203155632_vehicle_only_expenses_preserve_da_review.sql`
+and `20261203155939_vehicle_only_split_review_guard.sql` (the additional source-ID
+check inside the split-work save).
 `verify:adhoc-da` checks both operation orders, retry, unchanged historical rows,
 restricted function access and the existing payout calculations.
