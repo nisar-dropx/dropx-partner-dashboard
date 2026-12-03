@@ -1,3 +1,4 @@
+import { indexPayoutNilMaps } from "@/lib/workforce-payout-nil-map";
 import { driverAbsentDayBreakdown } from "@/lib/adhoc-driver";
 import { applyWorkforcePaidAdvances } from "@/lib/workforce-paid-advances";
 import "server-only";
@@ -171,12 +172,12 @@ export async function loadWorkforcePayoutRows(
     ...scopedWorkforceIds,
     ...(scopedWorkersResult.data ?? []).flatMap((worker: any) => [worker.id, worker.source_profile_id]).filter(Boolean).map(String)
   ]);
-  let locationsQuery = supabaseAdmin.from("stations").select("id, station_code, station_name, location_model_id").eq("company_id", companyId)
+  let locationsQuery = supabaseAdmin.from("stations").select("id, station_code, station_name, location_model_id, provider_id").eq("company_id", companyId)
     .eq("is_active", true).or("hide_from_location_list.is.null,hide_from_location_list.eq.false");
   if (!authorization.hasAllLocationAccess) locationsQuery = locationsQuery.in("id", authorization.locationScopeIds.length ? authorization.locationScopeIds : [EMPTY_SCOPE]);
   const [locationsResult, allLocationsResult, mappingsResult, directAllocationsResult, allocationResult, deductionHeadsResult, paymentPolicyResult, attendanceCaptureResult, incentivePlansResult] = await Promise.all([
     locationsQuery,
-    readAllRows(supabaseAdmin.from("stations").select("id, station_code, station_name, location_model_id").eq("company_id", companyId)),
+    readAllRows(supabaseAdmin.from("stations").select("id, station_code, station_name, location_model_id, provider_id").eq("company_id", companyId)),
     readAllRows(supabaseAdmin.from("field_executive_provider_mappings").select("id, provider_member_id, station_id, provider_id, workforce_id, contractor_id, employee_id, field_executive_id, payment_method_id, payment_values, production_threshold_config, effective_from, effective_to, status, reason, providers(name,code), payment_methods(name,production_threshold_config)").eq("company_id", companyId).in("status", ["active", "closed"]).order("effective_from").order("id")),
     readAllRows(supabaseAdmin.from("workforce_payment_allocations").select("id, workforce_id, station_id, payment_method_id, payment_values, payment_components, effective_from, effective_to, status, change_reason, payment_methods:payment_methods!workforce_payment_allocations_method_company_fk(name)").eq("company_id", companyId).in("status", ["active", "closed"]).order("effective_from").order("id")),
     supabaseAdmin.from("payment_field_provider_metrics").select("payment_field_id, provider_id, provider_model_id, provider_production_metrics(source_key), payment_fields(code, label, field_type)").eq("company_id", companyId),
@@ -252,7 +253,11 @@ export async function loadWorkforcePayoutRows(
     ...(scopeEnabled ? authorizedMappings : allMappings),
     ...allDirectAllocations
   ].map((row: any) => row.payment_method_id).filter(Boolean)));
-  const [workforceBySourceResult, workforceByIdResult, metricsResult, modelsResult, contractorsResult, employeesResult, fieldExecutivesResult, panAadhaarResult, methodComponentsResult] = await Promise.all([
+  const [nilMapsResult, workforceBySourceResult, workforceByIdResult, metricsResult, modelsResult, contractorsResult, employeesResult, fieldExecutivesResult, panAadhaarResult, methodComponentsResult] = await Promise.all([
+    allowed.size ? readAllRows(admin.from("provider_member_nil_maps")
+      .select("provider_id,station_id,provider_member_id,effective_from,effective_to")
+      .eq("company_id", companyId).in("station_id", [...allowed])
+      .lte("effective_from", toDate).or(`effective_to.is.null,effective_to.gte.${fromDate}`)) : Promise.resolve({ data: [], error: null }),
     loadPostgrestInFilterBatches({
       values: sourceIds,
       loadBatch: (sourceIdChunk) => admin.from("workforce").select("id, source_profile_id, source_profile_type, dropx_id, full_name, designation, designation_id, date_of_join, last_working_date, pan_number, onboarding_status, lifecycle_status, is_active, deleted_at, designations(code,name)").eq("company_id", companyId).in("source_profile_id", sourceIdChunk)
@@ -282,6 +287,8 @@ export async function loadWorkforcePayoutRows(
     paymentMethodIds.length ? readAllRows(supabaseAdmin.from("payment_method_components").select("payment_method_id,payment_field_id,component_code,component_type,label,pay_schedule,sort_order,payment_fields(id,code,label,pay_schedule,field_type,calculation_type,calculation_source,is_custom_production)").eq("company_id", companyId).eq("is_active", true).in("payment_method_id", paymentMethodIds).order("payment_method_id").order("sort_order").order("id")) : Promise.resolve({ data: [], error: null })
   ]);
   if (workforceBySourceResult.error || workforceByIdResult.error || metricsResult.error || modelsResult.error || contractorsResult.error || employeesResult.error || fieldExecutivesResult.error || panAadhaarResult.error || methodComponentsResult.error) return { rows: [] as WorkforcePayoutRow[], error: workforceBySourceResult.error?.message || workforceByIdResult.error?.message || metricsResult.error?.message || modelsResult.error?.message || contractorsResult.error?.message || employeesResult.error?.message || fieldExecutivesResult.error?.message || panAadhaarResult.error?.message || methodComponentsResult.error?.message || "Unable to load payout data." };
+  if (nilMapsResult.error) return { rows: [] as WorkforcePayoutRow[], error: "Unable to load Nill Map status. Please retry." };
+  const isNilMappedActivity = indexPayoutNilMaps(nilMapsResult.data ?? []);
   const workerBySource = new Map<string, any>();
   [...(workforceBySourceResult.data ?? []), ...(workforceByIdResult.data ?? [])].forEach((row: any) => {
     if (row.id) workerBySource.set(row.id, row);
@@ -1547,14 +1554,15 @@ export async function loadWorkforcePayoutRows(
       && String(allocation.effective_from) <= String(mapping.effective_to ?? toDate));
   });
   if (overlappingPaymentSetup) return { rows: [] as WorkforcePayoutRow[], error: "Provider-linked and direct payment allocations overlap. Close one setup before relying on this payout estimate." };
-  type ReportOnlyGroup = { kind: "unmapped" | "conflict" | "payment_missing"; workforceId: string; rows: any[] };
+  type ReportOnlyGroup = { kind: "unmapped" | "nil_mapped" | "conflict" | "payment_missing"; workforceId: string; rows: any[] };
   const reportOnlyGroups = new Map<string, ReportOnlyGroup>();
   for (const shipment of metricsResult.data ?? []) {
     const shipmentDate = String(shipment.work_date ?? "");
     if (shipmentDate < fromDate || shipmentDate > toDate || !normalizePayoutIdentity(shipment.provider_employee_id)) continue;
     const resolution = shipmentResolutionByRow.get(shipment) ?? resolveIndexedShipment(shipment, payoutMappingsByProviderMember);
+    const nilLocation: any = locationByCode.get(normalizePayoutIdentity(String(shipment.station_code ?? "")));
     const kind = resolution.kind === "unmapped"
-      ? "unmapped"
+      ? isNilMappedActivity(String(nilLocation?.id ?? ""), String(nilLocation?.provider_id ?? ""), String(shipment.provider_employee_id ?? ""), shipmentDate) ? "nil_mapped" : "unmapped"
       : resolution.kind === "conflict"
         ? "conflict"
         : resolution.matches.some((mapping) => mapping.paymentMethodId)
@@ -1575,7 +1583,7 @@ export async function loadWorkforcePayoutRows(
     const location: any = locationByCode.get(normalizePayoutIdentity(stationCode));
     const providerMemberId = String(source.provider_employee_id ?? "").trim();
     const providerMemberName = String(namedSource.provider_employee_name ?? "").trim() || providerMemberId;
-    const mappingStatus = group.kind === "payment_missing" ? "Mapped" : group.kind === "conflict" ? "Mapping conflict" : "ID not mapped";
+    const mappingStatus = group.kind === "nil_mapped" ? "Nill mapped" : group.kind === "payment_missing" ? "Mapped" : group.kind === "conflict" ? "Mapping conflict" : "ID not mapped";
     const status = group.kind === "payment_missing" ? "Payment method not allocated" : mappingStatus;
     return {
       id: `provider-report-${encodeURIComponent(groupKey)}`,

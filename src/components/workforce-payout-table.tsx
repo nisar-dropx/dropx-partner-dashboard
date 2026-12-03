@@ -324,7 +324,7 @@ function missingPayoutNotificationLocations(
   }));
 }
 function statusTone(status: string) {
-  if (status === "Ready for review" || status === "Ready for Payment" || status === "Approved" || status === "Payment published" || status === "Paid") return "good";
+  if (status === "Nill mapped" || status === "Ready for review" || status === "Ready for Payment" || status === "Approved" || status === "Payment published" || status === "Paid") return "good";
   if (status === "Under Review" || status === "Returned" || status === "Notification queued" || status === "Delivery needs review" || status === "Mapping unlocked" || status === "Payment Processing" || status === "On Hold" || status === "Payment On Hold" || status === "PAN Not Linked" || status === "Partially Paid" || status === "Publication refresh pending" || status === "Republish required" || status === "Relock required" || status === "No positive balance") return "warn";
   if (status === "ID not mapped" || status === "Mapping conflict" || status === "Notification failed" || status === "Payment Failed" || status === "Payment Cancelled" || status === "Payment profile unavailable" || status === "Payment unavailable") return "bad";
   if (status === "Configuration incomplete" || status === "Payment method not allocated" || status === "Payment details required" || status === "Current location required") return "warn";
