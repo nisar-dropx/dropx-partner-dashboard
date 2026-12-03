@@ -121,6 +121,38 @@ test('Nill Map persists without a person, enforces scope, reverses and clears on
       (select relrowsecurity from pg_class where oid='provider_member_nil_maps'::regclass) rls`)).rows[0];
     assert.deepEqual(security,{can_call:false,can_insert:false,rls:true});
     assert.equal((await db.query("select has_table_privilege('service_role','auth.users','select') allowed")).rows[0].allowed,false,'saving does not require private auth table access');
+    // Nill replaces overlapping coverage, preserving earlier/later slices and scope.
+    await db.exec('alter table field_executive_provider_mappings add column updated_at timestamptz; grant update,insert on field_executive_provider_mappings to service_role;');
+    const supersedes=readFileSync(new URL('../../supabase/migrations/20261203051426_provider_nil_map_supersedes_overlaps.sql',import.meta.url),'utf8');
+    await db.exec(supersedes);await db.exec(supersedes);
+    await db.query('delete from field_executive_provider_mappings');
+    await dated(null,null,false);
+    const add=async(start,end,stationId=station,member='MEMBER01')=>db.query("insert into field_executive_provider_mappings(company_id,provider_id,station_id,provider_member_id,workforce_id,status,effective_from,effective_to) values($1,$2,$3,$4,$5,$6,$7,$8)",[company,provider,stationId,member,id(9),end?'closed':'active',start,end]);
+    await add('2026-10-01','2026-11-15');await add('2026-12-01',null);
+    await add('2026-10-01',null,otherStation);await add('2026-10-01',null,station,'OTHER');
+    await dated('2026-11-01',null);
+    assert.deepEqual((await db.query("select effective_from::text,effective_to::text,status from field_executive_provider_mappings where station_id=$1 and provider_member_id='MEMBER01' order by effective_from",[station])).rows,[{effective_from:'2026-10-01',effective_to:'2026-10-31',status:'closed'},{effective_from:'2026-12-01',effective_to:null,status:'cancelled'}]);
+    assert.equal((await db.query("select count(*)::int n from field_executive_provider_mappings where status='active'")).rows[0].n,2,'other station and member remain untouched');
+    const audit=(await db.query('select count(*)::int n from provider_member_nil_map_events')).rows[0].n;
+    await dated('2026-11-01',null);
+    assert.equal((await db.query('select count(*)::int n from provider_member_nil_map_events')).rows[0].n,audit,'retry does not create duplicate replacement audit');
+    await dated(null,null,false);await db.query('delete from field_executive_provider_mappings');
+    await add('2026-10-01',null);
+    await dated('2026-11-01','2026-11-15');
+    assert.deepEqual((await db.query("select effective_from::text,effective_to::text,status from field_executive_provider_mappings order by effective_from")).rows,[{effective_from:'2026-10-01',effective_to:'2026-10-31',status:'closed'},{effective_from:'2026-11-16',effective_to:null,status:'active'}],'bounded Nill preserves both sides');
+    assert.equal((await db.query('select count(*)::int n from provider_member_nil_maps where station_id=$1',[station])).rows[0].n,1,'suffix insertion does not clear the new Nill interval');
+    await dated(null,null,false);await db.query('delete from field_executive_provider_mappings');
+    await add('2026-11-01','2026-11-10');await add('2026-11-11',null);
+    await db.query('delete from field_executive_provider_mappings');
+    await add('2026-11-10',null);
+    await dated('2026-11-01','2026-11-15');
+    assert.equal((await db.query('select effective_from::text from field_executive_provider_mappings')).rows[0].effective_from,'2026-11-16','bounded Nill shifts an overlapping suffix without deleting later coverage');
+    await dated(null,null,false);await db.query('delete from field_executive_provider_mappings');
+    await add('2026-11-01','2026-11-10');await add('2026-11-11',null);
+    await db.exec(`create function nil_test_guard() returns trigger language plpgsql as $guard$begin if old.effective_from='2026-11-11'::date then raise exception 'Payment processing lock';end if;return new;end$guard$;create trigger nil_test_guard before update on field_executive_provider_mappings for each row execute function nil_test_guard();`);
+    await assert.rejects(dated('2026-11-01',null),/Payment processing lock/);
+    assert.equal((await db.query("select count(*)::int n from field_executive_provider_mappings where status<>'cancelled'")).rows[0].n,2,'locked row rolls back earlier replacements');
+    assert.equal((await db.query('select count(*)::int n from provider_member_nil_maps where station_id=$1',[station])).rows[0].n,0,'failed replacement does not mark Nill');
   } finally {await db.close();}
 });
 
