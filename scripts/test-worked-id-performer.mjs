@@ -77,5 +77,20 @@ export async function testPerformer(db,{id,company,station,worker,owner,actor,so
  assert.equal((await db.query("select has_function_privilege('authenticated','assign_worked_id_performer_batch(uuid,uuid,jsonb)','EXECUTE') ok")).rows[0].ok,false);
  console.log('Bulk actual-worker updates: atomic rollback, selected dates, conservation, unique attendance, month bounds and service-only access passed.');
 
+
+ const importSql=readFileSync('supabase/migrations/20261203110300_worked_id_import_batch.sql','utf8');await db.exec(importSql);await db.exec(importSql);
+ const importing=(entries,preview=true)=>db.query('select save_worked_id_import_batch($1,$2,$3,$4) result',[company,actor,JSON.stringify(entries),preview]);
+ const mixed=[{workerId:owner,stationId:station,date:'2026-11-20',version:1,decision:'reopened',reason:'Check saved work from imported review'},{workerId:owner,stationId:station,date:'2026-11-21',version:1,decision:'not_worked',reason:'Verified this person was absent'}];
+ await importing(mixed);
+ assert.equal(Number((await db.query("select count(*) n from workforce_payout_attendance_facts where workforce_id=$1 and punch_date in ('2026-11-20','2026-11-21')",[owner])).rows[0].n),2,'Preview rolls back both reopen and absence');
+ await assert.rejects(importing([mixed[0],{...mixed[1],version:99}],false),/Update 2/);
+ assert.equal(Number((await db.query("select count(*) n from workforce_payout_attendance_facts where workforce_id=$1 and punch_date in ('2026-11-20','2026-11-21')",[owner])).rows[0].n),2,'Import failure rolls back the first row');
+ await importing(mixed,false);
+ assert.equal(Number((await db.query("select count(*) n from workforce_payout_attendance_facts where workforce_id=$1 and punch_date in ('2026-11-20','2026-11-21')",[owner])).rows[0].n),0,'Committed imported reopen and absence affect payroll');
+ await assert.rejects(importing(Array(201).fill(mixed[0])),/1–200/);
+ await assert.rejects(importing([mixed[0],mixed[0]]),/appears twice/);
+ assert.equal((await db.query("select has_function_privilege('authenticated','save_worked_id_import_batch(uuid,uuid,jsonb,boolean)','EXECUTE') ok")).rows[0].ok,false);
+ console.log('Excel/bulk review: dry-run rollback, mixed decisions, atomic failure, row errors, duplicate/day limits and private access passed.');
+
  console.log('Performer assignment: dated X → Y report, parent/XPT, existing own deliveries, single attendance, source conservation, stale counts and reopen passed.');
 }

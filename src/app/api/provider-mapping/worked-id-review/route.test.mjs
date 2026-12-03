@@ -1,14 +1,14 @@
 import test from 'node:test';import assert from 'node:assert/strict';import {readFileSync} from 'node:fs';import ts from 'typescript';
 import {workedIdMonth,workedIdErrorMessage} from '../../../../lib/worked-id-review.ts';
 const station='11111111-1111-1111-1111-111111111111';
-function route({allowed=true,failure=false}={}){
+function route({allowed=true,failure=false,db=null,readOnly=false}={}){
  const calls=[];const mocks={
-  '@/lib/authorization':{getAuthorization:async()=>({companyId:'company',userId:'viewer',locationScopeIds:allowed?[station]:[]}),hasPermission:()=>true},
+  '@/lib/authorization':{getAuthorization:async()=>({companyId:'company',userId:'viewer',readOnly,locationScopeIds:allowed?[station]:[]}),hasPermission:()=>true},
   '@/lib/provider-mapping-access':{currentProviderMappingPageCode:()=> 'ops_provider_mapping'},
   '@/lib/worked-id-review':{workedIdMonth,workedIdErrorMessage},
   '@/lib/worked-id-provider-activity':{loadWorkedIdProviderActivity:async(...args)=>{calls.push(args);if(failure)throw Error('Provider activity could not be loaded. Please retry.');return {rows:[]};}},
   '@/lib/worked-id-review-data':{loadWorkedIdReview:async(...args)=>{calls.push(args);return {rows:[]};}},
-  '@/lib/supabase-admin':{supabaseAdmin:null},
+  '@/lib/supabase-admin':{supabaseAdmin:db},
   '@/lib/worked-id-performer':{loadWorkedIdPerformers:async(...args)=>{calls.push(args);return {days:[]};}},
  };
  const m={exports:{}};new Function('require','exports','module',ts.transpileModule(readFileSync(new URL('./route.ts',import.meta.url),'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText)(key=>mocks[key]||{},m.exports,m);
@@ -42,4 +42,12 @@ test('multi-date worker picker binds one station and rejects dates outside month
  assert.equal(response.status,200);assert.deepEqual(r.calls[0].at(-1),['2026-11-20','2026-11-21']);
  response=await r.GET(get({provider:'',worker:station,mode:'performer',date:'2026-11-20',dates:'2026-11-20,2026-12-01'}));
  assert.equal(response.status,400);assert.equal(r.calls.length,1);
+});
+
+test('Excel bulk preview uses the atomic validator and readonly users cannot write',async()=>{
+ const calls=[];const db={rpc:async(name,args)=>{calls.push({name,args});return {data:{affected_workforce_ids:['w']},error:null}}};
+ const entries=[{stationId:station,workerId:station,date:'2026-11-20',decision:'confirmed_work',version:0,reason:'Verified work'}];
+ const req=()=>new Request('https://ops.dropxlogistics.com/api/provider-mapping/worked-id-review',{method:'POST',headers:{origin:'https://ops.dropxlogistics.com'},body:JSON.stringify({mode:'import_batch',preview:true,entries})});
+ const r=route({db}),res=await r.POST(req());assert.equal(res.status,200);assert.equal((await res.json()).validated,true);assert.equal(calls[0].name,'save_worked_id_import_batch');assert.equal(calls[0].args.p_preview,true);
+ const denied=await route({db,readOnly:true}).POST(req());assert.equal(denied.status,400);assert.equal(calls.length,1);
 });

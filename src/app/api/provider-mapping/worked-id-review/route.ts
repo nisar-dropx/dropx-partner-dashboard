@@ -139,8 +139,9 @@ export async function POST(req: Request) {
       throw Error("Origin check failed.");
     const p = await req.json();
     const entries = Array.isArray(p.entries) ? p.entries : [p];
-    if (entries.length < 1 || entries.length > 31)
-      throw Error("Select 1–31 days.");
+    const importing=p.mode==='import_batch';
+    if (entries.length < 1 || entries.length > (importing?200:31))
+      throw Error(importing?"Select 1–200 day updates.":"Select 1–31 days.");
     const selectedMonth = workedIdMonth(String(entries[0]?.date || "").slice(0, 7));
     if (entries.some((e: any) => String(e.date) < selectedMonth.from || String(e.date) > selectedMonth.to))
       throw Error("Select work dates within one payout month.");
@@ -150,7 +151,7 @@ export async function POST(req: Request) {
     const stationIds = [
       ...new Set(entries.map((e: any) => String(e.stationId))),
     ] as string[];
-    const routing = await workedIdTrainingRouting(a.companyId!, stationIds);
+    const routing = entries.some((e:any)=>['training','approve_training','reject_training'].includes(e.decision))?await workedIdTrainingRouting(a.companyId!, stationIds):()=>({userIds:[] as string[],names:[] as string[]});
     const clean = [];
     for (const e of entries) {
       const approval = ["approve_training", "reject_training"].includes(
@@ -166,7 +167,7 @@ export async function POST(req: Request) {
         reason: e.reason,
         shares: e.shares || [],
         buddySourceId: e.buddySourceId,
-        sources: p.mode === 'assign_performer_batch' ? e.sources : undefined,
+        sources: p.mode === 'assign_performer_batch' || importing ? e.sources : undefined,
       };
       if (e.decision === "training") {
         const route = routing(e.stationId, a.userId);
@@ -199,9 +200,9 @@ export async function POST(req: Request) {
       clean.push(item);
     }
     let result;
-    if(p.mode==='assign_performer_batch'){
+    if(p.mode==='assign_performer_batch'||importing){
       const sources=clean.flatMap(e=>e.sources||[]);
-      if(clean.some(e=>!['confirmed_work','worked'].includes(e.decision)||(e.decision==='worked'&&(!Array.isArray(e.sources)||!e.sources.length||e.sources.length>10))))throw Error('Choose a worker and source IDs for each date.');
+      if(clean.some(e=>!(importing?['confirmed_work','not_worked','reopened','worked']:['confirmed_work','worked']).includes(e.decision)||(e.decision==='worked'&&(!Array.isArray(e.sources)||!e.sources.length||e.sources.length>10))))throw Error('Choose a worker and source IDs for each date.');
       if(sources.length){
         const ids=[...new Set(sources.map(s=>s.id))];
         const pages=await workedIdReadBatches(ids,100,async batch=>await supabaseAdmin!.from('cps_shipment_daily').select('id,station_code,work_date').eq('company_id',a.companyId!).in('id',batch));
@@ -212,7 +213,7 @@ export async function POST(req: Request) {
         if(sourceStations.error||new Set(sourceStations.data.map(s=>s.station_code)).size!==codes.length)throw Error('Source station unavailable.');
         for(const st of sourceStations.data)await access(st.id,true,a);
       }
-      result=await supabaseAdmin.rpc('assign_worked_id_performer_batch',{p_company:a.companyId,p_actor:a.userId,p_entries:clean});
+      result=importing?await supabaseAdmin.rpc('save_worked_id_import_batch',{p_company:a.companyId,p_actor:a.userId,p_entries:clean,p_preview:p.preview!==false}):await supabaseAdmin.rpc('assign_worked_id_performer_batch',{p_company:a.companyId,p_actor:a.userId,p_entries:clean});
     }else if (p.mode === "assign_performer") {
       if(clean.length!==1 || !Array.isArray(p.sources) || p.sources.length<1 || p.sources.length>10) throw Error("Select one date and its source IDs.");
       const sourceRows=await supabaseAdmin.from('cps_shipment_daily').select('id,station_code').eq('company_id',a.companyId!).eq('work_date',clean[0].date).in('id',p.sources.map((s:any)=>s.id));
@@ -235,7 +236,7 @@ export async function POST(req: Request) {
       },
     );
     if (result.error) throw Error(result.error.message);
-    if (p.scope === "daily" && p.preview === true)
+    if ((p.scope === "daily" && p.preview === true)||(importing&&p.preview!==false))
       return Response.json(
         {
           validated: true,

@@ -18,6 +18,7 @@ import styles from "./worked-id-review.module.css";
 import { workedIdRequest } from "@/lib/worked-id-request";
 import { WorkedIdProviderActivity } from "./worked-id-provider-activity";
 import { WorkedIdPerformer } from "./worked-id-performer";
+import { WorkedIdImport } from "./worked-id-import";
 import { WorkedIdBulkPerformer } from "./worked-id-bulk-performer";
 type Location = {
   id: string;
@@ -101,6 +102,8 @@ export function WorkedIdReview({
     [show, setShow] = useState(dailyUsage ? "all" : "pending"),
     [caseType, setCaseType] = useState("all"),
     [view, setView] = useState("associate");
+  const [importEditing,setImportEditing]=useState(false);
+  const [bulkKeys,setBulkKeys]=useState<string[]>([]);
   const [gapView, setGapView] = useState("punch_without_delivery");
   const visibilityOnly = false;
   const deliveryReview = !dailyUsage && gapView !== "punch_without_delivery";
@@ -148,6 +151,7 @@ export function WorkedIdReview({
     setData(null);
     setDrafts([]);
     setVisibilityRows([]);
+    setBulkKeys([]);
     void load();
     return ()=>{request.current++;listAbort.current?.abort();};
   }, [month, allIds, gapView]);
@@ -588,10 +592,10 @@ export function WorkedIdReview({
   }
   return (
     <div className={`${styles.review} ${dailyUsage ? styles.daily : ""}`}>
-      <PeopleOwnershipRefresh paused={loading || saving || drafts.length > 0 || visibilityRows.length > 0} />
+      <PeopleOwnershipRefresh paused={importEditing || loading || saving || drafts.length > 0 || visibilityRows.length > 0} />
       {!dailyUsage && <div className={styles.tabs} aria-label="Attendance and delivery checks">
         {[["punch_without_delivery", "Punch · no deliveries"], ["delivery_without_punch", "Deliveries · no punch"], ["low_delivery", "Low deliveries · below 15"]].map(([key, label]) => (
-          <button key={key} aria-pressed={gapView === key} disabled={saving} onClick={() => {
+          <button key={key} aria-pressed={gapView === key} disabled={saving||importEditing} onClick={() => {
             if (gapView === key) return;
             setData(null); setLoading(true); setGapView(key); setCaseType("all"); setView("associate"); setNotice("");
           }}>{label}</button>
@@ -638,7 +642,7 @@ export function WorkedIdReview({
         <label>
           Month
           <input
-            type="month"
+            type="month" disabled={saving||importEditing}
             value={month}
             onChange={(e) => setMonth(e.target.value)}
           />
@@ -665,7 +669,7 @@ export function WorkedIdReview({
         <div className={styles.filterActions}>
           <button
             className="button secondary compact"
-            disabled={loading}
+            disabled={loading||saving||importEditing}
             onClick={() => void load()}
           >
             Refresh
@@ -817,6 +821,7 @@ export function WorkedIdReview({
             </div>
           )}
         </div>
+        {gapView === "delivery_without_punch" && !loading && !error && <WorkedIdImport key={month} rows={rows} selected={bulkKeys} onEditing={setImportEditing} month={month} disabled={saving} canEdit={canEdit} onBusy={setSaving} onSaved={message=>{setNotice(message);setBulkKeys([]);void load();}}/>}
         {loading ? (
           <p className="panel-body">Loading all permitted stations…</p>
         ) : error ? (
@@ -832,6 +837,7 @@ export function WorkedIdReview({
             <table>
               <thead>
                 <tr>
+                  {gapView === "delivery_without_punch" && <th><input aria-label="Select all visible dates" type="checkbox" disabled={saving} checked={rows.length>0&&rows.every((r:any)=>bulkKeys.includes(r.key))} onChange={e=>setBulkKeys(e.target.checked?rows.map((r:any)=>r.key):[])}/></th>}
                   <th>
                     {view === "associate"
                       ? "Associate / days"
@@ -848,6 +854,7 @@ export function WorkedIdReview({
                 {view === "associate"
                   ? groups.map((g) => (
                       <tr key={String(g.id)}>
+                        {gapView === "delivery_without_punch" && <td><input aria-label={`Select ${g.rows[0].name} dates`} type="checkbox" disabled={saving} checked={g.rows.every((r:any)=>bulkKeys.includes(r.key))} onChange={e=>setBulkKeys(keys=>e.target.checked?[...new Set([...keys,...g.rows.map((r:any)=>r.key)])]:keys.filter(k=>!g.rows.some((r:any)=>r.key===k)))}/></td>}
                         <td>
                           <strong>{g.rows[0].name}</strong>
                           <small className={styles.sub}>
@@ -905,6 +912,7 @@ export function WorkedIdReview({
                     ))
                   : rows.map((r: any) => (
                       <tr key={r.key}>
+                        {gapView === "delivery_without_punch" && <td><input aria-label={`Select ${r.name} ${r.date}`} type="checkbox" disabled={saving} checked={bulkKeys.includes(r.key)} onChange={e=>setBulkKeys(keys=>e.target.checked?[...keys,r.key]:keys.filter(k=>k!==r.key))}/></td>}
                         <td>
                           {r.date}
                           <strong className={styles.sub}>{r.name}</strong>
@@ -944,7 +952,7 @@ export function WorkedIdReview({
                     ))}
                 {!rows.length && (
                   <tr>
-                    <td colSpan={6}>No cases match these filters.</td>
+                    <td colSpan={gapView === "delivery_without_punch" ? 7 : 6}>No cases match these filters.</td>
                   </tr>
                 )}
               </tbody>

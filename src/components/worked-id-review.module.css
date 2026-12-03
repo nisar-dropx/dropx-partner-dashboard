@@ -498,3 +498,5 @@
     padding: 8px 6px;
   }
 }
+
+.importPanel table{width:100%;table-layout:fixed;border-collapse:collapse;background:white;font-size:12px}.importPanel th,.importPanel td{padding:8px;vertical-align:top;border-bottom:1px solid #e2e8f0;overflow-wrap:anywhere}.importPanel th{position:sticky;top:0;background:#eef2f7;text-align:left}.importPanel th:nth-child(1){width:24%}.importPanel th:nth-child(2){width:18%}.importPanel th:nth-child(3){width:34%}.importPanel th:nth-child(4){width:24%}.importPanel td select,.importPanel td textarea{width:100%;min-width:0;margin-bottom:5px;padding:7px;border:1px solid #d8e0eb;border-radius:6px;font-size:12px}.importPanel td textarea{min-height:65px;resize:vertical}.importPanel>div>select,.importPanel>div>input{padding:7px;border:1px solid #d8e0eb;border-radius:6px;font-size:12px;max-width:280px}
