@@ -1,5 +1,6 @@
 import { indexPayoutNilMaps } from "@/lib/workforce-payout-nil-map";
 import { driverAbsentDayBreakdown } from "@/lib/adhoc-driver";
+import { workedIdAbsenceDays, workedIdAbsenceReason, workedIdAbsentBreakdown } from './worked-id-absence';
 import { applyWorkforcePaidAdvances } from "@/lib/workforce-paid-advances";
 import "server-only";
 import { conversionMetricSources, resolveConversionRate, type ConversionRateRule } from "@/lib/conversion-rate-rules";
@@ -207,12 +208,17 @@ export async function loadWorkforcePayoutRows(
     .in("status", ["processed", "paid"])
     .or(`and(adhoc_work_date.gte.${workforcePaymentMonthStart(fromDate)},adhoc_work_date.lte.${toDate}),and(delivery_work_date.gte.${workforcePaymentMonthStart(fromDate)},delivery_work_date.lte.${toDate})`));
   if (paidDaysResult.error) return { rows: [] as WorkforcePayoutRow[], error: "Unable to verify paid ad hoc work. Retry before calculating payouts." };
-  const absenceResult = await readAllRows(admin.from("payment_adhoc_driver_absences")
+  const [absenceResult, reviewAbsenceResult] = await Promise.all([readAllRows(admin.from("payment_adhoc_driver_absences")
     .select("workforce_id,work_date,request_no").eq("company_id", companyId).eq("active", true)
-    .gte("work_date", workforcePaymentMonthStart(fromDate)).lte("work_date", toDate));
+    .gte("work_date", workforcePaymentMonthStart(fromDate)).lte("work_date", toDate)),
+    readAllRows(admin.from('workforce_worked_id_absent_days').select('workforce_id,work_date').eq('company_id',companyId)
+      .gte('work_date',workforcePaymentMonthStart(fromDate)).lte('work_date',toDate).order('workforce_id').order('work_date'))]);
   if (absenceResult.error) return { rows: [], error: "Unable to verify replacement-driver absences. Retry before calculating payouts." };
+  if (reviewAbsenceResult.error) return { rows: [], error: 'Unable to verify reviewed absences. Retry before calculating payouts.' };
   const absentDays = new Map((absenceResult.data ?? []).map(a => [`${a.workforce_id}|${a.work_date}`, a.request_no]));
+  for (const [key, reason] of workedIdAbsenceDays(reviewAbsenceResult.data || [])) absentDays.set(key, reason);
   const absentDay = (workerId: string, date: string) => absentDays.get(`${workerId}|${date}`);
+  const absentBreakdown = (date:string, reason:string) => reason===workedIdAbsenceReason ? workedIdAbsentBreakdown(date) : driverAbsentDayBreakdown(date,reason);
   const paidDays = paidAdhocDays(paidDaysResult.data ?? []);
   const paidDayForMapping = (mapping: any, date: string) => {
     const provider = Array.isArray(mapping.providers) ? mapping.providers[0] : mapping.providers;
@@ -1245,7 +1251,7 @@ export async function loadWorkforcePayoutRows(
     let missingRouteDistance = false;
     const dailyBreakdown: WorkforcePayoutRow["dailyBreakdown"] = dates.sort().reverse().map((date) => {
       const replacement = absentDay(String(worker.id), date);
-      if (replacement) return driverAbsentDayBreakdown(date, replacement);
+      if (replacement) return absentBreakdown(date, replacement);
       const paidAdhoc = paidDayForMapping(mapping, date);
       if (paidAdhoc?.effect === "full_day") return paidAdhocDayBreakdown(date, paidAdhoc);
       const rows = eligibleDailyByDate.get(date) ?? [];
@@ -1660,7 +1666,7 @@ export async function loadWorkforcePayoutRows(
       );
       return activeFrom <= activeTo ? dateRange(activeFrom, activeTo).filter((date) => allocationActiveOn(allocation, date)).map((date) => {
         const replacement = absentDay(workforceId, date);
-        if (replacement) return { ...driverAbsentDayBreakdown(date, replacement), missing: false };
+        if (replacement) return { ...absentBreakdown(date, replacement), missing: false };
         const paidAdhoc = paidWorkerDay(workforceId, String(allocation.station_id), date);
         if (paidAdhoc) return { ...paidAdhocDayBreakdown(date, paidAdhoc), missing: false };
         const captureSetting = workforceAttendanceCaptureSettingForDate(attendanceCaptureHistory, date);
