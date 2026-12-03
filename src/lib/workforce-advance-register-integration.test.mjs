@@ -174,6 +174,17 @@ test("high-frequency attendance and shipment revisions are scoped to the payout 
 test("recovery hardening versions all loader inputs and preserves FIFO audit history", () => {
   const loaderTables = new Set([...payoutLoader.matchAll(/\.from\(["']([^"']+)["']\)/g)].map((match) => match[1]));
   for (const table of loaderTables) {
+    if (table === "provider_member_nil_maps") {
+      // Nill is a report-only label. Allocation edits already bump revisions;
+      // changing this disposition alone must not invalidate published earnings.
+      assert.match(payoutLoader, /const isNilMappedActivity = indexPayoutNilMaps/);
+      assert.match(payoutLoader, /resolution.kind === "unmapped"[\s\S]*?isNilMappedActivity/);
+      const reportOnly = payoutLoader.slice(payoutLoader.indexOf("const reportOnlyRows:"), payoutLoader.indexOf("const directAllocationGroups ="));
+      assert.match(reportOnly, /group.kind === "nil_mapped"/);
+      assert.match(reportOnly, /paymentDetailsAvailable: false/);
+      assert.match(reportOnly, /netAmount: 0/);
+      continue;
+    }
     if (table === "workforce_payout_linked_pan_aadhaar") {
       // Link status is a live bank eligibility check, not an earnings input.
       // An override should not invalidate published amounts for the company.
