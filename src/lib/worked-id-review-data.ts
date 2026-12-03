@@ -11,6 +11,8 @@ import {
   hasWorkedIdFixedSalary,
 } from "./worked-id-review";
 import { workedIdTrainingRouting } from "./worked-id-training-routing";
+import { workedIdPayoutStatus } from "./worked-id-payout-status";
+import { unpunchedDeliveryDays } from "./worked-id-delivery-gap";
 import { compareBulkAttendancePeriod } from "./worked-id-bulk-period";
 import { todayKolkata } from "./ops-pulse/cod";
 import {
@@ -25,6 +27,7 @@ export async function loadWorkedIdReview(
   viewerId: string,
   evidenceWorker?: string,
   dailyUsage = false,
+  deliveriesWithoutPunch = false,
 ) {
   if (!supabaseAdmin) throw Error("Database is unavailable.");
   const db = supabaseAdmin;
@@ -43,7 +46,7 @@ export async function loadWorkedIdReview(
     st.data.map((s) => [s.id, { ...s, ...owners.byStation.get(s.id)! }]),
   );
   const selectedCodes = st.data.map((s) => s.station_code);
-  const bulkResult = await readAllRows(
+  const bulkResult = deliveriesWithoutPunch ? { data: [], error: null } : await readAllRows(
     db
       .from("workforce_payout_attendance_values")
       .select(
@@ -189,7 +192,8 @@ export async function loadWorkedIdReview(
   // Check the candidate's IDs across stations privately. A transfer or report station
   // mismatch must not manufacture a "no delivery" attendance exception.
   const candidateIds = new Set([
-    ...(dailyUsage ? mids.map((m) => m.workforceId) : []),
+    ...(dailyUsage ? mids.map(m => m.workforceId) : deliveriesWithoutPunch
+      ? mids.filter(m => selectedCodes.includes(m.stationCode)).map(m => m.workforceId) : []),
     ...bulkInputs.map((p) => p.workforce_id),
     ...punches
       .map(
@@ -286,6 +290,37 @@ export async function loadWorkedIdReview(
     shipments.map((s) => `${s.station_code}|${s.work_date}`),
   );
   const dayEvidence = [...punches];
+  if (deliveriesWithoutPunch) {
+    // A single biometric punch on the person's work date is sufficient, even
+    // at a linked parent/XPT or another station. Only the presence flag is used.
+    const delivered = shipments.flatMap(s => {
+      const owner = resolve(s);
+      return Number(s.total_delivery) > 0 && owner.kind === "mapped"
+        ? [{ workerId: owner.workforceId, date: s.work_date, stationCode: s.station_code }] : [];
+    });
+    const identities = [...new Set(delivered.flatMap(d => {
+      const w = wm.get(d.workerId); return w ? [w.id, w.source_profile_id].filter(Boolean) : [];
+    }))];
+    const present = new Set<string>();
+    for (let i = 0; i < identities.length; i += 40) {
+      const ids = identities.slice(i, i + 40).join(",");
+      const result = await readAllRows(db.from("attendance_punches")
+        .select("id,account_id,employee_id,contractor_id,field_executive_id,punch_date")
+        .eq("company_id", company).eq("source", "biometric").gte("punch_date", from).lte("punch_date", to)
+        .or(["account_id", "employee_id", "contractor_id", "field_executive_id"].map(k => `${k}.in.(${ids})`).join(",")).order("id"));
+      if (result.error) throw Error("Biometric attendance could not be verified. Please retry.");
+      for (const p of result.data || []) {
+        const w = wm.get(p.account_id || p.field_executive_id || p.contractor_id || p.employee_id);
+        if (w) present.add(workedIdKey(w.id, p.punch_date));
+      }
+    }
+    dayEvidence.length = 0;
+    for (const d of unpunchedDeliveryDays(delivered, present)) {
+      const station = st.data.find(s => s.station_code === d.stationCode);
+      if (!station) continue;
+      dayEvidence.push({ account_id: d.workerId, location_id: station.id, punch_date: d.date, punch_time: null, synthetic: true });
+    }
+  }
   if (dailyUsage) {
     const existing = new Set(
       punches.map(
@@ -471,6 +506,15 @@ export async function loadWorkedIdReview(
     rows.set(k, r);
   }
   const locksByWorker = new Map<string, any[]>();
+  const mappingLocks = deliveriesWithoutPunch ? { data: [], error: null } : await db.rpc("worked_id_mapping_locks", {
+    p_company: company, p_workers: [...new Set([...rows.values()].map(r => r.workerId))], p_from: from, p_to: to,
+  });
+  if (mappingLocks.error) throw Error("Mapping locks could not be checked. Please retry.");
+  for (const lock of mappingLocks.data || []) locksByWorker.set(lock.workforce_id, [...(locksByWorker.get(lock.workforce_id) || []), lock]);
+  for (const r of rows.values()) {
+    const lock = (locksByWorker.get(r.workerId) || [])[0];
+    if (lock) { r.paymentLocked = true; r.lockReason = lock.reason; }
+  }
   if (dailyUsage) {
     const { incoming, outgoing } = dailyUsageShares(shipments, reviews, wm);
     const lockResult = await readAllRows(
@@ -559,8 +603,8 @@ export async function loadWorkedIdReview(
       const lock = (locksByWorker.get(r.workerId) || []).find(
         (l: any) =>
           l.workforce_id === r.workerId &&
-          l.from_date <= r.date &&
-          l.to_date >= r.date,
+          l.from_date <= to &&
+          l.to_date >= from,
       );
       r.paymentLocked = Boolean(lock);
       r.lockReason = lock?.reason || "";
@@ -575,6 +619,29 @@ export async function loadWorkedIdReview(
   }
   const reviewerIds = [...new Set(reviews.map((r) => r.updated_by))],
     reviewers = new Map<string, string>();
+  // Read compact publication metadata in batches; never calculate payroll for the list.
+  const publicationsByWorker = new Map<string, any[]>();
+  const jobsByWorker = new Map<string, any[]>();
+  let publicationStatusAvailable = true;
+  const reviewedWorkerIds = [...new Set(reviews.map(r => r.workforce_id))];
+  if (!dailyUsage && !deliveriesWithoutPunch) for (let i = 0; i < reviewedWorkerIds.length; i += 100) {
+    const ids = reviewedWorkerIds.slice(i, i + 100);
+    const [published, jobs] = await Promise.all([
+      readAllRows(db.from("workforce_payout_publications")
+        .select("id,workforce_id,station_id,period_start,period_end,source_calculated_at,published_at")
+        .eq("company_id", company).eq("publication_kind", "worksheet")
+        .in("station_id", stationIds).in("workforce_id", ids)
+        .lte("period_start", to).gte("period_end", from).order("id")),
+      readAllRows(db.from("workforce_payout_publication_refresh_jobs")
+        .select("id,workforce_id,station_id,period_start,period_end,status,created_at")
+        .eq("company_id", company).in("station_id", stationIds).in("workforce_id", ids)
+        .lte("period_start", to).gte("period_end", from)
+        .in("status", ["pending", "processing", "failed"]).order("id")),
+    ]);
+    if (published.error || jobs.error) publicationStatusAvailable = false;
+    for (const p of published.data || []) publicationsByWorker.set(p.workforce_id, [...(publicationsByWorker.get(p.workforce_id) || []), p]);
+    for (const j of jobs.data || []) jobsByWorker.set(j.workforce_id, [...(jobsByWorker.get(j.workforce_id) || []), j]);
+  }
   for (let i = 0; i < reviewerIds.length; i += 100) {
     const result = await db
       .from("profiles")
@@ -595,6 +662,8 @@ export async function loadWorkedIdReview(
         reviewId: review.id,
         updatedAt: review.updated_at,
         updatedBy: reviewers.get(review.updated_by) || review.updated_by,
+        payoutStatus: dailyUsage ? undefined : workedIdPayoutStatus(review,
+          publicationsByWorker.get(review.workforce_id) || [], jobsByWorker.get(review.workforce_id) || [], publicationStatusAvailable),
         shares: review.workforce_worked_id_shares || [],
       });
   }
@@ -842,6 +911,9 @@ export async function loadWorkedIdReview(
       },
     ];
   });
+  const providerNames = new Map<string, string>();
+  for (const s of shipments) if (s.provider_employee_name) providerNames.set(`${s.station_code}|${s.provider_employee_id}`, s.provider_employee_name);
+  for (const r of rows.values()) r.providerNames = Object.fromEntries(r.providerIds.map((id: string) => [id, providerNames.get(`${r.stationCode}|${id}`) || r.name]));
   return {
     stations: st.data,
     bulkPeriods,
@@ -851,7 +923,7 @@ export async function loadWorkedIdReview(
           (!evidenceWorker || r.workerId === evidenceWorker) &&
           (dailyUsage ||
             (r.hasPaySetup &&
-              (r.ownDeliveries === 0 || r.decision !== "pending"))),
+              (deliveriesWithoutPunch ? r.ownDeliveries > 0 && r.punches === 0 : r.ownDeliveries === 0 || r.decision !== "pending"))),
       )
       .sort(
         (a, b) => a.date.localeCompare(b.date) || a.name.localeCompare(b.name),

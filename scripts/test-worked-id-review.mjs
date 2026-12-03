@@ -305,4 +305,6 @@ const {testExpandedWorkedReview}=await import('./test-worked-id-expanded.mjs');
 await testExpandedWorkedReview(db,{id,company,station,worker,owner,third,actor,source,method,date,share});
 const {testDailyIdUsage}=await import('./test-daily-id-usage.mjs');
 await testDailyIdUsage(db,{id,company,station,actor,provider});
+const {testWorkedIdMappingLock}=await import('./test-worked-id-mapping-lock.mjs');
+await testWorkedIdMappingLock(db,{id,company,worker});
 await db.close();

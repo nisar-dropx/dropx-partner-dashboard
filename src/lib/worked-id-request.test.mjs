@@ -1,0 +1,22 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { workedIdRequest } from './worked-id-request.ts';
+const request = (response, init = {}) => workedIdRequest('/review', init, async () => response);
+test('upstream HTML, malformed JSON and incomplete data are actionable errors, never empty cases', async () => {
+  for (const response of [new Response('<html>error</html>', {status:502}), new Response('{}'), new Response('null')])
+    await assert.rejects(request(response), /retry/i);
+});
+test('access and business validation remain distinct', async () => {
+  await assert.rejects(request(new Response('', {status:403})), /session expired or access changed/i);
+  await assert.rejects(request(Response.json({error:'Mapping locked for this payout month.'}, {status:400})), /Mapping locked/);
+});
+test('lost save response is explicitly uncertain and never automatically retried', async () => {
+  let calls=0;
+  await assert.rejects(workedIdRequest('/review', {method:'POST'}, async () => { calls++;throw Error('network'); }), /check Final updates before retrying/);
+  assert.equal(calls,1);
+  await assert.rejects(request(new Response('timeout', {status:504}), {method:'POST'}), /could not be confirmed/);
+});
+test('valid empty reports and committed saves with refresh warnings are successful', async () => {
+  assert.deepEqual(await request(Response.json({rows:[]})), {rows:[]});
+  assert.equal((await request(Response.json({review:{},message:'Saved. Refresh pending.'}), {method:'POST'})).message, 'Saved. Refresh pending.');
+});

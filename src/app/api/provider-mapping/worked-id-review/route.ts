@@ -2,6 +2,7 @@ import { getAuthorization, hasPermission } from "@/lib/authorization";
 import { currentProviderMappingPageCode } from "@/lib/provider-mapping-access";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { loadWorkedIdReview } from "@/lib/worked-id-review-data";
+import { loadWorkedIdProviderActivity } from "@/lib/worked-id-provider-activity";
 import { workedIdMonth, workedIdErrorMessage } from "@/lib/worked-id-review";
 import { refreshWorkforcePayoutPublicationJobs } from "@/lib/workforce-payout-publication-refresh";
 import { workedIdTrainingRouting } from "@/lib/worked-id-training-routing";
@@ -57,6 +58,10 @@ export async function GET(req: Request) {
       )
         throw Error("Location access denied.");
     }
+    if (p.get("provider")) {
+      if (stationIds.length !== 1) throw Error("Select one station for provider activity.");
+      return Response.json(await loadWorkedIdProviderActivity(a.companyId!, stationIds[0], p.get("provider")!, period.from, period.to), { headers });
+    }
     if (p.get("worker")) {
       const worker = p.get("worker")!;
       if (!/^[0-9a-f-]{36}$/i.test(worker)) throw Error("Invalid associate.");
@@ -103,6 +108,7 @@ export async function GET(req: Request) {
         a.userId,
         undefined,
         p.get("scope") === "daily",
+        p.get("scope") === "delivery_without_punch",
       ),
       { headers },
     );
@@ -118,9 +124,13 @@ export async function POST(req: Request) {
     if (req.headers.get("origin") !== new URL(req.url).origin)
       throw Error("Origin check failed.");
     const p = await req.json();
+    if (p.scope === "delivery_without_punch") throw Error("Deliveries without a punch is a visibility-only report.");
     const entries = Array.isArray(p.entries) ? p.entries : [p];
     if (entries.length < 1 || entries.length > 31)
       throw Error("Select 1–31 days.");
+    const selectedMonth = workedIdMonth(String(entries[0]?.date || "").slice(0, 7));
+    if (entries.some((e: any) => String(e.date) < selectedMonth.from || String(e.date) > selectedMonth.to))
+      throw Error("Select work dates within one payout month.");
     const a = await access(String(entries[0].stationId));
     if (a.readOnly) throw Error("Read-only access cannot save reviews.");
     if (!supabaseAdmin) throw Error("Database unavailable.");
@@ -197,7 +207,7 @@ export async function POST(req: Request) {
       );
     let warning = "";
     try {
-      const period = workedIdMonth(String(clean[0].date).slice(0, 7));
+      const period = selectedMonth;
       const refreshed = await refreshWorkforcePayoutPublicationJobs({
         // Server refresh may include the same person's prior/later station in
         // this month. Only summary status is returned to the scoped reviewer.

@@ -15,6 +15,8 @@ import {
   workedIdShareError,
 } from "@/lib/worked-id-review";
 import styles from "./worked-id-review.module.css";
+import { workedIdRequest } from "@/lib/worked-id-request";
+import { WorkedIdProviderActivity } from "./worked-id-provider-activity";
 type Location = {
   id: string;
   station_code: string;
@@ -61,7 +63,10 @@ const status = (r: any) =>
         ? "Worked using another ID"
         : r.decision === "not_worked"
           ? "Marked absent"
-          : "Reviewed";
+          : "Final update saved";
+const updatedLabel = (r: any) => r.updatedAt
+  ? `${r.updatedBy || "Recorded user"} · ${new Date(r.updatedAt).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" })} IST`
+  : "";
 const sourceKey = (s: any) => `${s.client}|${s.provider_employee_id}`;
 const choices = (a: string[]) =>
   [...new Set(a)].sort().map((value) => ({ value, label: value }));
@@ -93,6 +98,9 @@ export function WorkedIdReview({
     [show, setShow] = useState(dailyUsage ? "all" : "pending"),
     [caseType, setCaseType] = useState("all"),
     [view, setView] = useState("associate");
+  const [gapView, setGapView] = useState("punch_without_delivery");
+  const visibilityOnly = !dailyUsage && gapView === "delivery_without_punch";
+  const [visibilityRows, setVisibilityRows] = useState<any[]>([]);
   const [drafts, setDrafts] = useState<Draft[]>([]),
     [saving, setSaving] = useState(false),
     [pay, setPay] = useState<any>(null),
@@ -113,13 +121,12 @@ export function WorkedIdReview({
         setData({ rows: [], sources: [] });
         return;
       }
-      const res = await fetch(
-          `/api/provider-mapping/worked-id-review?${new URLSearchParams({ stations: allIds, month, scope: dailyUsage ? "daily" : "exceptions" })}`,
+      const body = await workedIdRequest(
+          `/api/provider-mapping/worked-id-review?${new URLSearchParams({ stations: allIds, month, scope: dailyUsage ? "daily" : visibilityOnly ? "delivery_without_punch" : "exceptions" })}`,
           { cache: "no-store" },
-        ),
-        body = await res.json();
+        );
       if (id !== request.current) return;
-      if (!res.ok) throw Error(body.error);
+
       setData(body);
     } catch (e) {
       if (id === request.current) {
@@ -133,8 +140,9 @@ export function WorkedIdReview({
   useEffect(() => {
     setData(null);
     setDrafts([]);
+    setVisibilityRows([]);
     void load();
-  }, [month, allIds]);
+  }, [month, allIds, gapView]);
   const currentLocations = new Map(
     locations.map((location) => [location.id, location]),
   );
@@ -160,7 +168,7 @@ export function WorkedIdReview({
         },
         {
           value: "reviewed",
-          label: view === "bulk" ? "No day-count shortfall" : "Reviewed",
+          label: view === "bulk" ? "No day-count shortfall" : "Final updates",
         },
       ];
   const reviewFacets = useMemo(() => {
@@ -180,7 +188,7 @@ export function WorkedIdReview({
         },
         station: { selected: stations, values: (r) => r.stationId },
         status: {
-          selected: show === "all" ? [] : [show],
+          selected: visibilityOnly || show === "all" ? [] : [show],
           values: (r) =>
             view === "bulk"
               ? r.needsReview
@@ -222,6 +230,7 @@ export function WorkedIdReview({
     stations,
     show,
     query,
+    visibilityOnly,
   ]);
   const scope = new Set(
     locations
@@ -242,12 +251,12 @@ export function WorkedIdReview({
     () =>
       statusRows.filter(
         (r: any) =>
-          caseType === "all" ||
+          visibilityOnly || caseType === "all" ||
           (caseType === "training"
             ? r.training?.status === "pending"
             : category(r) === caseType),
       ),
-    [statusRows, caseType],
+    [statusRows, caseType, visibilityOnly],
   );
   const groups = useMemo(() => {
     const grouped = new Map<string, any[]>();
@@ -313,6 +322,7 @@ export function WorkedIdReview({
     });
   }
   async function open(list: any[]) {
+    if (visibilityOnly) { setVisibilityRows(list); return; }
     setValidatedSignature("");
     setError("");
     setBulkReason("");
@@ -359,13 +369,12 @@ export function WorkedIdReview({
     await Promise.all([
       (async () => {
         try {
-          const res = await fetch(
+          const body = await workedIdRequest(
               `/api/provider-mapping/worked-id-review?${params}`,
               { cache: "no-store" },
-            ),
-            body = await res.json();
+            );
           if (id !== payRequest.current) return;
-          if (!res.ok) throw Error(body.error);
+
           setPay(body.pay);
         } catch (e) {
           if (id === payRequest.current)
@@ -374,13 +383,12 @@ export function WorkedIdReview({
       })(),
       (async () => {
         try {
-          const res = await fetch(
+          const body = await workedIdRequest(
               `/api/provider-mapping/worked-id-review?${params}&mode=evidence`,
               { cache: "no-store" },
-            ),
-            body = await res.json();
+            );
           if (id !== payRequest.current) return;
-          if (!res.ok) throw Error(body.error);
+
           if (
             list.some(
               (r) =>
@@ -535,7 +543,7 @@ export function WorkedIdReview({
     }
     setSaving(true);
     try {
-      const res = await fetch("/api/provider-mapping/worked-id-review", {
+      const body = await workedIdRequest("/api/provider-mapping/worked-id-review", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -553,9 +561,8 @@ export function WorkedIdReview({
               buddySourceId: d.buddySourceId,
             })),
           }),
-        }),
-        body = await res.json();
-      if (!res.ok) throw Error(body.error);
+        });
+
       if (body.validated) {
         setValidatedSignature(JSON.stringify(selected));
         setAffectedCount(body.affectedCount);
@@ -572,7 +579,15 @@ export function WorkedIdReview({
   }
   return (
     <div className={`${styles.review} ${dailyUsage ? styles.daily : ""}`}>
-      <PeopleOwnershipRefresh paused={saving || drafts.length > 0} />
+      <PeopleOwnershipRefresh paused={saving || drafts.length > 0 || visibilityRows.length > 0} />
+      {!dailyUsage && <div className={styles.tabs} aria-label="Attendance and delivery checks">
+        {[["punch_without_delivery", "Punch · no deliveries"], ["delivery_without_punch", "Deliveries · no punch"]].map(([key, label]) => (
+          <button key={key} aria-pressed={gapView === key} disabled={saving} onClick={() => {
+            if (gapView === key) return;
+            setData(null); setLoading(true); setGapView(key); setView("associate"); setNotice("");
+          }}>{label}</button>
+        ))}
+      </div>}
       <section className={`panel ${styles.filters}`}>
         <FleetMultiSelect
           alwaysSearch
@@ -627,7 +642,7 @@ export function WorkedIdReview({
             onChange={(e) => setQuery(e.target.value)}
           />
         </label>
-        <label>
+        {(dailyUsage || view === "bulk") && <label>
           Status
           <select value={show} onChange={(e) => setShow(e.target.value)}>
             <option value="all">All statuses</option>
@@ -637,7 +652,7 @@ export function WorkedIdReview({
               </option>
             ))}
           </select>
-        </label>
+        </label>}
         <div className={styles.filterActions}>
           <button
             className="button secondary compact"
@@ -667,7 +682,20 @@ export function WorkedIdReview({
           )}
         </div>
       </section>
-      {!dailyUsage && (
+      {!dailyUsage && !visibilityOnly && view !== "bulk" && (
+        <section className={styles.finalSections} aria-label="Review progress">
+          <div className={styles.tabs} aria-label="Review status">
+            {[["pending", "Pending review"], ["reviewed", "Final updates"], ["all", "All"]].map(([key, label]) => (
+              <button key={key} aria-pressed={show === key} onClick={() => setShow(key)}>{label}</button>
+            ))}
+          </div>
+          <small>{show === "pending" ? "Only days still needing a decision or approval."
+            : show === "reviewed" ? "Saved decisions used in live payout. Publication status is shown separately."
+              : "Pending days and final updates for the selected month."}</small>
+        </section>
+      )}
+      {visibilityOnly && <p className={styles.scope}>Fixed salary / MG · mapped deliveries, zero biometric punches that day. Even one punch at another station counts. Visibility only.</p>}
+      {!dailyUsage && !visibilityOnly && (
         <details className={styles.scope}>
           <summary>What is included?</summary>
           <p>
@@ -698,9 +726,10 @@ export function WorkedIdReview({
       {error && !current && (
         <p role="alert" className={styles.error}>
           {error}
+          <button className="button secondary compact" disabled={loading} onClick={() => void load()}>Retry</button>
         </p>
       )}
-      {!dailyUsage && view !== "bulk" && (
+      {!dailyUsage && !visibilityOnly && view !== "bulk" && (
         <div className={styles.tabs} aria-label="Review reasons">
           {[
             ["all", "All cases"],
@@ -750,7 +779,9 @@ export function WorkedIdReview({
                 ? "Bulk attendance days compared with mapped-ID delivery days"
                 : dailyUsage
                   ? "ID ownership and actual daily usage · expand for dates"
-                  : "Punch found, delivery evidence needs review"}
+                  : visibilityOnly ? "Fixed-pay deliveries without a biometric punch · visibility only"
+                    : show === "reviewed" ? "Final decisions · used by Workforce Payouts"
+                    : show === "all" ? "Pending and final decisions" : "Punch found, delivery evidence needs review"}
             </p>
           </div>
           {!dailyUsage && (
@@ -767,13 +798,13 @@ export function WorkedIdReview({
               >
                 Day view
               </button>
-              <button
+              {!visibilityOnly && <button
                 aria-pressed={view === "bulk"}
                 onClick={() => setView("bulk")}
               >
                 Bulk periods ·{" "}
                 {bulkScoped.filter((p: any) => p.needsReview).length} flagged
-              </button>
+              </button>}
             </div>
           )}
         </div>
@@ -820,15 +851,15 @@ export function WorkedIdReview({
                           ].join(", ")}
                         </td>
                         <td>
-                          <span className={styles.punch}>Punch recorded</span>
+                          <span className={visibilityOnly ? styles.warning : styles.punch}>{visibilityOnly ? "No punch recorded" : "Punch recorded"}</span>
                           <small className={styles.sub}>
-                            {g.rows.length} flagged days
+                            {g.rows.length} {!visibilityOnly && show === "reviewed" ? "updated" : "flagged"} days
                           </small>
                         </td>
                         <td>
                           <strong>
                             {g.rows.every((r: any) => r.hasStationDeliveryData)
-                              ? "0 recorded"
+                              ? `${g.rows.reduce((sum: number, r: any) => sum + Number(r.ownDeliveries || 0), 0)} recorded`
                               : "Report gaps"}
                           </strong>
                           <small className={styles.sub}>
@@ -838,19 +869,27 @@ export function WorkedIdReview({
                         <td>
                           {[
                             ...new Set(
-                              g.rows.map((r: any) => reasons[category(r)]),
+                              g.rows.map((r: any) => visibilityOnly ? "Deliveries · no biometric punch" : pending(r) ? reasons[category(r)] : status(r)),
                             ),
                           ].join(" · ")}
                           <small className={styles.sub}>
-                            {g.rows.filter(pending).length} to review / approve
+                            {visibilityOnly ? "Visibility only · no automatic pay change" : g.rows.filter(pending).length > 0
+                              ? `${g.rows.filter(pending).length} to review / approve`
+                              : "Final update saved"}
                           </small>
+                          {!visibilityOnly && g.rows.some((r: any) => r.updatedAt) && <small className={styles.sub}>
+                            {updatedLabel([...g.rows].sort((a: any, b: any) => String(b.updatedAt || "").localeCompare(String(a.updatedAt || "")))[0])}
+                          </small>}
+                          {!visibilityOnly && g.rows.some((r: any) => !pending(r) && r.payoutStatus) && <small className={styles.sub}>
+                            {[...new Set(g.rows.filter((r: any) => !pending(r)).map((r: any) => r.payoutStatus?.label).filter(Boolean))].join(" · ")}
+                          </small>}
                         </td>
                         <td>
                           <button
                             className="button secondary compact"
                             onClick={() => void open(g.rows)}
                           >
-                            Review {g.rows.length} days
+                            {visibilityOnly ? "View dates" : g.rows.some(pending) ? "Review" : "View update"} · {g.rows.length} days
                           </button>
                         </td>
                       </tr>
@@ -879,15 +918,17 @@ export function WorkedIdReview({
                           </small>
                         </td>
                         <td>
-                          {reasons[category(r)]}
-                          <small className={styles.sub}>{status(r)}</small>
+                          {visibilityOnly ? "Deliveries · no biometric punch" : reasons[category(r)]}
+                          <small className={styles.sub}>{visibilityOnly ? "Visibility only" : status(r)}</small>
+                          {!visibilityOnly && r.updatedAt && <small className={styles.sub}>{updatedLabel(r)}</small>}
+                          {!visibilityOnly && !pending(r) && r.payoutStatus && <small className={styles.sub}>{r.payoutStatus.label}</small>}
                         </td>
                         <td>
                           <button
                             className="button secondary compact"
                             onClick={() => void open([r])}
                           >
-                            Review day
+                            {visibilityOnly ? "View day" : pending(r) ? "Review day" : "View update"}
                           </button>
                         </td>
                       </tr>
@@ -902,6 +943,19 @@ export function WorkedIdReview({
           </div>
         )}
       </section>
+      {visibilityRows.length > 0 && <div className={styles.overlay}>
+        <section className={`panel ${styles.dialog}`} role="dialog" aria-modal="true" aria-labelledby="delivery-gap-title" onKeyDown={e => { if (e.key === "Escape") setVisibilityRows([]); }}>
+          <header className="panel-head"><div><h2 id="delivery-gap-title">{visibilityRows[0].name}</h2><p>{visibilityRows[0].dropxId} · Deliveries without a punch</p></div>
+            <button autoFocus className="button secondary" onClick={() => setVisibilityRows([])}>Close</button></header>
+          <div className={styles.dialogBody}>
+            <p className="subtle">Visibility only. No attendance or payout change is made here.</p>
+            {visibilityRows.map(r => <article key={r.key} className={styles.payoutState}>
+              <span><strong>{r.date} · {r.stationCode}</strong><br />{r.providerIds.join(", ") || "Mapped ID"}</span>
+              <span><strong>{r.ownDeliveries} deliveries</strong><br />No biometric punch recorded</span>
+            </article>)}
+          </div>
+        </section>
+      </div>}
       {current && (
         <div className={styles.overlay}>
           <section
@@ -1135,8 +1189,7 @@ export function WorkedIdReview({
                               : "Report unavailable"}
                           </strong>
                           <span>
-                            {r.providerIds.join(", ") ||
-                              "No own provider ID mapped"}
+                            {r.providerIds.length ? r.providerIds.map((id: string) => <WorkedIdProviderActivity key={id} providerId={id} name={r.providerNames?.[id] || r.name} stationId={r.stationId} month={month} />) : "No own provider ID mapped"}
                           </span>
                         </div>
                         <div>
@@ -1395,10 +1448,7 @@ export function WorkedIdReview({
                                 key={s.source_shipment_id}
                                 className={styles.share}
                               >
-                                <strong>
-                                  {source.provider_employee_id} ·{" "}
-                                  {source.ownerName}
-                                </strong>
+                                <WorkedIdProviderActivity providerId={source.provider_employee_id} name={source.provider_employee_name || source.ownerName} stationId={source.stationId || r.stationId} month={month} />
                                 <p className="subtle">
                                   {source.ownerDropxId} · {source.payMethod}
                                 </p>
@@ -1579,16 +1629,20 @@ export function WorkedIdReview({
                       </label>
                       {r.updatedAt && (
                         <small>
-                          Last reviewed by {r.updatedBy} ·{" "}
+                          Last update by {r.updatedBy} ·{" "}
                           {new Date(r.updatedAt).toLocaleString("en-IN", {
                             timeZone: "Asia/Kolkata",
                           })}
                         </small>
                       )}
+                      {!dailyUsage && !pending(r) && r.payoutStatus && <p className={styles.payoutState}>
+                        <span><strong>Used in live payout</strong><br />{r.payoutStatus.label}</span>
+                        <a className="button secondary compact" href={`/payments/workforce-payouts?month=${month}`}>Workforce Payouts</a>
+                      </p>}
                       {r.version > 0 && !r.training && (
                         <button
                           className="button secondary compact"
-                          disabled={!canEdit || saving || !evidenceReady}
+                          disabled={!canEdit || saving || !evidenceReady || Boolean(r.lockReason)}
                           onClick={() =>
                             patch(i, {
                               enabled: true,

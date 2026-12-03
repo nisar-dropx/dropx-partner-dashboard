@@ -2,6 +2,24 @@
   display: grid;
   gap: 16px;
 }
+.finalSections {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 18px;
+}
+.finalSections > small { color: #64748b; }
+.payoutState {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px;
+  background: #f1f5f9;
+  border-radius: 10px;
+  font-size: 13px;
+}
 .filterActions {
   grid-column: 1 / -1;
   display: flex;

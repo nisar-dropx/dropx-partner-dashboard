@@ -1307,3 +1307,10 @@ The Redispute final-outcome download orders Station, Loss month, Shipment ID, Cu
 In multiple/all-period selections, final NL/SLP tracking-ID rows use a compact original-month tag (e.g. Sep ’26); earlier months have a muted amber treatment. The full month and SLP source period are available on hover/accessibility text. This does not relabel an old loss with its later recovery cycle.
 
 Single-period views omit month tags, except rejected redisputes carried forward from an earlier original month; those keep their original-month tag and rejection highlight.
+
+
+Worked ID review now separates Pending review, Final updates and All. A final update applies to its selected work-date month in live payout facts; published payout freshness is shown separately. All save/reopen/share paths enforce the existing mapping publication lock and explicit month unlock, as well as finalized/paid/bank-processing guards. Migration: `20261203074304_worked_id_mapping_lock_visibility.sql`.
+
+The Deliveries · no punch switch is visibility-only for mapped fixed salary/MG days with positive delivery counts and zero biometric punches. Any biometric punch for the same canonical associate/date, including parent/XPT attendance, excludes the gap. Filters persist across the two views. Missing source data fails visibly; it is not treated as no attendance. Network/invalid-response errors preserve edit drafts, and uncertain save responses instruct users to verify Final updates before retrying; writes are never retried automatically. Run `test:worked-id-review` for the workflow, month locks, presence, publication status and request error regressions.
+
+Provider ID links in review open an in-screen month table of imported delivery/C-return/MFN counts, date-effective mapped DropX IDs and configured payment rates. This read-only endpoint requires the same company/station permission as the review, fetches one ID/month on demand, preserves missing reports as unavailable, and flags overlapping owners. It does not run payroll or change review drafts.
