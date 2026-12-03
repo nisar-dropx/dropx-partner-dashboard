@@ -73,7 +73,8 @@ test("advance register filters are searchable multi-check controls with an inclu
     "Deduction status",
     "Registration status",
     "Source",
-    "Payroll month"
+    "Payroll month",
+    "Category"
   ]) assert.match(registerComponent, new RegExp(`label=["']${label}["']`));
   assert.match(registerComponent, /<span>Paid from<\/span>[\s\S]*?type=["']date["']/);
   assert.match(registerComponent, /<span>Paid to<\/span>[\s\S]*?type=["']date["']/);
@@ -86,7 +87,7 @@ test("filtered rows drive totals, table pagination and the view-scoped CSV expor
   for (const [facet, selection] of Object.entries({ location: "locations", paidLocation: "paidLocations", designation: "designations", paymentMode: "paymentModes", status: "statuses", source: "sources", registration: "registrationStatuses", payrollMonth: "payrollMonths" })) {
     assert.match(registerComponent, new RegExp(`${facet}: \\{ selected: ${selection},`));
   }
-  assert.match(registerComponent, /matchesWorkforceAdvanceFilters\(row, search, \{ \.\.\.filters, locations: \[\], paidLocations: \[\], designations: \[\], paymentModes: \[\], statuses: \[\], sources: \[\], registrationStatuses: \[\], payrollMonths: \[\] \}\)/);
+  assert.match(registerComponent, /matchesWorkforceAdvanceFilters\(row, search, \{ \.\.\.filters, locations: \[\], paidLocations: \[\], designations: \[\], paymentModes: \[\], statuses: \[\], sources: \[\], registrationStatuses: \[\], payrollMonths: \[\], categories: \[\] \}\)/);
   assert.match(registerComponent, /const filtered = facets\.rows;/);
   assert.doesNotMatch(registerComponent, /useDeferredValue/);
   assert.match(registerComponent, /summarizeWorkforceAdvanceRows\(filtered\)/);

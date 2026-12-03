@@ -8,6 +8,7 @@ import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type Keybo
 import { useRouter } from "next/navigation";
 import { WorkforceAdvanceBulkUpload } from "@/components/workforce-advance-bulk-upload";
 import {
+  advanceCategory,
   advancePayrollMonths,
   advanceDeductedMonths,
   buildWorkforceAdvanceCsv,
@@ -493,6 +494,7 @@ export function WorkforceAdvanceRegister({ canAdd, canEdit, canBulkUpload = fals
   const [paymentModes, setPaymentModes] = useState<string[]>([]);
   const [statuses, setStatuses] = useState<string[]>([]);
   const [sources, setSources] = useState<string[]>([]);
+  const [categories, setCategories] = useState<string[]>([]);
   const [registrationStatuses, setRegistrationStatuses] = useState<Array<WorkforceAdvanceRegisterRow["linkStatus"]>>([]);
   const [dateFrom, setDateFrom] = useState("");
   const [dateTo, setDateTo] = useState("");
@@ -518,6 +520,7 @@ export function WorkforceAdvanceRegister({ canAdd, canEdit, canBulkUpload = fals
     ].filter((option) => available.has(option.value));
   }, [rows]);
   const filters = useMemo(() => ({
+    categories,
     designations,
     locations,
     paidLocations,
@@ -528,8 +531,9 @@ export function WorkforceAdvanceRegister({ canAdd, canEdit, canBulkUpload = fals
     payrollMonths,
     dateFrom,
     dateTo
-  }), [designations, locations, paidLocations, paymentModes, statuses, sources, registrationStatuses, payrollMonths, dateFrom, dateTo]);
+  }), [categories, designations, locations, paidLocations, paymentModes, statuses, sources, registrationStatuses, payrollMonths, dateFrom, dateTo]);
   const facets = useMemo(() => facetRows(rows, {
+    category: { selected: categories, values: row => advanceCategory(row) },
     payrollMonth: { selected: payrollMonths, values: row => advancePayrollMonths(row) },
     location: { selected: locations, normalize: value => value.toLocaleLowerCase(), values: row => (row.location).trim() || "—" },
     paidLocation: { selected: paidLocations, normalize: value => value.toLocaleLowerCase(), values: row => (row.paidLocation).trim() || "—" },
@@ -538,13 +542,13 @@ export function WorkforceAdvanceRegister({ canAdd, canEdit, canBulkUpload = fals
     status: { selected: statuses, normalize: value => value.toLocaleLowerCase(), values: row => (row.status).trim() || "—" },
     source: { selected: sources, normalize: value => value.toLocaleLowerCase(), values: row => (row.source).trim() || "—" },
     registration: { selected: registrationStatuses, normalize: value => value.toLocaleLowerCase(), values: row => (row.linkStatus).trim() || "—" }
-  }, row => matchesWorkforceAdvanceFilters(row, search, { ...filters, locations: [], paidLocations: [], designations: [], paymentModes: [], statuses: [], sources: [], registrationStatuses: [], payrollMonths: [] })), [rows, search, filters]);
+  }, row => matchesWorkforceAdvanceFilters(row, search, { ...filters, locations: [], paidLocations: [], designations: [], paymentModes: [], statuses: [], sources: [], registrationStatuses: [], payrollMonths: [], categories: [] })), [rows, search, filters]);
   const filtered = facets.rows;
   const summary = useMemo(() => summarizeWorkforceAdvanceRows(filtered), [filtered]);
   const invalidDateRange = Boolean(dateFrom && dateTo && dateFrom > dateTo);
   const activeFilterCount = (search.trim() ? 1 : 0)
     + locations.length + paidLocations.length + designations.length + paymentModes.length
-    + statuses.length + sources.length + registrationStatuses.length + payrollMonths.length
+    + categories.length + statuses.length + sources.length + registrationStatuses.length + payrollMonths.length
     + (dateFrom ? 1 : 0) + (dateTo ? 1 : 0);
   const pageSize = size === "all" ? Math.max(1, filtered.length) : Number(size);
   const pages = Math.max(1, Math.ceil(filtered.length / pageSize));
@@ -631,6 +635,7 @@ export function WorkforceAdvanceRegister({ canAdd, canEdit, canBulkUpload = fals
   }
 
   function clearFilters() {
+    setCategories([]);
     setSearch("");
     setLocations([]);
     setPaidLocations([]);
@@ -703,6 +708,7 @@ export function WorkforceAdvanceRegister({ canAdd, canEdit, canBulkUpload = fals
       </div>
       <div aria-label="Advance register filters" className="workforce-advance-filter-panel">
         <label className="workforce-advance-filter-field workforce-advance-search-filter"><span>Search advances</span><input className="field" onChange={(event) => { setSearch(event.target.value); setPage(1); }} placeholder="ID, name, location or reference" type="search" value={search} /></label>
+        <AdvanceMultiFilter allLabel="All categories" label="Category" onChange={values => { setCategories(values); setPage(1); }} options={facets.values("category").map(value => ({ value, label: value }))} selected={categories} />
         <AdvanceMultiFilter allLabel="All current locations" label="Current location" onChange={(values) => { setLocations(values); setPage(1); }} options={facets.options("location", locationOptions)} selected={locations} />
         <AdvanceMultiFilter allLabel="All paid locations" label="Advance paid at" onChange={(values) => { setPaidLocations(values); setPage(1); }} options={facets.options("paidLocation", paidLocationOptions)} selected={paidLocations} />
         <AdvanceMultiFilter allLabel="All designations" label="Designation" onChange={(values) => { setDesignations(values); setPage(1); }} options={facets.options("designation", designationOptions)} selected={designations} />
