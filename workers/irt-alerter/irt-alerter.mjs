@@ -270,11 +270,9 @@ async function tickRun() {
         routeOverride: process.env.TESTING_GROUP_JID ?? "",
         stationMap,
         fallbackGroup: process.env.DARK_STORE_OPS_GROUP_JID ?? "",
-        pollMinutes: envNum("STOW_POLL_MINUTES", 30, { min: 5 }),
-        staleAfterMin: envNum("STOW_STALE_AFTER_MIN", 0, { min: 0 }),
-        maxLateMin: envNum("STOW_MAX_LATE_MIN", 180, { min: 0 }),
+        pollMinute: envNum("STOW_POLL_MINUTE", 5, { min: 0, max: 59 }),
+        maxLateMin: envNum("STOW_MAX_LATE_MIN", 0, { min: 0 }),
         minPending: envNum("STOW_MIN_PENDING_UNITS", 1, { min: 1 }),
-        stowClock: String(process.env.STOW_CLOCK ?? "data").toLowerCase() === "now" ? "now" : "data",
       },
     });
     if (result.failed.length) {

@@ -9,9 +9,9 @@
  */
 import { createHash } from "node:crypto";
 import { addDays, istDate } from "./model.mjs";
-import { DAILY_JOBS, JOB_BY_ID, dueDailyJobs, jobKey, pollDue } from "./schedule.mjs";
+import { DAILY_JOBS, JOB_BY_ID, dueDailyJobs, jobKey, stowPollDue } from "./schedule.mjs";
 import { resolveGroup } from "./sender.mjs";
-import { doneJobKeys, hasSent, markJobDone, markSent, pruneState, touchStowWatch } from "./state.mjs";
+import { doneJobKeys, hasSent, markJobDone, markSent, peekStowWatch, pruneState, touchStowWatch } from "./state.mjs";
 import { buildReconStatus } from "../alerts/recon-status.mjs";
 import { buildActionNeeded } from "../alerts/action-needed.mjs";
 import { buildIolAgeing } from "../alerts/iol-ageing.mjs";
@@ -38,12 +38,10 @@ export const DEFAULT_OPTS = Object.freeze({
   routeOverride: "", // TESTING_GROUP_JID: pilot routing, real run (state IS written so nothing repeats)
   stationMap: {},
   fallbackGroup: "",
-  pollMinutes: 30,
+  pollMinute: 5, // stow poll runs once an hour at this minute (IST)
   catchUpMin: 60,
-  staleAfterMin: 0,
-  maxLateMin: 180,
+  maxLateMin: 0, // 0 = off; stow alerts are already gated on IRT data confirmed after each SLA
   minPending: 1,
-  stowClock: "data", // judge stow SLAs at the IRT data time (data_until), not at wall-clock now
   yesterdayRefreshMin: 60,
   yesterdayUntilHour: 12,
   sendGapMs: 2000,
@@ -96,7 +94,7 @@ export async function runTick({ nowMs, stores, state, deps, opts: o = {}, log = 
         }),
       }))
       .filter((d) => d.stores.length);
-    runPoll = pollDue({ nowMs, lastPollAtMs: state.lastPollAt, intervalMin: opts.pollMinutes });
+    runPoll = stowPollDue({ nowMs, lastPollAtMs: state.lastPollAt, minute: opts.pollMinute });
   }
 
   if (!dailyDue.length && !runPoll) {
@@ -242,11 +240,11 @@ export async function runTick({ nowMs, stores, state, deps, opts: o = {}, log = 
       const snap = snaps[store];
       const label = `stow/${store}`;
       if (!snap) continue;
-      const watch = persistPoll
-        ? touchStowWatch(state, store, stowFingerprint(snap), nowMs)
-        : { changedAt: nowMs, staleMin: 0, changed: true };
       const cached = state.yesterdayCache[store];
       const extraShipments = cached?.date === yesterday ? cached.shipments : [];
+      // Preview / --group runs read the saved watch but never move it, so they cannot fake a confirmation.
+      const fp = stowFingerprint(snap, extraShipments);
+      const watch = persistPoll ? touchStowWatch(state, store, fp, nowMs) : peekStowWatch(state, store, fp, nowMs);
       // A message holds a few shipments; if more are due, up to MAX_STOW_MESSAGES follow in the same tick.
       // `sentNow` keeps this loop from repeating shipments when nothing is persisted (preview / test runs).
       const sentNow = new Set();
@@ -257,11 +255,9 @@ export async function runTick({ nowMs, stores, state, deps, opts: o = {}, log = 
             nowMs,
             sent: (ref) => sentNow.has(ref) || hasSent(state, stowKey(ref)),
             watch,
-            staleAfterMin: opts.staleAfterMin,
             maxLateMin: opts.maxLateMin,
             minPending: opts.minPending,
             extraShipments,
-            clock: opts.stowClock,
           });
         } catch (err) {
           log(`[irt] ${label}: build error - ${err?.message ?? err}`);

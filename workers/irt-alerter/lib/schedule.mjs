@@ -5,7 +5,7 @@
  *   recon   06:00  Alert 4 - Recon Status (always)
  *   action  06:30  Alert 1 - Action Needed (only when pending ACKs exist)
  *   iol     07:00  Alert 3 - IOL Ageing (always)
- *   poll    every STOW_POLL_MINUTES, 24/7 - refresh data, evaluate Stow Pendency (Alert 2), post dashboard snapshot
+ *   poll    hourly at :05 (STOW_POLL_MINUTE), 24/7 - refresh data, evaluate Stow Pendency (Alert 2), post dashboard
  *
  * A daily job runs on the first tick at/after its time and stays eligible for CATCH_UP_MIN minutes (so a VM
  * that was asleep at 06:00 still sends at 06:20, but never sends a 06:00 report at 09:00).
@@ -41,8 +41,16 @@ export function dueDailyJobs({ nowMs, stores, jobsDone, catchUpMin = 60 }) {
   return out;
 }
 
-/** Poll is due when the last poll was >= interval ago (1 minute tolerance so a 30-min cadence is not skipped by jitter). */
-export function pollDue({ nowMs, lastPollAtMs, intervalMin = 30 }) {
-  if (!lastPollAtMs) return true;
-  return nowMs - lastPollAtMs >= (intervalMin - 1) * 60_000;
+const IST_OFFSET_MS = 330 * 60_000;
+const HOUR_MS = 3_600_000;
+
+/**
+ * Stow poll: once an hour at `minute` past (IST, default :05). Each slot is run by the first tick at or after it, so
+ * a tick that is 0-4 minutes late still polls once, and a VM that slept through a slot catches up at its next tick.
+ */
+export function stowPollDue({ nowMs, lastPollAtMs, minute = 5 }) {
+  const hourStart = Math.floor((nowMs + IST_OFFSET_MS) / HOUR_MS) * HOUR_MS - IST_OFFSET_MS;
+  let slot = hourStart + minute * 60_000;
+  if (slot > nowMs) slot -= HOUR_MS;
+  return !lastPollAtMs || lastPollAtMs < slot;
 }

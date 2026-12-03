@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { acquireLock, emptyState, hasSent, loadState, markSent, pruneState, releaseLock, saveState, touchStowWatch } from "./state.mjs";
+import { acquireLock, emptyState, hasSent, loadState, markSent, peekStowWatch, pruneState, releaseLock, saveState, touchStowWatch } from "./state.mjs";
 
 const tmp = () => mkdtempSync(join(tmpdir(), "irt-state-"));
 
@@ -42,6 +42,26 @@ test("stow watch reports how long the numbers have been unchanged", () => {
   assert.equal(w.changed, false);
   assert.equal(Math.round(w.staleMin), 90);
   assert.equal(touchStowWatch(s, "TCD4", "b", 100 * 60_000).staleMin, 0);
+});
+
+test("stow watch remembers the poll that still showed the previous numbers", () => {
+  const s = emptyState();
+  touchStowWatch(s, "TCD4", "a", 100);
+  const w = touchStowWatch(s, "TCD4", "b", 200);
+  assert.equal(w.changedAt, 200);
+  assert.equal(w.prevSeenAt, 100);
+  const same = touchStowWatch(s, "TCD4", "b", 300); // no new batch: the change time and its predecessor stay
+  assert.equal(same.changedAt, 200);
+  assert.equal(same.prevSeenAt, 100);
+});
+
+test("peekStowWatch reads the watch without moving the saved one", () => {
+  const s = emptyState();
+  touchStowWatch(s, "TCD4", "a", 100);
+  const before = JSON.stringify(s.stowWatch);
+  const p = peekStowWatch(s, "TCD4", "b", 200);
+  assert.equal(p.prevSeenAt, 100);
+  assert.equal(JSON.stringify(s.stowWatch), before);
 });
 
 test("lock: second acquire fails until released or stale", () => {

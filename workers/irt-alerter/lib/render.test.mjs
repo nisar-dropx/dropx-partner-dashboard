@@ -25,7 +25,11 @@ test("every card kind renders to a PNG", async () => {
     buildReconStatus(snap, { nowMs: now }),
     buildActionNeeded(snap, { nowMs: now }),
     buildIolAgeing(snap, { nowMs: now }),
-    buildStowPendency(snap, { nowMs: IST("2026-12-03T10:00:00"), sent: () => false, maxLateMin: 0 }),
+    buildStowPendency(snap, {
+      nowMs: IST("2026-12-03T10:00:00"),
+      sent: () => false,
+      watch: { changedAt: IST("2026-12-03T09:05:00"), prevSeenAt: IST("2026-12-03T08:40:00") },
+    }),
   ];
   for (const b of built) {
     assert.equal(b.status, "send", b.reason);

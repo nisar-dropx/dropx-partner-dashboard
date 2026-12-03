@@ -43,9 +43,12 @@ Useful: `Get-Content irt.log -Tail 40`, `state\health.json` (last run), `state\s
 - Message policies (mute, quiet hours, cooldown) come from the portal's message policies for `irt_*`; if Supabase is
   unreachable the alert is sent (defaults: enabled, immediate).
 - If the Amazon login expires the run exits with code 2 and `state\health.json` shows it. Open IRT in Firefox and sign in.
-- Stow data is refreshed in batches by IRT. `STOW_MAX_LATE_MIN` (default 180) stops old breaches from being announced;
-  `STOW_STALE_AFTER_MIN` can suppress alerts when stow numbers have not moved (off by default: decide after reading
-  `state\freshness.jsonl`).
+- Stow Pendency runs once an hour at :05 (IST, `STOW_POLL_MINUTE`). IRT refreshes its shipment numbers in batches
+  with an unknown lag, so a breach is only alerted from numbers that were first seen after the shipment's SLA time
+  (the previous poll was already past the SLA). Until then the log says `waiting for an IRT refresh`. Expect an alert
+  one to two hours after a breach, depending on when IRT refreshes. The card states when the numbers changed.
+- If IRT stops refreshing shipment numbers, stow alerts wait; check `state\freshness.jsonl` (the `shipmentsStowTotal`
+  column must keep changing).
 
 Tests: `npm test`. Syntax check: `npm run check`.
 

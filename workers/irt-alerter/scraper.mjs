@@ -9,7 +9,7 @@
  *   iol        -> iol/pivot              (Inventory On Ground ageing)
  */
 import { IrtSessionError, irtApi } from "./lib/irt-client.mjs";
-import { addDays, istDate, parseIstTimestamp, summarizeShipments, toShipment } from "./lib/model.mjs";
+import { addDays, istDate, summarizeShipments, toShipment } from "./lib/model.mjs";
 
 export const ALL_PARTS = ["alerts", "summary", "shipments", "iol"];
 
@@ -223,16 +223,6 @@ export async function scrapeAll({ fetcher, stores, nowMs = Date.now(), parts = A
     }
   };
   await Promise.all(Array.from({ length: Math.min(Math.max(1, storeConcurrency), stores.length) }, worker));
-
-  // The IRT numbers describe the world as of `data_until`, which trails the wall clock by hours (it is refreshed in
-  // batches). Stow Pendency judges SLA breaches at that moment, not at "now" - otherwise a shipment that arrived
-  // just before the data cut-off would look unstowed for the whole gap.
-  const dataUntilMs = parseIstTimestamp(dataFreshness?.data_until);
-  const refreshedMs = Date.parse(stats?.stats?.last_refreshed_at ?? "");
-  for (const s of snapshots) {
-    s.dataUntilMs = dataUntilMs;
-    s.dataRefreshedAtMs = Number.isFinite(refreshedMs) ? refreshedMs : null;
-  }
 
   const iolLastRefresh = snapshots.map((s) => s.iol?.lastRefresh).find(Boolean) ?? null;
 

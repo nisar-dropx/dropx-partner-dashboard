@@ -27,7 +27,7 @@ for (const snap of scrape.stores) {
     ["recon", buildReconStatus(snap, { nowMs })],
     ["action", buildActionNeeded(snap, { nowMs })],
     ["iol", buildIolAgeing(snap, { nowMs })],
-    ["stow", buildStowPendency(snap, { nowMs: stowNow, sent: () => false, watch: { changedAt: stowNow, staleMin: 0 }, maxLateMin: 0 })],
+    ["stow", buildStowPendency(snap, { nowMs: stowNow, sent: () => false, watch: { changedAt: stowNow, prevSeenAt: Number.MAX_SAFE_INTEGER, staleMin: 0 } })],
   ];
   for (const [name, r] of results) {
     if (r.status !== "send") {

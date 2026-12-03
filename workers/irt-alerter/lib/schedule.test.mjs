@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { dueDailyJobs, jobKey, pollDue } from "./schedule.mjs";
+import { dueDailyJobs, jobKey, stowPollDue } from "./schedule.mjs";
 import { IST } from "./fixtures.mjs";
 
 const stores = ["TCD4", "TTA5"];
@@ -30,9 +30,18 @@ test("a new day starts fresh", () => {
   assert.deepEqual(ids(dueDailyJobs({ nowMs: IST("2026-12-04T06:01:00"), stores, jobsDone: done })), ["recon"]);
 });
 
-test("pollDue honours the interval with 1 minute tolerance", () => {
-  const now = IST("2026-12-03T10:00:00");
-  assert.equal(pollDue({ nowMs: now, lastPollAtMs: null }), true);
-  assert.equal(pollDue({ nowMs: now, lastPollAtMs: now - 10 * 60_000 }), false);
-  assert.equal(pollDue({ nowMs: now, lastPollAtMs: now - 29 * 60_000 }), true);
+test("stow poll runs once an hour at :05 IST", () => {
+  const at = (hhmm, last) => stowPollDue({ nowMs: IST(`2026-12-03T${hhmm}:00`), lastPollAtMs: last ? IST(`2026-12-03T${last}:00`) : null });
+  assert.equal(at("10:02", null), true); // first ever run polls right away
+  assert.equal(at("10:02", "09:05"), false); // 09:05 slot done, next is 10:05
+  assert.equal(at("10:05", "09:05"), true);
+  assert.equal(at("10:07", "09:05"), true); // a tick a little late still polls
+  assert.equal(at("10:07", "10:05"), false); // ...but only once per slot
+  assert.equal(at("11:04", "10:07"), false);
+  assert.equal(at("11:05", "10:07"), true);
+});
+
+test("stow poll catches up once after the VM slept through a slot", () => {
+  assert.equal(stowPollDue({ nowMs: IST("2026-12-03T14:20:00"), lastPollAtMs: IST("2026-12-03T09:05:00") }), true);
+  assert.equal(stowPollDue({ nowMs: IST("2026-12-03T14:20:00"), lastPollAtMs: IST("2026-12-03T14:05:00") }), false);
 });

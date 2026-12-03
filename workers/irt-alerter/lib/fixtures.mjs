@@ -39,9 +39,6 @@ export function snapshot(o = {}) {
     city: o.city ?? "Chennai",
     istDate: today,
     yesterday,
-    // default: data is current (data clock == wall clock); tests pass dataUntil to model a lagging IRT
-    dataUntilMs: o.dataUntilMs ?? Number.MAX_SAFE_INTEGER,
-    dataRefreshedAtMs: o.dataRefreshedAtMs ?? null,
     parts: [],
     errors: o.errors ?? {},
     alerts: o.alerts === undefined ? { dMinus1: null, pendingAcks: { dmg: 0, short: 0, iog: 0, total: 0 }, items: [] } : o.alerts,

@@ -42,6 +42,10 @@ const clean = () =>
   });
 const live = { live: true, stationMap, sendGapMs: 0 };
 
+// Stow rows for TCD4: an 800-unit Dry shipment that arrived 04:30, so its SLA is reached at 08:30.
+const stowRow = (stow, refId = "HCI2_TCD4_aaaa1111") => shipment({ refId, received: 800, stow, receivedOn: "2026-12-03T04:30:00" });
+const batch = (stow, prefix) => Array.from({ length: 7 }, (_, i) => stowRow(stow, `${prefix}${i}`));
+
 test("06:00 tick sends the recon alert once and marks it done", async () => {
   const { deps, calls } = harness({ snapFor: clean });
   const state = emptyState();
@@ -55,8 +59,8 @@ test("06:00 tick sends the recon alert once and marks it done", async () => {
   assert.equal(calls.recorded[0].policyVersion, 3);
   assert.equal(calls.portal, 1);
 
-  // next tick 5 minutes later: recon is done and the poll is not due -> nothing happens, no scrape
-  const r2 = await runTick({ nowMs: t + 5 * 60_000, stores, state, deps, opts: live, log: () => {} });
+  // 2 minutes later (before the 06:05 stow poll): recon is done and nothing is due -> nothing happens, no scrape
+  const r2 = await runTick({ nowMs: t + 2 * 60_000, stores, state, deps, opts: live, log: () => {} });
   assert.equal(r2.ran, false);
   assert.equal(calls.scrape.length, 1);
 });
@@ -71,8 +75,8 @@ test("a failed send is not marked done and is retried only after the retry gap",
   assert.equal(state.jobsDone["2026-12-03|recon|TCD4"], undefined);
   assert.equal(state.jobAttempts["2026-12-03|recon|TCD4"].n, 1);
 
-  const soon = await runTick({ nowMs: t + 5 * 60_000, stores, state, deps, opts: live, log: () => {} });
-  assert.equal(soon.ran, false); // within the 10 min gap
+  const soon = await runTick({ nowMs: t + 2 * 60_000, stores, state, deps, opts: live, log: () => {} });
+  assert.equal(soon.ran, false); // within the 10 min retry gap, before the 06:05 poll
 
   const { deps: ok, calls } = harness({ snapFor: clean });
   const later = await runTick({ nowMs: t + 11 * 60_000, stores, state, deps: ok, opts: live, log: () => {} });
@@ -124,20 +128,66 @@ test("a store without a group is reported as a failure, not silently skipped", a
   assert.match(r.failed[0], /no WhatsApp group/);
 });
 
-const lateShipment = () => shipment({ refId: "HCI2_TCD4_aaaa1111", received: 800, stow: 700, receivedOn: "2026-12-03T04:30:00" });
-
-test("stow pendency fires once per shipment across polls", async () => {
-  const { deps, calls } = harness({ snapFor: () => snapshot({ shipments: [lateShipment()] }) });
+test("stow pendency waits for an IRT refresh after the SLA, then fires once", async () => {
+  let rows = [stowRow(700)];
+  const { deps, calls } = harness({ snapFor: () => snapshot({ shipments: rows }) });
   const state = emptyState();
-  const t = IST("2026-12-03T10:00:00");
-  const r1 = await runTick({ nowMs: t, stores, state, deps, opts: live, log: () => {} });
-  assert.deepEqual(r1.sent, ["stow/TCD4 x1"]);
+  // SLA is 08:30. The 08:40 poll sees 100 pending, but no refresh has come since the breach -> nothing sent.
+  const r1 = await runTick({ nowMs: IST("2026-12-03T08:40:00"), stores, state, deps, opts: live, log: () => {} });
+  assert.deepEqual(r1.sent, []);
+  // The refresh seen at the 10:05 poll still shows units pending (10 more stowed than before).
+  rows = [stowRow(710)];
+  const t = IST("2026-12-03T10:05:00");
+  const r2 = await runTick({ nowMs: t, stores, state, deps, opts: live, log: () => {} });
+  assert.deepEqual(r2.sent, ["stow/TCD4 x1"]);
   assert.ok(state.sent["stow|HCI2_TCD4_aaaa1111"]);
   assert.equal(state.lastPollAt, t);
-
-  const r2 = await runTick({ nowMs: t + 30 * 60_000, stores, state, deps, opts: live, log: () => {} });
-  assert.equal(r2.sent.length, 0);
+  const r3 = await runTick({ nowMs: IST("2026-12-03T11:05:00"), stores, state, deps, opts: live, log: () => {} });
+  assert.equal(r3.sent.length, 0);
   assert.equal(calls.sent.length, 1);
+});
+
+test("a refresh published before the SLA does not confirm the breach", async () => {
+  let rows = [stowRow(700)];
+  const { deps, calls } = harness({ snapFor: () => snapshot({ shipments: rows }) });
+  const state = emptyState();
+  await runTick({ nowMs: IST("2026-12-03T08:10:00"), stores, state, deps, opts: live, log: () => {} });
+  // Refresh first seen at 09:05, but the poll before it (08:10) was not yet past the 08:30 SLA -> wait.
+  rows = [stowRow(705)];
+  const r2 = await runTick({ nowMs: IST("2026-12-03T09:05:00"), stores, state, deps, opts: live, log: () => {} });
+  assert.deepEqual(r2.sent, []);
+  // Refresh first seen at 10:05: the 09:05 poll was already past the SLA -> confirmed.
+  rows = [stowRow(710)];
+  const r3 = await runTick({ nowMs: IST("2026-12-03T10:05:00"), stores, state, deps, opts: live, log: () => {} });
+  assert.deepEqual(r3.sent, ["stow/TCD4 x1"]);
+  assert.equal(calls.sent.length, 1);
+});
+
+test("many shipments past SLA are sent in several messages (5 each) and never repeated", async () => {
+  let rows = batch(700, "HCI2_TCD4_many000");
+  const { deps, calls } = harness({ snapFor: () => snapshot({ shipments: rows }) });
+  const state = emptyState();
+  await runTick({ nowMs: IST("2026-12-03T08:40:00"), stores, state, deps, opts: live, log: () => {} });
+  rows = batch(705, "HCI2_TCD4_many000");
+  const r = await runTick({ nowMs: IST("2026-12-03T10:05:00"), stores, state, deps, opts: live, log: () => {} });
+  assert.deepEqual(r.sent, ["stow/TCD4 x5", "stow/TCD4 x2"]);
+  assert.equal(Object.keys(state.sent).filter((k) => k.startsWith("stow|")).length, 7);
+  const r2 = await runTick({ nowMs: IST("2026-12-03T11:05:00"), stores, state, deps, opts: live, log: () => {} });
+  assert.equal(r2.sent.length, 0);
+  assert.equal(calls.sent.length, 2);
+});
+
+test("preview shows stow cards from the saved watch, in pages, and never moves the watch", async () => {
+  let rows = batch(700, "HCI2_TCD4_prev000");
+  const { deps, calls } = harness({ snapFor: () => snapshot({ shipments: rows }) });
+  const state = emptyState();
+  await runTick({ nowMs: IST("2026-12-03T08:40:00"), stores, state, deps, opts: live, log: () => {} });
+  const savedWatch = { ...state.stowWatch.TCD4 };
+  rows = batch(705, "HCI2_TCD4_prev000");
+  await runTick({ nowMs: IST("2026-12-03T10:05:00"), stores, state, deps, opts: { live: false, preview: true, stationMap }, log: () => {} });
+  assert.equal(calls.sent.length, 0);
+  assert.equal(calls.previews.filter((n) => n.includes("stow")).length, 2); // 5 + 2, and no endless loop
+  assert.deepEqual(state.stowWatch.TCD4, savedWatch);
 });
 
 test("poll scrapes today only once yesterday is cached, and keeps watching yesterday's open shipments", async () => {
@@ -150,40 +200,11 @@ test("poll scrapes today only once yesterday is cached, and keeps watching yeste
   assert.deepEqual(calls.scrape[0].shipmentDays, ["yesterday", "today"]);
   assert.equal(state.yesterdayCache.TCD4.shipments.length, 1);
 
-  // 30 min later, before the 60 min refresh -> today only, cached shipment still evaluated at 03:45
+  // 03:45: yesterday is not refreshed yet (today only). The cached night shipment is still watched and is in the
+  // same fingerprint, so nothing looks like a new IRT batch -> no alert yet.
   const r = await runTick({ nowMs: IST("2026-12-03T03:45:00"), stores, state: { ...state, yesterdayFetchedAt: IST("2026-12-03T03:20:00") }, deps, opts: live, log: () => {} });
   assert.deepEqual(calls.scrape.at(-1).shipmentDays, ["today"]);
-  assert.deepEqual(r.sent, ["stow/TCD4 x1"]);
-});
-
-test("unknown --job is rejected", async () => {
-  const { deps } = harness({ snapFor: clean });
-  await assert.rejects(() => runTick({ nowMs: Date.now(), stores, state: emptyState(), deps, opts: { job: "nope" }, log: () => {} }), /unknown --job/);
-});
-
-test("many shipments past SLA are sent in several messages (5 each) and never repeated", async () => {
-  const many = Array.from({ length: 7 }, (_, i) =>
-    shipment({ refId: `HCI2_TCD4_many000${i}`, received: 800, stow: 700, receivedOn: "2026-12-03T04:30:00" }),
-  );
-  const { deps, calls } = harness({ snapFor: () => snapshot({ shipments: many }) });
-  const state = emptyState();
-  const t = IST("2026-12-03T10:00:00");
-  const r = await runTick({ nowMs: t, stores, state, deps, opts: live, log: () => {} });
-  assert.deepEqual(r.sent, ["stow/TCD4 x5", "stow/TCD4 x2"]);
-  assert.equal(Object.keys(state.sent).filter((k) => k.startsWith("stow|")).length, 7);
-  const r2 = await runTick({ nowMs: t + 30 * 60_000, stores, state, deps, opts: live, log: () => {} });
-  assert.equal(r2.sent.length, 0);
-  assert.equal(calls.sent.length, 2);
-});
-
-test("preview mode with many stow shipments does not loop forever or repeat shipments", async () => {
-  const many = Array.from({ length: 7 }, (_, i) =>
-    shipment({ refId: `HCI2_TCD4_prev000${i}`, received: 800, stow: 700, receivedOn: "2026-12-03T04:30:00" }),
-  );
-  const { deps, calls } = harness({ snapFor: () => snapshot({ shipments: many }) });
-  await runTick({ nowMs: IST("2026-12-03T10:00:00"), stores, state: emptyState(), deps, opts: { live: false, stationMap }, log: () => {} });
-  assert.equal(calls.sent.length, 0);
-  assert.equal(calls.previews.filter((n) => n.includes("stow")).length, 2);
+  assert.deepEqual(r.sent, []);
 });
 
 test("a render failure on one store does not stop the others and the job stays retryable", async () => {
@@ -222,4 +243,9 @@ test("--group test sends use a fresh client_ref each time (the bot ignores repea
   const real = harness({ snapFor: clean });
   await runTick({ nowMs: IST("2026-12-03T06:02:00"), stores, state: emptyState(), deps: real.deps, opts: live, log: () => {} });
   assert.equal(real.calls.sent[0].clientRef, "irt-recon-TCD4-2026-12-03");
+});
+
+test("unknown --job is rejected", async () => {
+  const { deps } = harness({ snapFor: clean });
+  await assert.rejects(() => runTick({ nowMs: Date.now(), stores, state: emptyState(), deps, opts: { job: "nope" }, log: () => {} }), /unknown --job/);
 });

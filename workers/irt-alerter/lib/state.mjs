@@ -68,12 +68,27 @@ export const doneJobKeys = (state) => new Set(Object.keys(state.jobsDone));
  * so we never page a store about numbers that have not moved for hours (IRT refreshes in batches).
  * @returns {{changedAt: number, staleMin: number, changed: boolean}}
  */
+/**
+ * Records what a poll saw for one store's IRT shipment numbers.
+ *   changedAt   when the numbers were first seen with this fingerprint (a new IRT batch)
+ *   prevSeenAt  the last poll that still showed the PREVIOUS numbers (null before the second distinct reading)
+ * A batch that first appears at poll N was published after poll N-1, so prevSeenAt is the earliest moment the
+ * current numbers can be dated from. Stow Pendency relies on it (see alerts/stow-pendency.mjs).
+ */
 export function touchStowWatch(state, store, fingerprint, nowMs) {
   const prev = state.stowWatch[store];
   const changed = !prev || prev.fingerprint !== fingerprint;
-  const changedAt = changed ? nowMs : prev.changedAt;
-  state.stowWatch[store] = { fingerprint, changedAt, seenAt: nowMs };
-  return { changedAt, staleMin: (nowMs - changedAt) / 60_000, changed };
+  const rec = changed
+    ? { fingerprint, changedAt: nowMs, prevSeenAt: prev?.seenAt ?? null, seenAt: nowMs }
+    : { ...prev, seenAt: nowMs };
+  state.stowWatch[store] = rec;
+  return { changed, changedAt: rec.changedAt, prevSeenAt: rec.prevSeenAt, staleMin: (nowMs - rec.changedAt) / 60_000 };
+}
+
+/** Same as touchStowWatch but read-only: preview and --group runs must not move the saved watch. */
+export function peekStowWatch(state, store, fingerprint, nowMs) {
+  const copy = { stowWatch: { [store]: state.stowWatch[store] ? { ...state.stowWatch[store] } : undefined } };
+  return touchStowWatch(copy, store, fingerprint, nowMs);
 }
 
 /** Returns true if the lock was taken. A lock older than maxAgeMs is considered abandoned. */
