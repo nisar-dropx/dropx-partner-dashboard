@@ -363,7 +363,7 @@ export async function loadWorkforcePayoutRows(
           .gte("effective_to", thresholdHistoryStart)
           .order("effective_from")
           .order("id")),
-        readAllRows(admin.from("workforce_custom_production_inputs")
+        readAllRows(admin.from("workforce_payout_production_facts")
           .select("id,workforce_id,station_id,payment_field_id,field_code_snapshot,work_date,units")
           .eq("company_id", companyId)
           .in("workforce_id", workforceChunk)
