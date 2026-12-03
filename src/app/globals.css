@@ -3238,6 +3238,15 @@ h3 {
 .vendor-status.warning { background: #fff4dc; color: #9b6100; }
 .vendor-status.danger { background: #ffeded; color: #b52d2d; }
 .vendor-cycle-list { border-top: 1px solid #e5eaf0; display: grid; }
+.vendor-statement-review { border-top: 1px solid #e5eaf0; background: #fafcfd; padding: 14px; }
+.vendor-statement-review summary, .vendor-fleet-card summary { cursor: pointer; font-weight: 600; padding: 8px 0; }
+.vendor-statement-review .table { width: 100%; text-align: left; border-collapse: collapse; }
+.vendor-statement-review th, .vendor-statement-review td { padding: 10px; border-bottom: 1px solid #e5eaf0; vertical-align: top; }
+.vendor-review-controls { display: grid; gap: 8px; margin-top: 8px; min-width: 210px; }
+.vendor-review-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 16px; }
+.vendor-fleet-card .panel-body { display: grid; gap: 10px; }
+.vendor-fleet-card .form-grid { grid-template-columns: minmax(0,1fr); }
+.vendor-fleet-card { min-width: 0; }
 .vendor-cycle-row { align-items: center; display: grid; gap: 12px; grid-template-columns: minmax(180px, 1fr) minmax(150px, .7fr) minmax(170px, .7fr) minmax(280px, 1.5fr); padding: 11px 14px; }
 .vendor-cycle-row + .vendor-cycle-row { border-top: 1px solid #eef1f4; }
 .vendor-cycle-row > div { display: grid; gap: 3px; }

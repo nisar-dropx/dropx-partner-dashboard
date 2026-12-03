@@ -14,8 +14,11 @@ function roundMoney(value: number) {
 }
 
 function utcDate(value: string) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) throw new Error("Invalid service date.");
   const [year, month, day] = value.split("-").map(Number);
-  return new Date(Date.UTC(year, month - 1, day));
+  const result = new Date(Date.UTC(year, month - 1, day));
+  if (result.toISOString().slice(0,10) !== value) throw new Error("Invalid service date.");
+  return result;
 }
 
 export function isoDay(value: Date) {
@@ -48,6 +51,7 @@ export function nextVendorPeriod(periodStart: string, frequencyMonths: number, c
 }
 
 export function dateRange(start: string, end: string) {
+  if ((utcDate(end).getTime() - utcDate(start).getTime()) / 86400000 > 366) throw new Error("Service periods cannot exceed 366 days.");
   const days: string[] = [];
   for (let cursor = utcDate(start), last = utcDate(end); cursor <= last; cursor.setUTCDate(cursor.getUTCDate() + 1)) {
     days.push(isoDay(cursor));
@@ -69,6 +73,7 @@ export function vendorBillingAmounts({
   rateAmount: number;
 }): VendorBillingAmounts {
   if (!Number.isFinite(rateAmount) || rateAmount < 0) throw new Error("Rate amount must be zero or higher.");
+  if (![expectedUnits, presentUnits].every(value => Number.isFinite(value) && value >= 0)) throw new Error("Service units must be finite and non-negative.");
   const expected = attendanceRequired ? Math.max(0, expectedUnits) : 1;
   const present = attendanceRequired ? Math.min(expected, Math.max(0, presentUnits)) : 1;
   const absent = Math.max(0, expected - present);

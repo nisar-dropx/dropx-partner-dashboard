@@ -18,13 +18,15 @@ export default function VendorsPage({
     location_id?: string;
     designation?: string;
     section?: string;
+    vehicle?: string;
+    contract?: string;
   };
 }) {
   const allowedSections = new Set<VendorSection>(["overview", "register", "van", "security", "housekeeping", "pest", "contracts", "master"]);
   const requestedSection = searchParams?.section as VendorSection | undefined;
   const section: VendorSection = requestedSection && allowedSections.has(requestedSection) ? requestedSection : "overview";
   if (section !== "register") {
-    return <VendorLifecycleWorkspace section={section} errorMessage={searchParams?.error} notice={searchParams?.notice}/>;
+    return <VendorLifecycleWorkspace section={section} errorMessage={searchParams?.error} notice={searchParams?.notice} vehicleId={searchParams?.vehicle} contractId={searchParams?.contract}/>;
   }
   return (
     <FieldExecutivePageContent
