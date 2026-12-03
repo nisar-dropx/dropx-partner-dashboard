@@ -8,9 +8,10 @@ import { holdApprovers } from "./ops-pulse/salary-hold-policy";
 export async function workedIdTrainingRouting(
   company: string,
   stations: string[],
+  existingHierarchy?: Awaited<ReturnType<typeof loadPeopleOperationalHierarchy>>,
 ) {
   const [hierarchy, covers, links, profiles] = await Promise.all([
-    loadPeopleOperationalHierarchy(company, stations),
+    existingHierarchy || loadPeopleOperationalHierarchy(company, stations),
     loadActiveApprovalCovers(company, "worked_id_training"),
     readAllRows(
       supabaseAdmin!

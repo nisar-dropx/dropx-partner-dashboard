@@ -4,6 +4,7 @@ import { supabaseAdmin } from "@/lib/supabase-admin";
 import { loadWorkedIdReview } from "@/lib/worked-id-review-data";
 import { loadWorkedIdProviderActivity } from "@/lib/worked-id-provider-activity";
 import { loadWorkedIdPerformers } from "@/lib/worked-id-performer";
+import { workedIdReadBatches } from "@/lib/worked-id-read";
 import { workedIdMonth, workedIdErrorMessage } from "@/lib/worked-id-review";
 import { refreshWorkforcePayoutPublicationJobs } from "@/lib/workforce-payout-publication-refresh";
 import { workedIdTrainingRouting } from "@/lib/worked-id-training-routing";
@@ -69,9 +70,11 @@ export async function GET(req: Request) {
       if (!/^[0-9a-f-]{36}$/i.test(worker)) throw Error("Invalid associate.");
       if (p.get("mode") === "performer") {
         const date=p.get("date")||"";
+        const dates=p.has('dates')?[...new Set((p.get('dates')||'').split(','))]:undefined;
         if(stationIds.length!==1 || !/^\d{4}-\d{2}-\d{2}$/.test(date) || date<period.from || date>period.to) throw Error("Select one station and a date in this month.");
+        if(dates&&(!dates.length||dates.length>31||dates.some(d=>!/^\d{4}-\d{2}-\d{2}$/.test(d)||d<period.from||d>period.to)))throw Error('Select 1–31 dates in this month.');
         return Response.json(await loadWorkedIdPerformers(a.companyId!,stationIds[0],worker,date,a.userId,
-          a.hasAllLocationAccess||a.isMasterOwner||a.roleCode==='OWNER'?null:a.locationScopeIds),{headers});
+          a.hasAllLocationAccess||a.isMasterOwner||a.roleCode==='OWNER'?null:a.locationScopeIds,dates),{headers});
       }
       if (p.get("mode") === "evidence")
         return Response.json(
@@ -163,6 +166,7 @@ export async function POST(req: Request) {
         reason: e.reason,
         shares: e.shares || [],
         buddySourceId: e.buddySourceId,
+        sources: p.mode === 'assign_performer_batch' ? e.sources : undefined,
       };
       if (e.decision === "training") {
         const route = routing(e.stationId, a.userId);
@@ -195,7 +199,21 @@ export async function POST(req: Request) {
       clean.push(item);
     }
     let result;
-    if (p.mode === "assign_performer") {
+    if(p.mode==='assign_performer_batch'){
+      const sources=clean.flatMap(e=>e.sources||[]);
+      if(clean.some(e=>!['confirmed_work','worked'].includes(e.decision)||(e.decision==='worked'&&(!Array.isArray(e.sources)||!e.sources.length||e.sources.length>10))))throw Error('Choose a worker and source IDs for each date.');
+      if(sources.length){
+        const ids=[...new Set(sources.map(s=>s.id))];
+        const pages=await workedIdReadBatches(ids,100,async batch=>await supabaseAdmin!.from('cps_shipment_daily').select('id,station_code,work_date').eq('company_id',a.companyId!).in('id',batch));
+        const evidence={error:pages.find(p=>p.error)?.error,data:pages.flatMap(p=>p.data||[])};
+        if(evidence.error||evidence.data.length!==ids.length||clean.some(e=>(e.sources||[]).some((s:any)=>!evidence.data.some(r=>r.id===s.id&&r.work_date===e.date))))throw Error('Source delivery evidence changed. Refresh before saving.');
+        const codes=[...new Set(evidence.data.map(s=>s.station_code))];
+        const sourceStations=await supabaseAdmin.from('stations').select('id,station_code').eq('company_id',a.companyId!).in('station_code',codes);
+        if(sourceStations.error||new Set(sourceStations.data.map(s=>s.station_code)).size!==codes.length)throw Error('Source station unavailable.');
+        for(const st of sourceStations.data)await access(st.id,true,a);
+      }
+      result=await supabaseAdmin.rpc('assign_worked_id_performer_batch',{p_company:a.companyId,p_actor:a.userId,p_entries:clean});
+    }else if (p.mode === "assign_performer") {
       if(clean.length!==1 || !Array.isArray(p.sources) || p.sources.length<1 || p.sources.length>10) throw Error("Select one date and its source IDs.");
       const sourceRows=await supabaseAdmin.from('cps_shipment_daily').select('id,station_code').eq('company_id',a.companyId!).eq('work_date',clean[0].date).in('id',p.sources.map((s:any)=>s.id));
       if(sourceRows.error || sourceRows.data.length!==p.sources.length)throw Error('Source delivery evidence changed. Refresh before saving.');

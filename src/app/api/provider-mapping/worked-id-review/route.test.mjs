@@ -9,6 +9,7 @@ function route({allowed=true,failure=false}={}){
   '@/lib/worked-id-provider-activity':{loadWorkedIdProviderActivity:async(...args)=>{calls.push(args);if(failure)throw Error('Provider activity could not be loaded. Please retry.');return {rows:[]};}},
   '@/lib/worked-id-review-data':{loadWorkedIdReview:async(...args)=>{calls.push(args);return {rows:[]};}},
   '@/lib/supabase-admin':{supabaseAdmin:null},
+  '@/lib/worked-id-performer':{loadWorkedIdPerformers:async(...args)=>{calls.push(args);return {days:[]};}},
  };
  const m={exports:{}};new Function('require','exports','module',ts.transpileModule(readFileSync(new URL('./route.ts',import.meta.url),'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText)(key=>mocks[key]||{},m.exports,m);
  return {...m.exports,calls};
@@ -33,4 +34,12 @@ test('low delivery list and evidence use the same queue',async()=>{
 });
 test('cross-month batches are rejected before writes',async()=>{
  const r=route();const response=await r.POST(new Request('https://ops.dropxlogistics.com/api/provider-mapping/worked-id-review',{method:'POST',headers:{origin:'https://ops.dropxlogistics.com'},body:JSON.stringify({entries:[{date:'2026-11-30'},{date:'2026-12-01'}]})}));assert.match((await response.json()).error,/one payout month/);
+});
+
+test('multi-date worker picker binds one station and rejects dates outside month',async()=>{
+ const r=route();
+ let response=await r.GET(get({provider:'',worker:station,mode:'performer',date:'2026-11-20',dates:'2026-11-20,2026-11-21'}));
+ assert.equal(response.status,200);assert.deepEqual(r.calls[0].at(-1),['2026-11-20','2026-11-21']);
+ response=await r.GET(get({provider:'',worker:station,mode:'performer',date:'2026-11-20',dates:'2026-11-20,2026-12-01'}));
+ assert.equal(response.status,400);assert.equal(r.calls.length,1);
 });

@@ -2,6 +2,7 @@ import 'server-only';
 import { supabaseAdmin } from './supabase-admin';
 import { readAllRows } from './supabase-pagination';
 import { workedIdProviderDays } from './worked-id-provider-days';
+import { workedIdReadBatches } from './worked-id-read';
 
 export async function loadWorkedIdProviderActivity(company: string, stationId: string, providerId: string, from: string, to: string, allowedStationIds: string[] | null = [stationId]) {
   if (!supabaseAdmin) throw Error('Database unavailable. Please retry.');
@@ -31,7 +32,17 @@ export async function loadWorkedIdProviderActivity(company: string, stationId: s
     if(result.error) throw Error('Mapped associate details could not be verified. Please retry.');
     people.push(...result.data || []);
   }
-  const rows=workedIdProviderDays(from,to,activity.data || [],(mapping.data || []).map(m=>({...m,stationCode:stationNames.get(m.station_id)})),people);
+  const identities=[...new Set(people.flatMap(w=>[w.id,w.source_profile_id].filter(Boolean)))];
+  const punchResults=await workedIdReadBatches(identities,40,async batch=>{
+    const ids=batch.join(',');
+    const result=await readAllRows(db.from('attendance_punches')
+      .select('id,account_id,employee_id,contractor_id,field_executive_id,punch_date,punch_time,location_id')
+      .eq('company_id',company).eq('source','biometric').gte('punch_date',from).lte('punch_date',to)
+      .or(['account_id','employee_id','contractor_id','field_executive_id'].map(k=>`${k}.in.(${ids})`).join(',')).order('id'));
+    if(result.error)throw Error('Biometric evidence could not be checked. Please retry.');
+    return result.data || [];
+  });
+  const rows=workedIdProviderDays(from,to,activity.data || [],(mapping.data || []).map(m=>({...m,stationCode:stationNames.get(m.station_id)})),people,punchResults.flat(),stationNames);
   // Direct workforce pay may supplement the provider mapping. Read only this
   // station's effective allocations; no payroll calculations are needed here.
   const workerIds=[...new Set(people.map(w=>w.id))];

@@ -18,6 +18,7 @@ import styles from "./worked-id-review.module.css";
 import { workedIdRequest } from "@/lib/worked-id-request";
 import { WorkedIdProviderActivity } from "./worked-id-provider-activity";
 import { WorkedIdPerformer } from "./worked-id-performer";
+import { WorkedIdBulkPerformer } from "./worked-id-bulk-performer";
 type Location = {
   id: string;
   station_code: string;
@@ -85,6 +86,7 @@ export function WorkedIdReview({
   dailyUsage?: boolean;
 }) {
   const request = useRef(0),
+    listAbort = useRef<AbortController | null>(null),
     payRequest = useRef(0),
     dialog = useRef<HTMLElement>(null);
   const [month, setMonth] = useState(initialMonth),
@@ -117,6 +119,8 @@ export function WorkedIdReview({
   const allIds = locations.map((l) => l.id).join(",");
   async function load() {
     const id = ++request.current;
+    listAbort.current?.abort();
+    const controller=new AbortController();listAbort.current=controller;
     setLoading(true);
     setError("");
     try {
@@ -126,7 +130,7 @@ export function WorkedIdReview({
       }
       const body = await workedIdRequest(
           `/api/provider-mapping/worked-id-review?${new URLSearchParams({ stations: allIds, month, scope: reviewScope })}`,
-          { cache: "no-store" },
+          { cache: "no-store", signal:controller.signal },
         );
       if (id !== request.current) return;
 
@@ -145,6 +149,7 @@ export function WorkedIdReview({
     setDrafts([]);
     setVisibilityRows([]);
     void load();
+    return ()=>{request.current++;listAbort.current?.abort();};
   }, [month, allIds, gapView]);
   const currentLocations = new Map(
     locations.map((location) => [location.id, location]),
@@ -583,7 +588,7 @@ export function WorkedIdReview({
   }
   return (
     <div className={`${styles.review} ${dailyUsage ? styles.daily : ""}`}>
-      <PeopleOwnershipRefresh paused={saving || drafts.length > 0 || visibilityRows.length > 0} />
+      <PeopleOwnershipRefresh paused={loading || saving || drafts.length > 0 || visibilityRows.length > 0} />
       {!dailyUsage && <div className={styles.tabs} aria-label="Attendance and delivery checks">
         {[["punch_without_delivery", "Punch · no deliveries"], ["delivery_without_punch", "Deliveries · no punch"], ["low_delivery", "Low deliveries · below 15"]].map(([key, label]) => (
           <button key={key} aria-pressed={gapView === key} disabled={saving} onClick={() => {
@@ -1112,6 +1117,7 @@ export function WorkedIdReview({
                   </div>
                 </section>
               )}
+              {deliveryReview && drafts.filter(d=>d.enabled&&d.row.ownDeliveries>0).length>1 && <WorkedIdBulkPerformer key={drafts.filter(d=>d.enabled).map(d=>d.row.key).join(',')} rows={drafts.filter(d=>d.enabled&&d.row.ownDeliveries>0).map(d=>d.row)} month={month} onBusy={setSaving} disabled={!canEdit||saving||!evidenceReady} onSaved={message=>{setNotice(message);close();void load();}}/>}
               {drafts.map((d, i) => {
                 const r = d.row,
                   dayPay = (pay || []).filter(

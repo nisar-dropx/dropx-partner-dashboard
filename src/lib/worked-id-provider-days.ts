@@ -1,4 +1,4 @@
-export function workedIdProviderDays(from: string, to: string, shipments: any[], mappings: any[], people: any[]) {
+export function workedIdProviderDays(from: string, to: string, shipments: any[], mappings: any[], people: any[], punches: any[] = [], visibleStations: Map<string,string> = new Map()) {
   const first = (x: any) => Array.isArray(x) ? x[0] : x;
   const workers = new Map<string, any>();
   for (const w of people) for (const id of [w.id, w.source_profile_id].filter(Boolean)) workers.set(id, w);
@@ -12,7 +12,14 @@ export function workedIdProviderDays(from: string, to: string, shipments: any[],
         rates: (method?.payment_method_components || []).filter((c: any) => c.is_active).map((c: any) => ({ code: c.component_code, label: c.label || c.component_code, schedule: c.pay_schedule, value: m.payment_values?.[c.component_code] ?? null })),
         threshold: Boolean(m.production_threshold_config?.enabled) };
     });
-    rows.push({ date, stationBreakdown:[...new Set(source.map(s=>s.station_code).filter(Boolean))].map(code=>({station:code,deliveries:source.filter(s=>s.station_code===code).reduce((n,s)=>n+Number(s.total_delivery||0),0)})), deliveries: source.length ? source.reduce((n,s) => n + Number(s.total_delivery || 0),0) : null,
+    const attendance = [...new Set(plans.map(p=>p.workerId).filter(Boolean))].map(workerId=>{
+      const w=workers.get(workerId);
+      const events=[...new Map(punches.filter(p=>p.punch_date===date && workers.get(p.account_id||p.field_executive_id||p.contractor_id||p.employee_id)?.id===workerId).map(p=>[p.id,p])).values()];
+      return {workerId,name:w?.full_name||'',dropxId:w?.dropx_id||'',count:events.length,
+        events:events.filter(p=>visibleStations.has(p.location_id)).map(p=>({time:p.punch_time,station:visibleStations.get(p.location_id)})).sort((a,b)=>String(a.time).localeCompare(String(b.time))),
+        elsewhere:events.filter(p=>!visibleStations.has(p.location_id)).length};
+    });
+    rows.push({ date, attendance, stationBreakdown:[...new Set(source.map(s=>s.station_code).filter(Boolean))].map(code=>({station:code,deliveries:source.filter(s=>s.station_code===code).reduce((n,s)=>n+Number(s.total_delivery||0),0)})), deliveries: source.length ? source.reduce((n,s) => n + Number(s.total_delivery || 0),0) : null,
       returns: source.length ? source.reduce((n,s) => n + Number(s.c_return || 0),0) : null,
       mfn: source.length ? source.reduce((n,s) => n + Number(s.mfn || 0),0) : null,
       plans, conflict: new Set(plans.map(p => p.workerId).filter(Boolean)).size > 1 });

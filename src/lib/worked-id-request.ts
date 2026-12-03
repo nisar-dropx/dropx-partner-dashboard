@@ -4,7 +4,8 @@ export async function workedIdRequest(url: string, init: RequestInit = {}, fetch
   const uncertain = "The save response could not be confirmed. Your entries are still here. Close and refresh to check Final updates before retrying.";
   let response: Response;
   try {
-    response = await fetcher(url, { ...init, signal: AbortSignal.timeout(writing ? 315000 : 120000) });
+    const timeout = AbortSignal.timeout(writing ? 315000 : 120000);
+    response = await fetcher(url, { ...init, signal: init.signal ? AbortSignal.any([init.signal,timeout]) : timeout });
   } catch {
     throw Error(writing ? uncertain : "The request could not finish. Check your connection and retry.");
   }
@@ -20,7 +21,8 @@ export async function workedIdRequest(url: string, init: RequestInit = {}, fetch
     throw Error(message);
   }
   const performerEvidence = Array.isArray(body?.candidates) && Array.isArray(body?.sources) && typeof body?.date === "string" && typeof body?.ownerId === "string";
-  if (!body || typeof body !== "object" || (writing && !body.validated && !body.review) || (!writing && !Array.isArray(body.rows) && !Array.isArray(body.pay) && !performerEvidence))
+  const performerDays=Array.isArray(body?.days)&&body.days.length>0&&body.days.every((d:any)=>Array.isArray(d.candidates)&&Array.isArray(d.sources)&&typeof d.date==='string'&&typeof d.ownerId==='string');
+  if (!body || typeof body !== "object" || (writing && !body.validated && !body.review) || (!writing && !Array.isArray(body.rows) && !Array.isArray(body.pay) && !performerEvidence && !performerDays))
     throw Error(writing ? uncertain : "The server returned incomplete data. Please retry.");
   return body;
 }

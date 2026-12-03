@@ -20,3 +20,13 @@ test('valid empty reports and committed saves with refresh warnings are successf
   assert.deepEqual(await request(Response.json({rows:[]})), {rows:[]});
   assert.equal((await request(Response.json({review:{},message:'Saved. Refresh pending.'}), {method:'POST'})).message, 'Saved. Refresh pending.');
 });
+
+test('bulk performer evidence requires complete dated results', async()=>{
+ const day={date:'2026-11-20',ownerId:'owner',candidates:[],sources:[]};
+ assert.deepEqual((await request(Response.json({days:[day]}))).days,[day]);
+ for(const days of [[],[{}],[day,{date:'2026-11-21'}]])await assert.rejects(request(Response.json({days})),/incomplete/);
+});
+test('superseded reads propagate cancellation to the fetch',async()=>{
+ const controller=new AbortController();controller.abort();
+ await assert.rejects(workedIdRequest('/review',{signal:controller.signal},async(_url,init)=>{assert.equal(init.signal.aborted,true);throw Error('aborted');}),/retry/);
+});

@@ -47,5 +47,35 @@ export async function testPerformer(db,{id,company,station,worker,owner,actor,so
  await db.query('select save_worked_delivery_review_batch($1,$2,$3)',[company,actor,JSON.stringify([{workerId:worker,stationId:station,date:mixDate,version:0,decision:'worked',reason:'Verified own and borrowed ID work despite missed punches',shares:[{source_shipment_id:mixSource,source_counts:mixCounts,quantities:mixCounts,owner_worked:false}]}])]);
  assert.equal((await db.query('select count(*) n from workforce_payout_attendance_facts where workforce_id=$1 and punch_date=$2',[worker,mixDate])).rows[0].n,1,'Own and borrowed work count one attendance day');
  assert.equal(Number((await db.query('select sum(total_delivery) n from workforce_payout_shipment_facts where work_date=$1',[mixDate])).rows[0].n),105);
+
+ const multiSql=readFileSync('supabase/migrations/20261203104630_worked_id_performer_batch.sql','utf8');await db.exec(multiSql);await db.exec(multiSql);
+ const multi=(entries)=>db.query('select assign_worked_id_performer_batch($1,$2,$3) result',[company,actor,JSON.stringify(entries)]);
+ const entries=[];
+ for(const [i,day] of [20,21].entries()){
+  await db.query("insert into cps_shipment_daily select (jsonb_populate_record(null::cps_shipment_daily,to_jsonb(s)||jsonb_build_object('id',$1::uuid,'work_date',$2::date,'provider_employee_id','OWNER'))).* from cps_shipment_daily s where id=$3",[id(2800+i),'2026-11-'+day,source]);
+  entries.push({workerId:owner,stationId:station,date:'2026-11-'+day,version:0,decision:'confirmed_work',reason:'Verified mapped associate worked on selected dates'});
+ }
+ await assert.rejects(multi([entries[0],{...entries[1],version:99}]));
+ assert.equal(Number((await db.query("select count(*) n from workforce_payout_attendance_facts where workforce_id=$1 and punch_date in ('2026-11-20','2026-11-21')",[owner])).rows[0].n),0,'A later invalid date rolls back earlier attendance');
+ await multi(entries);
+ assert.equal(Number((await db.query("select count(*) n from workforce_payout_attendance_facts where workforce_id=$1 and punch_date in ('2026-11-20','2026-11-21')",[owner])).rows[0].n),2,'One attendance day per confirmed date');
+ await assert.rejects(multi([entries[0],entries[0]]),/only once per date/);
+ await assert.rejects(multi([entries[0],{...entries[1],date:'2026-12-01'}]),/one payout month/);
+ const transfers=[];
+ for(const [i,day] of [22,23].entries()){
+  const sid=id(2810+i),d='2026-11-'+day;
+  await db.query("insert into cps_shipment_daily select (jsonb_populate_record(null::cps_shipment_daily,to_jsonb(s)||jsonb_build_object('id',$1::uuid,'work_date',$2::date,'provider_employee_id','OWNER'))).* from cps_shipment_daily s where id=$3",[sid,d,source]);
+  const c=(await db.query('select worked_id_counts(to_jsonb(s)) c from cps_shipment_daily s where id=$1',[sid])).rows[0].c;
+  transfers.push({workerId:worker,stationId:station,date:d,version:0,decision:'worked',reason:'Verified actual worker across selected dates',sources:[{id:sid,counts:c,ownerWorked:false}]});
+ }
+ const before=Number((await db.query("select sum(total_delivery) n from workforce_payout_shipment_facts where work_date in ('2026-11-22','2026-11-23')")).rows[0].n);
+ await assert.rejects(multi([transfers[0],{...transfers[1],version:99}]));
+ assert.equal(Number((await db.query("select count(*) n from workforce_payout_attendance_facts where workforce_id=$1 and punch_date in ('2026-11-22','2026-11-23')",[worker])).rows[0].n),0,'Failed reassignment batch creates no partial attendance');
+ await multi(transfers);
+ assert.equal(Number((await db.query("select sum(total_delivery) n from workforce_payout_shipment_facts where work_date in ('2026-11-22','2026-11-23')")).rows[0].n),before,'Bulk reassignment conserves delivery totals');
+ assert.equal(Number((await db.query("select count(*) n from workforce_payout_attendance_facts where workforce_id=$1 and punch_date in ('2026-11-22','2026-11-23')",[worker])).rows[0].n),2);
+ assert.equal((await db.query("select has_function_privilege('authenticated','assign_worked_id_performer_batch(uuid,uuid,jsonb)','EXECUTE') ok")).rows[0].ok,false);
+ console.log('Bulk actual-worker updates: atomic rollback, selected dates, conservation, unique attendance, month bounds and service-only access passed.');
+
  console.log('Performer assignment: dated X → Y report, parent/XPT, existing own deliveries, single attendance, source conservation, stale counts and reopen passed.');
 }
