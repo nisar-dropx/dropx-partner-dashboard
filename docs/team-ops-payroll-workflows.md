@@ -535,6 +535,18 @@ shared table, function or status value must be checked in both repos.
 
 ## Recovery save timeout and payment locks — 3 December 2026
 
+Routine recovery no longer needs a second approval solely because an allocated person
+is inactive or has left. The save must still pass station/period eligibility, unpaid
+available balance, allocation amounts and processing-payment locks. Deposit evidence,
+source changes and explicitly returned/review-required cases retain their own checks.
+Migration `20261203082549_loss_unpaid_balance_without_departure_review.sql` removes
+only that last employment-status approval gate. Its service-only reconciliation RPC
+previews/releases unchanged saved full-debit proposals with the legacy generic
+eligibility note, preserving amounts, month, recovery keys and audit history.
+Releasing an old proposal authorizes its existing plan; it does not debit payroll.
+Plans without enough unpaid pay remain outstanding under the payroll engine's caps.
+Changed source, closed periods and in-flight payments are not released by that RPC.
+
 The recovery directory scopes former People payroll checks to the selected station before
 calculating payable. Each save loads its station directory once for the complete split,
 preserving linked-station scope, role exclusions and all existing amount/eligibility checks.
