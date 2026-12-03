@@ -128,7 +128,7 @@ test("a store without a group is reported as a failure, not silently skipped", a
   assert.match(r.failed[0], /no WhatsApp group/);
 });
 
-test("stow pendency waits for an IRT refresh after the SLA, then fires once", async () => {
+test("stow pendency waits for an IRT refresh after the SLA, then lists it again every hour while pending", async () => {
   let rows = [stowRow(700)];
   const { deps, calls } = harness({ snapFor: () => snapshot({ shipments: rows }) });
   const state = emptyState();
@@ -142,8 +142,37 @@ test("stow pendency waits for an IRT refresh after the SLA, then fires once", as
   assert.deepEqual(r2.sent, ["stow/TCD4 x1"]);
   assert.ok(state.sent["stow|HCI2_TCD4_aaaa1111"]);
   assert.equal(state.lastPollAt, t);
+  // Next hour: still pending and already posted -> it is listed again (same IRT numbers, no new batch needed).
   const r3 = await runTick({ nowMs: IST("2026-12-03T11:05:00"), stores, state, deps, opts: live, log: () => {} });
-  assert.equal(r3.sent.length, 0);
+  assert.deepEqual(r3.sent, ["stow/TCD4 x1"]);
+  assert.equal(calls.sent.length, 2);
+  assert.notEqual(calls.sent[0].clientRef, calls.sent[1].clientRef); // a new hour is a new message for the bot
+  // Once the units are stowed it drops out of the list.
+  rows = [stowRow(800)];
+  const r4 = await runTick({ nowMs: IST("2026-12-03T12:05:00"), stores, state, deps, opts: live, log: () => {} });
+  assert.deepEqual(r4.sent, []);
+  assert.equal(calls.sent.length, 2);
+});
+
+test("an already-posted shipment is listed again even when the IRT has not refreshed since", async () => {
+  const { deps, calls } = harness({ snapFor: () => snapshot({ shipments: [stowRow(700)] }) });
+  const state = emptyState();
+  state.sent["stow|HCI2_TCD4_aaaa1111"] = { type: "irt_stow_pendency", store: "TCD4", at: IST("2026-12-03T09:00:00") };
+  const r = await runTick({ nowMs: IST("2026-12-03T10:05:00"), stores, state, deps, opts: live, log: () => {} });
+  assert.deepEqual(r.sent, ["stow/TCD4 x1"]);
+  assert.match(calls.sent[0].caption, /1 shipment past SLA/);
+});
+
+test("STOW_REPEAT off: each shipment is posted only once", async () => {
+  let rows = [stowRow(700)];
+  const { deps, calls } = harness({ snapFor: () => snapshot({ shipments: rows }) });
+  const state = emptyState();
+  const once = { ...live, repeatPending: false };
+  await runTick({ nowMs: IST("2026-12-03T08:40:00"), stores, state, deps, opts: once, log: () => {} });
+  rows = [stowRow(710)];
+  await runTick({ nowMs: IST("2026-12-03T10:05:00"), stores, state, deps, opts: once, log: () => {} });
+  const r = await runTick({ nowMs: IST("2026-12-03T11:05:00"), stores, state, deps, opts: once, log: () => {} });
+  assert.equal(r.sent.length, 0);
   assert.equal(calls.sent.length, 1);
 });
 
@@ -163,7 +192,7 @@ test("a refresh published before the SLA does not confirm the breach", async () 
   assert.equal(calls.sent.length, 1);
 });
 
-test("many shipments past SLA are sent in several messages (5 each) and never repeated", async () => {
+test("many shipments past SLA are sent in several messages (5 each), none twice within one poll", async () => {
   let rows = batch(700, "HCI2_TCD4_many000");
   const { deps, calls } = harness({ snapFor: () => snapshot({ shipments: rows }) });
   const state = emptyState();
@@ -173,8 +202,9 @@ test("many shipments past SLA are sent in several messages (5 each) and never re
   assert.deepEqual(r.sent, ["stow/TCD4 x5", "stow/TCD4 x2"]);
   assert.equal(Object.keys(state.sent).filter((k) => k.startsWith("stow|")).length, 7);
   const r2 = await runTick({ nowMs: IST("2026-12-03T11:05:00"), stores, state, deps, opts: live, log: () => {} });
-  assert.equal(r2.sent.length, 0);
-  assert.equal(calls.sent.length, 2);
+  // The next hourly poll lists all 7 again (5 + 2), each shipment once per poll.
+  assert.deepEqual(r2.sent, ["stow/TCD4 x5", "stow/TCD4 x2"]);
+  assert.equal(calls.sent.length, 4);
 });
 
 test("preview shows stow cards from the saved watch, in pages, and never moves the watch", async () => {

@@ -39,6 +39,7 @@ export const DEFAULT_OPTS = Object.freeze({
   stationMap: {},
   fallbackGroup: "",
   pollMinute: 5, // stow poll runs once an hour at this minute (IST)
+  repeatPending: true, // every poll lists all shipments still past SLA, even ones posted before
   catchUpMin: 60,
   maxLateMin: 0, // 0 = off; stow alerts are already gated on IRT data confirmed after each SLA
   minPending: 1,
@@ -253,7 +254,9 @@ export async function runTick({ nowMs, stores, state, deps, opts: o = {}, log = 
         try {
           built = buildStowPendency(snap, {
             nowMs,
-            sent: (ref) => sentNow.has(ref) || hasSent(state, stowKey(ref)),
+            // repeatPending: list every shipment still past SLA each hour, even if already posted.
+            sent: (ref) => sentNow.has(ref) || (!opts.repeatPending && hasSent(state, stowKey(ref))),
+            announced: (ref) => hasSent(state, stowKey(ref)),
             watch,
             maxLateMin: opts.maxLateMin,
             minPending: opts.minPending,
@@ -269,8 +272,11 @@ export async function runTick({ nowMs, stores, state, deps, opts: o = {}, log = 
           if (built.status === "retry") result.failed.push(`${label}: ${built.reason}`);
           break;
         }
+        // The same list is posted again every hour, so the hour slot is part of the refs: a retry inside one slot
+        // can never double-post, while the next hour is a new message.
+        const slot = opts.repeatPending ? `-h${Math.floor((nowMs + 330 * 60_000) / 3_600_000)}` : "";
         const refsKey = hash([...built.refs].sort().join(","));
-        const r = await deliver({ built, store, dedupeKey: `stow|${store}|${refsKey}`, clientRef: `irt-stow-${store}-${refsKey}` });
+        const r = await deliver({ built, store, dedupeKey: `stow|${store}|${refsKey}${slot}`, clientRef: `irt-stow-${store}-${refsKey}${slot}` });
         log(`[irt] ${label}: ${r.outcome} (${built.refs.length} shipment${built.refs.length === 1 ? "" : "s"})${r.reason ? ` - ${r.reason}` : ""}`);
         if (r.outcome === "sent" || r.outcome === "preview") {
           built.refs.forEach((ref) => sentNow.add(ref));

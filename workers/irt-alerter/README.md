@@ -9,7 +9,7 @@ dashboard (Dark Store → IRT).
 | Recon Status | 06:00 daily | always |
 | Action Needed | 06:30 daily | only if high-value pending ACKs exist |
 | IOL Ageing | 07:00 daily | always |
-| Stow Pendency | poll every 30 min, 24/7 | a shipment passed its SLA with units still pending (once per shipment) |
+| Stow Pendency | poll hourly at :05, 24/7 | every hour, lists all shipments past SLA with units still pending, including ones already posted (STOW_REPEAT=0 = once per shipment) |
 
 SLA: Frozen (FC `HCI3*`) 60 min. Everything else is treated as Dry Grocery: 4 h up to 1,500 units, +1 h per extra 650
 units, pro-rata. FNV cannot be identified from IRT data and is skipped. The clock starts at the shipment's `received_on`.

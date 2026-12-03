@@ -1,5 +1,6 @@
 /**
- * Alert 2 - Stow Pendency. Polled hourly (:05 IST, 24/7). Fires once per shipment.
+ * Alert 2 - Stow Pendency. Polled hourly (:05 IST, 24/7). Each poll lists EVERY shipment still past its SLA with units
+ * pending, including ones already posted on an earlier poll (STOW_REPEAT=0 restores once-per-shipment).
  *
  * The SLA is judged on the wall clock, but the IRT numbers lag it by hours (they refresh in batches). So a shipment
  * is only alerted from numbers that were first seen AFTER its SLA time: the batch carrying them was published after
@@ -59,13 +60,14 @@ export function confirmedAfterSla(d, watch) {
 }
 
 /**
- * @param opts.sent          (ref) => boolean, true if already alerted
+ * @param opts.sent          (ref) => boolean, true to leave the shipment out (already listed in this run, or once-only mode)
+ * @param opts.announced     (ref) => boolean, true if it was alerted on an earlier poll (counts as confirmed)
  * @param opts.watch         {changedAt, prevSeenAt} from touchStowWatch / peekStowWatch (required to alert)
  * @param opts.maxLateMin    optional: ignore breaches older than this (0 = off)
  */
 export function buildStowPendency(
   snap,
-  { nowMs, sent, watch, maxLateMin = 0, minPending = 1, extraShipments = [], cfg = SLA_DEFAULTS },
+  { nowMs, sent, announced = () => false, watch, maxLateMin = 0, minPending = 1, extraShipments = [], cfg = SLA_DEFAULTS },
 ) {
   const { store } = snap;
   if (!snap.shipments) return { status: "retry", reason: `shipments unavailable (${snap.errors?.shipments ?? "not fetched"})` };
@@ -80,7 +82,8 @@ export function buildStowPendency(
   );
   if (!breached.length) return { status: "skip", reason: "no shipment past its SLA with pending units" };
 
-  const due = breached.filter((d) => confirmedAfterSla(d, watch));
+  // A shipment that was already announced was confirmed back then, so it stays listed while units are pending.
+  const due = breached.filter((d) => announced(d.shipment.refId) || confirmedAfterSla(d, watch));
   if (!due.length) {
     const since = watch ? `IRT numbers last changed ${fmtIstClock(watch.changedAt)} IST` : "no IRT history yet";
     return {
@@ -128,7 +131,7 @@ export function buildStowPendency(
       groups,
       moreCount: due.length - shown.length,
       escalate: `Escalate immediately – ${breachedLabels.join(", ")} SLA breached.`,
-      dataAsOf: `${fmtIstClock(watch.changedAt)} IST`,
+      dataAsOf: watch ? `${fmtIstClock(watch.changedAt)} IST` : undefined,
     },
   };
 }
