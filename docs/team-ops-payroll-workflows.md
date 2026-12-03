@@ -1,5 +1,14 @@
 ## Worked ID review: dated pickers and imported attendance — 3 December 2026
 
+The user's later November instruction overrides imported attendance for DropX
+company `43866344-b550-4e8a-9a2d-9d23f3d8a997`, 1–30 November 2026 only.
+`20261203144122_exclude_november_manual_attendance.sql` retains the original uploads
+but excludes them from reviewed payout inputs and Worked ID import-conflict guards.
+Biometric facts and confirmed review decisions remain authoritative. Other months
+and tenants are unchanged; undated totals crossing this boundary must be split.
+The private policy table records the reason. Existing payroll/bank locks remain.
+Regression: `scripts/test-worked-id-manual-exclusion.mjs`, included in Worked ID tests.
+
 Review pickers show DropX ID, workforce name and provider ID. Selected alternative
 IDs remain visible, and common-date choices keep distinct dated owners separate.
 Mapped-worker confirmation shows the existing worker immediately and loads change

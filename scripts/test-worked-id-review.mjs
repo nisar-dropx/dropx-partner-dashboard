@@ -315,4 +315,6 @@ const {testPerformer}=await import('./test-worked-id-performer.mjs');
 await testPerformer(db,{id,company,station,worker,owner,actor,source});
 const {testImportedAttendance}=await import('./test-worked-id-imported-attendance.mjs');
 await testImportedAttendance(db,{id,company,station,owner,actor,source});
+const {testManualExclusion}=await import('./test-worked-id-manual-exclusion.mjs');
+await testManualExclusion(db,{id,company,station,owner,actor,source});
 await db.close();
