@@ -59,3 +59,15 @@ test('NL and SLP multiple/all periods cannot close a batch of periods',()=>{
    assert.ok(html.includes(encodeURIComponent(month)),'Station back link retains all selected months');
  }
 });
+
+const {LossMonthTag}=compile('src/components/loss-case-row.tsx',{
+ './nl-loss.module.css':{__esModule:true,default:styles},'./loss-shipment-history':{LossShipmentHistory:()=>null,lossUpdateTime:v=>v}
+});
+test('compact month tag distinguishes prior loss without a long visible date',()=>{
+ const old=renderToStaticMarkup(React.createElement(LossMonthTag,{month:'2026-09',latestMonth:'2026-11',period:'Sep-Oct'}));
+ assert.match(old,/earlierLossMonth/);assert.match(old,/>Sep ’26</);
+ assert.match(old,/Original loss month: September 2026/);assert.match(old,/Source period: Sep-Oct/);
+ const current=renderToStaticMarkup(React.createElement(LossMonthTag,{month:'2026-11',latestMonth:'2026-11'}));
+ assert.doesNotMatch(current,/earlierLossMonth/);assert.match(current,/>Nov ’26</);
+ assert.equal(renderToStaticMarkup(React.createElement(LossMonthTag,{month:'invalid'})),'');
+});

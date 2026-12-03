@@ -228,6 +228,7 @@ export function NlLiveReport({
                 key={[viewKey, v.month, v.station, v.reason].join(":")}
                 stageView={isFinal ? "final" : "initial"}
                 month={v.month}
+                latestMonth={v.latestMonth}
                 cases={v.cases}
                 window={v.window}
                 initialPhase={v.phase}

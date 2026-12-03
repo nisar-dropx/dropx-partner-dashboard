@@ -60,7 +60,7 @@ export function NlLossCases({
   canEdit,
   canRecovered = false,
   canApprove = false,
-  showPeriod = false,
+  showPeriod = false, latestMonth,
   initialStatus = "pending",
   showRedisputeBreakdown = false,
 }: {
@@ -72,7 +72,7 @@ export function NlLossCases({
   canRecovered?: boolean;
   /** SLP / Loss Recovery Master may final-approve a proposed plan. */
   canApprove?: boolean;
-  showPeriod?: boolean;
+  showPeriod?: boolean; latestMonth?: string;
   initialStatus?: string;
   showRedisputeBreakdown?: boolean;
 }) {
@@ -147,12 +147,12 @@ export function NlLossCases({
           />
         </div>
       </div>
-      <LossCaseColumns/>
+      <LossCaseColumns showLossMonth/>
       <div className={styles.cases}>
         {current.map((c) => (
           <article key={`${c.month}:${c.case_key}`} className={styles.case}>
             <LossCaseRow station={c.station_code} tid={c.details.tid || c.case_key} approximate={!c.details.tid || c.details.tid_approximate}
-              reason={[showPeriod?c.details.period||c.month:"",c.details.category||"Unspecified reason",c.details.sub_category].filter(Boolean).join(" · ")}
+              lossMonth={c.month} latestMonth={latestMonth} lossPeriod={c.details.period||undefined} reason={[c.details.category||"Unspecified reason",c.details.sub_category].filter(Boolean).join(" · ")}
               value={money(c.amount)} date={(redisputeOf(c)?c.redispute?.updated_at:c.recovery?.updated_at)||undefined} updatedBy={(redisputeOf(c)?c.redispute?.updated_by_name:c.recovery?.updated_by_name)||undefined} historyCase={{month:c.month,caseKey:c.case_key}} open={active === c.month+":"+c.case_key}
               onTrack={() => setTracking({id:c.details.tid!,station:c.station_code})} onToggle={() => setActive(active===c.month+":"+c.case_key?null:c.month+":"+c.case_key)}
               status={<span className={showRedisputeBreakdown&&redisputeOf(c)?styles.done:caseUpdated(c)?styles.done:styles.pending}>{c.period_closed?"Closed · ":""}{showRedisputeBreakdown&&redisputeOf(c)?`Redispute · ${redisputeStatus({enabled:!!c.redispute?.enabled,workflow_status:c.redispute?.workflow_status||undefined,followup_status:c.redispute?.followup_status||"legacy"})}`:recoveryNeedsReview(c)?"Review needed":caseUpdated(c)?"Details updated":"Pending update"}{c.recovery&&!c.recovery.is_deleted?" · "+c.recovery.outcome_label:""}</span>}/>

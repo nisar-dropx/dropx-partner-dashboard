@@ -211,6 +211,7 @@ export function NlLossReport({
           key={[v.kind, v.month, v.station, v.reason, v.phase].join(":")}
           initialStatus={v.phase}
           cases={v.cases}
+          latestMonth={v.latestMonth}
           outcomes={v.outcomes}
           settings={v.settings}
           canEdit={v.canEdit}

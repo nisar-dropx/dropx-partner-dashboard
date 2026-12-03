@@ -369,6 +369,7 @@ export async function loadRecoveryView(
     ready,
     settings,
     month,
+    latestMonth: all.map(r=>r.month).sort().at(-1),
     periodOptions,
     periodParam: slp ? ("period" as const) : ("month" as const),
     cluster,

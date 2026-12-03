@@ -89,7 +89,7 @@ const actionLabel: Record<string, string> = {
 };
 
 export function NlLiveCases({
-  month,
+  month, latestMonth,
   stageView = "initial",
   cases,
   window,
@@ -100,7 +100,7 @@ export function NlLiveCases({
   outcomes, settings, canRecovered,
   showRedisputeBreakdown = false,
 }: {
-  month: string;
+  month: string; latestMonth?: string;
   stageView?: "initial" | "final";
   cases: LiveCase[];
   window: LiveWindow;
@@ -249,13 +249,13 @@ export function NlLiveCases({
           </button>
         ))}
       </div>
-      <LossCaseColumns/>
+      <LossCaseColumns showLossMonth={stageView === "final"}/>
       <div className={styles.cases}>
         {current.map(({ c, phase }) => {
           return (
             <article key={`${c.month}|${c.case_key}`} className={styles.case}>
               <LossCaseRow station={c.station_code} tid={c.details.tid || c.case_key} approximate={!c.details.tid || c.details.tid_approximate}
-                reason={[...(stageView === "final" ? [`Loss month: ${c.month}`] : []),c.details.category || "Unspecified reason", c.details.sub_category].filter(Boolean).join(" · ")} value={money(c.amount)} date={(redisputeOf(c) ? c.redispute?.updated_at : c.recovery?.updated_at || c.request?.updated_at) || undefined} updatedBy={(redisputeOf(c) ? c.redispute?.updated_by_name : c.recovery?.updated_at ? c.recovery.updated_by_name : c.request?.updated_by_name) || undefined} historyCase={{month:c.month,caseKey:c.case_key}}
+                lossMonth={stageView === "final" ? c.month : undefined} latestMonth={latestMonth} reason={[c.details.category || "Unspecified reason", c.details.sub_category].filter(Boolean).join(" · ")} value={money(c.amount)} date={(redisputeOf(c) ? c.redispute?.updated_at : c.recovery?.updated_at || c.request?.updated_at) || undefined} updatedBy={(redisputeOf(c) ? c.redispute?.updated_by_name : c.recovery?.updated_at ? c.recovery.updated_by_name : c.request?.updated_by_name) || undefined} historyCase={{month:c.month,caseKey:c.case_key}}
                 open={active === `${c.month}|${c.case_key}`} onTrack={() => setTracking({id:c.details.tid!,station:c.station_code})} onToggle={() => setActive(active===`${c.month}|${c.case_key}`?null:`${c.month}|${c.case_key}`)}
                 status={<>{c.period_closed ? <span className={styles.badge}>Closed · read-only</span> : null}<span className={`${styles.badge} ${styles[phase.tone]}`}>{phase.label}</span>{showRedisputeBreakdown && redisputeOf(c) ? <span className={styles.done}>Redispute · {redisputeStatus({enabled:!!c.redispute?.enabled,workflow_status:c.redispute?.workflow_status||undefined,followup_status:c.redispute?.followup_status||"legacy"})}</span> : c.recoverable ? <span className={!caseUpdated(c)?styles.pending:styles.done}>{recoveryNeedsReview(c)?"Review needed":!caseUpdated(c)?"Pending update":"Details updated"}</span>:null}{c.request && (["draft","returned"].includes(c.request.status) || requestSent(c.request,c.details.extra?.current_sla_stage))?<span className={`${styles.badge} ${styles[REQUEST_STATUS[filedInCloak(c.request,likeOf(c))?"filed":c.request.status].tone]}`}>{REQUEST_STATUS[filedInCloak(c.request,likeOf(c))?"filed":c.request.status].label}</span>:null}</>}/>
               {c.redispute?.workflow_status==='lost'?<div className={styles.hint}><strong>{c.month} loss · redispute rejected</strong> · NL recovery: {c.redispute.recovery_cycle_month||'Awaiting open NL period'}{c.redispute.final_note?<span> · {c.redispute.outcome_on}: {c.redispute.final_note}</span>:null}</div>:null}
