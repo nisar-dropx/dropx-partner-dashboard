@@ -1,0 +1,32 @@
+import test from 'node:test';import assert from 'node:assert/strict';import {readFileSync} from 'node:fs';import ts from 'typescript';
+import {workedIdMonth,workedIdErrorMessage} from '../../../../lib/worked-id-review.ts';
+const station='11111111-1111-1111-1111-111111111111';
+function route({allowed=true,failure=false}={}){
+ const calls=[];const mocks={
+  '@/lib/authorization':{getAuthorization:async()=>({companyId:'company',userId:'viewer',locationScopeIds:allowed?[station]:[]}),hasPermission:()=>true},
+  '@/lib/provider-mapping-access':{currentProviderMappingPageCode:()=> 'ops_provider_mapping'},
+  '@/lib/worked-id-review':{workedIdMonth,workedIdErrorMessage},
+  '@/lib/worked-id-provider-activity':{loadWorkedIdProviderActivity:async(...args)=>{calls.push(args);if(failure)throw Error('Provider activity could not be loaded. Please retry.');return {rows:[]};}},
+  '@/lib/worked-id-review-data':{loadWorkedIdReview:async(...args)=>{calls.push(args);return {rows:[]};}},
+  '@/lib/supabase-admin':{supabaseAdmin:null},
+ };
+ const m={exports:{}};new Function('require','exports','module',ts.transpileModule(readFileSync(new URL('./route.ts',import.meta.url),'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText)(key=>mocks[key]||{},m.exports,m);
+ return {...m.exports,calls};
+}
+const get=(extra={})=>new Request('https://ops.dropxlogistics.com/api/provider-mapping/worked-id-review?'+new URLSearchParams({station,month:'2026-11',provider:'2001',...extra}));
+test('provider drill-down rejects out-of-scope stations before loading personal details',async()=>{
+ const r=route({allowed:false});assert.equal((await r.GET(get())).status,400);assert.equal(r.calls.length,0);
+});
+test('provider request binds the current company, one permitted station and selected month',async()=>{
+ const r=route();assert.equal((await r.GET(get())).status,200);assert.deepEqual(r.calls[0],['company',station,'2001','2026-11-01','2026-11-30']);
+});
+test('provider errors are visible instead of successful empty activity',async()=>{
+ const r=route({failure:true});const response=await r.GET(get());assert.equal(response.status,400);assert.match((await response.json()).error,/retry/i);
+});
+test('reverse mismatch selects visibility-only loader and cannot submit decisions',async()=>{
+ const r=route();await r.GET(get({provider:'',scope:'delivery_without_punch'}));assert.equal(r.calls[0][7],true);
+ const response=await r.POST(new Request('https://ops.dropxlogistics.com/api/provider-mapping/worked-id-review',{method:'POST',headers:{origin:'https://ops.dropxlogistics.com'},body:JSON.stringify({scope:'delivery_without_punch'})}));assert.match((await response.json()).error,/visibility-only/);
+});
+test('cross-month batches are rejected before writes',async()=>{
+ const r=route();const response=await r.POST(new Request('https://ops.dropxlogistics.com/api/provider-mapping/worked-id-review',{method:'POST',headers:{origin:'https://ops.dropxlogistics.com'},body:JSON.stringify({entries:[{date:'2026-11-30'},{date:'2026-12-01'}]})}));assert.match((await response.json()).error,/one payout month/);
+});
