@@ -13,3 +13,5 @@
 .dialog summary { cursor:pointer; }
 .warning { color:#ac3b20; display:block; }
 @media(max-width:600px){.backdrop{padding:8px}.dialog{padding:12px}.dialog th,.dialog td{padding:7px 4px;font-size:11px}}
+
+.trend{display:flex;flex-wrap:wrap;gap:8px 20px;padding:12px 18px;background:#f8fafc;font-size:13px}.dayStrip{display:flex;gap:3px;overflow-x:auto;width:100%;padding:4px 0}.dayStrip button{min-width:32px;border:1px solid #e2e8f0;background:white;border-radius:6px;padding:4px;color:#334155;cursor:pointer}.dayStrip small,.dayStrip b{display:block}.lowDay{background:#fff3db!important;color:#92400e}

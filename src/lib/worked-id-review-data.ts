@@ -29,6 +29,8 @@ export async function loadWorkedIdReview(
   evidenceWorker?: string,
   dailyUsage = false,
   deliveriesWithoutPunch = false,
+  lowDelivery = false,
+  includeSources = false,
 ) {
   if (!supabaseAdmin) throw Error("Database is unavailable.");
   const db = supabaseAdmin;
@@ -185,16 +187,27 @@ export async function loadWorkedIdReview(
     let k = normalizePayoutIdentity(m.providerMemberId);
     byId.set(k, [...(byId.get(k) || []), m]);
   }
-  const resolve = (s: any) =>
-    resolveShipmentPayoutMapping(
+  const resolve = (s: any) => {
+    const local = resolveShipmentPayoutMapping(
       s,
       byId.get(normalizePayoutIdentity(s.provider_employee_id)) || [],
     );
+    if (local.kind !== "unmapped") return local;
+    // An ID mapped at X may have an actual report at Y for one work date.
+    // Use date-effective identity, never rewrite the other 29 days' mapping.
+    const matches=(byId.get(normalizePayoutIdentity(s.provider_employee_id))||[]).filter(m=>
+      m.effectiveFrom<=s.work_date && (!m.effectiveTo||m.effectiveTo>=s.work_date) &&
+      normalizePayoutIdentity(m.providerIdentity).includes(normalizePayoutIdentity(s.client)));
+    const ids=[...new Set(matches.map(m=>m.workforceId).filter(Boolean))];
+    return ids.length===1 ? {kind:"mapped" as const,workforceId:ids[0],matches}
+      : matches.length ? {kind:"conflict" as const,workforceId:"",matches} : local;
+  };
   // Check the candidate's IDs across stations privately. A transfer or report station
   // mismatch must not manufacture a "no delivery" attendance exception.
   const candidateIds = new Set([
     ...reviews.map(r => r.workforce_id),
-    ...(dailyUsage ? mids.map(m => m.workforceId) : deliveriesWithoutPunch
+    ...((dailyUsage || deliveriesWithoutPunch || lowDelivery) ? shipments.map(s=>resolve(s).workforceId).filter(Boolean) : []),
+    ...(dailyUsage ? mids.map(m => m.workforceId) : (deliveriesWithoutPunch || lowDelivery)
       ? mids.filter(m => selectedCodes.includes(m.stationCode)).map(m => m.workforceId) : []),
     ...bulkInputs.map((p) => p.workforce_id),
     ...punches
@@ -293,8 +306,8 @@ export async function loadWorkedIdReview(
   );
   const dayEvidence = [...punches];
   const savedDayKeys = new Set(reviews.map(r => workedIdHistoryKey(r.station_id, r.workforce_id, r.work_date)));
-  if (!deliveriesWithoutPunch) dayEvidence.push(...missingWorkedIdHistoryDays(reviews, dayEvidence, wm));
-  if (deliveriesWithoutPunch) {
+  if (!deliveriesWithoutPunch && !lowDelivery) dayEvidence.push(...missingWorkedIdHistoryDays(reviews, dayEvidence, wm));
+  if (deliveriesWithoutPunch || lowDelivery) {
     // A single biometric punch on the person's work date is sufficient, even
     // at a linked parent/XPT or another station. Only the presence flag is used.
     const delivered = shipments.flatMap(s => {
@@ -306,23 +319,27 @@ export async function loadWorkedIdReview(
       const w = wm.get(d.workerId); return w ? [w.id, w.source_profile_id].filter(Boolean) : [];
     }))];
     const present = new Set<string>();
+    const candidatePunches: any[] = [];
     for (let i = 0; i < identities.length; i += 40) {
       const ids = identities.slice(i, i + 40).join(",");
       const result = await readAllRows(db.from("attendance_punches")
-        .select("id,account_id,employee_id,contractor_id,field_executive_id,punch_date")
+        .select("id,account_id,employee_id,contractor_id,field_executive_id,punch_date,punch_time,location_id")
         .eq("company_id", company).eq("source", "biometric").gte("punch_date", from).lte("punch_date", to)
         .or(["account_id", "employee_id", "contractor_id", "field_executive_id"].map(k => `${k}.in.(${ids})`).join(",")).order("id"));
       if (result.error) throw Error("Biometric attendance could not be verified. Please retry.");
       for (const p of result.data || []) {
+        candidatePunches.push(p);
         const w = wm.get(p.account_id || p.field_executive_id || p.contractor_id || p.employee_id);
         if (w) present.add(workedIdKey(w.id, p.punch_date));
       }
     }
     dayEvidence.length = 0;
-    for (const d of unpunchedDeliveryDays(delivered, present)) {
+    for (const d of unpunchedDeliveryDays(delivered, lowDelivery ? new Set() : present)) {
       const station = st.data.find(s => s.station_code === d.stationCode);
       if (!station) continue;
-      dayEvidence.push({ account_id: d.workerId, location_id: station.id, punch_date: d.date, punch_time: null, synthetic: true });
+      const matching = candidatePunches.filter(p => p.punch_date === d.date && wm.get(p.account_id || p.field_executive_id || p.contractor_id || p.employee_id)?.id === d.workerId);
+      if (lowDelivery && matching.length) dayEvidence.push(...matching.map(p => ({...p, account_id:d.workerId, location_id:station.id})));
+      else dayEvidence.push({ account_id: d.workerId, location_id: station.id, punch_date: d.date, punch_time: null, synthetic: true });
     }
   }
   if (dailyUsage) {
@@ -332,6 +349,13 @@ export async function loadWorkedIdReview(
           `${p.location_id}|${wm.get(p.account_id || p.field_executive_id || p.contractor_id || p.employee_id)?.id}|${p.punch_date}`,
       ),
     );
+    for (const s of shipments) {
+      const owner=resolve(s),station=st.data.find(st=>st.station_code===s.station_code);
+      if(owner.kind!=="mapped"||!station||Number(s.total_delivery)<=0)continue;
+      const key=`${station.id}|${owner.workforceId}|${s.work_date}`;
+      if(existing.has(key))continue;
+      existing.add(key);dayEvidence.push({account_id:owner.workforceId,location_id:station.id,punch_date:s.work_date,punch_time:null,synthetic:true});
+    }
     for (const m of [...mappings, ...allocations]) {
       const worker = wm.get(
         m.workforce_id ||
@@ -503,6 +527,12 @@ export async function loadWorkedIdReview(
       r.hasPaySetup = r.payPlans.some(
         (plan: any) => plan.components.length > 0,
       );
+    if (!r.hasPaySetup && r.ownDeliveries>0) {
+      const reportedIds=new Set(shipments.filter(s=>s.work_date===r.date&&s.station_code===r.stationCode&&Number(s.total_delivery)>0).map(s=>normalizePayoutIdentity(s.provider_employee_id)));
+      const dated=mappings.filter(m=>fixed(m)&&active(m,r.date)&&reportedIds.has(normalizePayoutIdentity(m.provider_member_id))&&wm.get(m.workforce_id||m.contractor_id||m.employee_id||m.field_executive_id)?.id===w.id);
+      const payStations=[...new Set(dated.map(m=>m.station_id))];
+      if(payStations.length===1){r.hasPaySetup=true;r.payrollStationId=payStations[0];r.payrollStationCode=stationCodes.get(payStations[0]);}
+    }
     r.bulkPeriods = bulkInputs.filter(
       (a) =>
         a.workforce_id === w.id &&
@@ -512,7 +542,7 @@ export async function loadWorkedIdReview(
     rows.set(k, r);
   }
   const locksByWorker = new Map<string, any[]>();
-  const mappingLocks = deliveriesWithoutPunch ? { data: [], error: null } : await db.rpc("worked_id_mapping_locks", {
+  const mappingLocks = await db.rpc("worked_id_mapping_locks", {
     p_company: company, p_workers: [...new Set([...rows.values()].filter(r => dailyUsage || r.hasPaySetup || savedDayKeys.has(r.key)).map(r => r.workerId))], p_from: from, p_to: to,
   });
   if (mappingLocks.error) throw Error("Mapping locks could not be checked. Please retry.");
@@ -690,7 +720,7 @@ export async function loadWorkedIdReview(
       ? stationCodes.get(elsewhere.station_id)
       : null;
   }
-  const sources = (evidenceWorker ? shipments : [])
+  const sources = (evidenceWorker || includeSources ? shipments : [])
     .filter((s) => Number(s.total_delivery) > 0)
     .map((s) => {
       const rr = resolve(s),
@@ -712,6 +742,7 @@ export async function loadWorkedIdReview(
         ownerId: owner?.id || "",
         ownerName: owner?.full_name || "Mapping unresolved",
         ownerDropxId: owner?.dropx_id || "",
+        mappedStations: [...new Set(rr.matches.map(m=>m.stationCode))].join(" / "),
         ownerPunches: owner
           ? punches.filter(
               (p) =>
@@ -740,6 +771,27 @@ export async function loadWorkedIdReview(
           )?.reason || "",
       };
     });
+  // Read the same allocation ledger used by Punch · no deliveries. A resolved
+  // source must not appear as fresh, unassigned work in the reverse queue.
+  if (deliveriesWithoutPunch || lowDelivery) {
+    const sourceIds = shipments.filter(s => Number(s.total_delivery) > 0).map(s => s.id);
+    const assigned = new Map<string, number>();
+    const absentOwners = new Set<string>();
+    for (let i=0;i<sourceIds.length;i+=100) {
+      const result = await readAllRows(db.from("workforce_worked_id_shares")
+        .select("id,source_shipment_id,owner_worked,owner_absence_confirmed,quantities,workforce_worked_id_reviews!inner(decision)")
+        .eq("company_id",company).eq("workforce_worked_id_reviews.decision","worked")
+        .in("source_shipment_id",sourceIds.slice(i,i+100)).order("id"));
+      if (result.error) throw Error("Delivery allocations could not be checked. Please retry.");
+      for (const sh of result.data || []) {assigned.set(sh.source_shipment_id,(assigned.get(sh.source_shipment_id)||0)+Number(sh.quantities?.total_delivery||0));if(sh.owner_worked===false&&sh.owner_absence_confirmed)absentOwners.add(sh.source_shipment_id);}
+    }
+    for (const r of rows.values()) {
+      const own = shipments.filter(s=>s.work_date===r.date && resolve(s).workforceId===r.workerId);
+      r.allocatedDeliveries = own.reduce((sum,s)=>sum+(assigned.get(s.id)||0),0);
+      r.remainingDeliveries = Math.max(0,r.ownDeliveries-r.allocatedDeliveries);
+      r.resolvedByAllocation = r.ownDeliveries>0 && r.remainingDeliveries===0 && own.some(s=>absentOwners.has(s.id));
+    }
+  }
   const trainingResult = await readAllRows(
     db
       .from("workforce_buddy_training_requests")
@@ -927,13 +979,13 @@ export async function loadWorkedIdReview(
       .filter(
         (r) =>
           (!evidenceWorker || r.workerId === evidenceWorker) &&
-          workedIdRowVisible(r, dailyUsage, deliveriesWithoutPunch),
+          workedIdRowVisible(r, dailyUsage, deliveriesWithoutPunch, lowDelivery),
       )
       .sort(
         (a, b) => a.date.localeCompare(b.date) || a.name.localeCompare(b.name),
       )
       .map((r) =>
-        evidenceWorker
+        evidenceWorker || includeSources
           ? r
           : { ...r, payPlans: undefined, punchTimes: undefined },
       ),

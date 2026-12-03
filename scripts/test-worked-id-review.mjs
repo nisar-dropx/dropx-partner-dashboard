@@ -309,4 +309,8 @@ const {testWorkedIdMappingLock}=await import('./test-worked-id-mapping-lock.mjs'
 await testWorkedIdMappingLock(db,{id,company,worker});
 const {testAbsentDelivery}=await import('./test-worked-id-absent-delivery.mjs');
 await testAbsentDelivery(db,{id,company,station,worker,owner,actor,source,share});
+const {testDeliveryReview}=await import('./test-worked-id-delivery-review.mjs');
+await testDeliveryReview(db,{id,company,station,owner,actor,source});
+const {testPerformer}=await import('./test-worked-id-performer.mjs');
+await testPerformer(db,{id,company,station,worker,owner,actor,source});
 await db.close();

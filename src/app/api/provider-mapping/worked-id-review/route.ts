@@ -3,6 +3,7 @@ import { currentProviderMappingPageCode } from "@/lib/provider-mapping-access";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { loadWorkedIdReview } from "@/lib/worked-id-review-data";
 import { loadWorkedIdProviderActivity } from "@/lib/worked-id-provider-activity";
+import { loadWorkedIdPerformers } from "@/lib/worked-id-performer";
 import { workedIdMonth, workedIdErrorMessage } from "@/lib/worked-id-review";
 import { refreshWorkforcePayoutPublicationJobs } from "@/lib/workforce-payout-publication-refresh";
 import { workedIdTrainingRouting } from "@/lib/worked-id-training-routing";
@@ -60,11 +61,18 @@ export async function GET(req: Request) {
     }
     if (p.get("provider")) {
       if (stationIds.length !== 1) throw Error("Select one station for provider activity.");
-      return Response.json(await loadWorkedIdProviderActivity(a.companyId!, stationIds[0], p.get("provider")!, period.from, period.to), { headers });
+      return Response.json(await loadWorkedIdProviderActivity(a.companyId!, stationIds[0], p.get("provider")!, period.from, period.to,
+        a.hasAllLocationAccess||a.isMasterOwner||a.roleCode==='OWNER'?null:a.locationScopeIds), { headers });
     }
     if (p.get("worker")) {
       const worker = p.get("worker")!;
       if (!/^[0-9a-f-]{36}$/i.test(worker)) throw Error("Invalid associate.");
+      if (p.get("mode") === "performer") {
+        const date=p.get("date")||"";
+        if(stationIds.length!==1 || !/^\d{4}-\d{2}-\d{2}$/.test(date) || date<period.from || date>period.to) throw Error("Select one station and a date in this month.");
+        return Response.json(await loadWorkedIdPerformers(a.companyId!,stationIds[0],worker,date,a.userId,
+          a.hasAllLocationAccess||a.isMasterOwner||a.roleCode==='OWNER'?null:a.locationScopeIds),{headers});
+      }
       if (p.get("mode") === "evidence")
         return Response.json(
           await loadWorkedIdReview(
@@ -75,6 +83,8 @@ export async function GET(req: Request) {
             a.userId,
             worker,
             p.get("scope") === "daily",
+            p.get("scope") === "delivery_without_punch",
+            p.get("scope") === "low_delivery",
           ),
           { headers },
         );
@@ -109,6 +119,7 @@ export async function GET(req: Request) {
         undefined,
         p.get("scope") === "daily",
         p.get("scope") === "delivery_without_punch",
+        p.get("scope") === "low_delivery",
       ),
       { headers },
     );
@@ -124,7 +135,6 @@ export async function POST(req: Request) {
     if (req.headers.get("origin") !== new URL(req.url).origin)
       throw Error("Origin check failed.");
     const p = await req.json();
-    if (p.scope === "delivery_without_punch") throw Error("Deliveries without a punch is a visibility-only report.");
     const entries = Array.isArray(p.entries) ? p.entries : [p];
     if (entries.length < 1 || entries.length > 31)
       throw Error("Select 1–31 days.");
@@ -184,12 +194,22 @@ export async function POST(req: Request) {
       }
       clean.push(item);
     }
-    const result = await supabaseAdmin.rpc(
+    let result;
+    if (p.mode === "assign_performer") {
+      if(clean.length!==1 || !Array.isArray(p.sources) || p.sources.length<1 || p.sources.length>10) throw Error("Select one date and its source IDs.");
+      const sourceRows=await supabaseAdmin.from('cps_shipment_daily').select('id,station_code').eq('company_id',a.companyId!).eq('work_date',clean[0].date).in('id',p.sources.map((s:any)=>s.id));
+      if(sourceRows.error || sourceRows.data.length!==p.sources.length)throw Error('Source delivery evidence changed. Refresh before saving.');
+      const sourceStations=await supabaseAdmin.from('stations').select('id').eq('company_id',a.companyId!).in('station_code',sourceRows.data.map(s=>s.station_code));
+      if(sourceStations.error || !sourceStations.data.length)throw Error('Source station unavailable.');
+      for(const st of sourceStations.data)await access(st.id,true,a);
+      const e=clean[0];
+      result=await supabaseAdmin.rpc('assign_worked_id_performer',{p_company:a.companyId,p_actor:a.userId,p_worker:e.workerId,p_station:e.stationId,p_date:e.date,p_version:e.version,p_reason:e.reason,p_sources:p.sources});
+    } else result = await supabaseAdmin.rpc(
       p.scope === "daily"
         ? p.preview === true
           ? "validate_daily_id_usage_batch"
           : "save_daily_id_usage_batch"
-        : "save_workforce_worked_id_batch",
+        : ["delivery_without_punch","low_delivery"].includes(p.scope) ? "save_worked_delivery_review_batch" : "save_workforce_worked_id_batch",
       {
         p_company: a.companyId,
         p_actor: a.userId,

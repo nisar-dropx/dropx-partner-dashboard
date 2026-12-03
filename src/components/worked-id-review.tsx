@@ -17,6 +17,7 @@ import {
 import styles from "./worked-id-review.module.css";
 import { workedIdRequest } from "@/lib/worked-id-request";
 import { WorkedIdProviderActivity } from "./worked-id-provider-activity";
+import { WorkedIdPerformer } from "./worked-id-performer";
 type Location = {
   id: string;
   station_code: string;
@@ -40,7 +41,7 @@ const money = (n: number) =>
     maximumFractionDigits: 2,
   }).format(n);
 const pending = (r: any) =>
-  ["pending", "reopened"].includes(r.decision) ||
+  (!r.resolvedByAllocation && ["pending", "reopened"].includes(r.decision)) ||
   r.training?.status === "pending" ||
   r.ownerAbsenceNeedsReview;
 const category = (r: any) =>
@@ -55,13 +56,13 @@ const reasons: Record<string, string> = {
   zero: "No deliveries on own ID",
 };
 const status = (r: any) =>
-  r.training && r.training.status !== "cancelled"
+  r.resolvedByAllocation ? "Assigned to actual worker" : r.training && r.training.status !== "cancelled"
     ? `Training · ${r.training.status}`
     : pending(r)
       ? "Needs review"
       : r.decision === "worked"
         ? "Worked using another ID"
-        : r.decision === "not_worked"
+        : r.decision === "confirmed_work" ? "Work confirmed · attendance counted" : r.decision === "not_worked"
           ? "Marked absent"
           : "Final update saved";
 const updatedLabel = (r: any) => r.updatedAt
@@ -99,7 +100,9 @@ export function WorkedIdReview({
     [caseType, setCaseType] = useState("all"),
     [view, setView] = useState("associate");
   const [gapView, setGapView] = useState("punch_without_delivery");
-  const visibilityOnly = !dailyUsage && gapView === "delivery_without_punch";
+  const visibilityOnly = false;
+  const deliveryReview = !dailyUsage && gapView !== "punch_without_delivery";
+  const reviewScope = dailyUsage ? "daily" : gapView === "punch_without_delivery" ? "exceptions" : gapView;
   const [visibilityRows, setVisibilityRows] = useState<any[]>([]);
   const [drafts, setDrafts] = useState<Draft[]>([]),
     [saving, setSaving] = useState(false),
@@ -122,7 +125,7 @@ export function WorkedIdReview({
         return;
       }
       const body = await workedIdRequest(
-          `/api/provider-mapping/worked-id-review?${new URLSearchParams({ stations: allIds, month, scope: dailyUsage ? "daily" : visibilityOnly ? "delivery_without_punch" : "exceptions" })}`,
+          `/api/provider-mapping/worked-id-review?${new URLSearchParams({ stations: allIds, month, scope: reviewScope })}`,
           { cache: "no-store" },
         );
       if (id !== request.current) return;
@@ -326,7 +329,7 @@ export function WorkedIdReview({
     setValidatedSignature("");
     setError("");
     setBulkReason("");
-    setBulkDecision("worked");
+    setBulkDecision(deliveryReview ? "confirmed_work" : "worked");
     setPay(null);
     setPayError("");
     setEvidence([]);
@@ -345,7 +348,7 @@ export function WorkedIdReview({
           r.training && r.training.status !== "cancelled"
             ? `training_${r.training.status}`
             : pending(r)
-              ? "worked"
+              ? deliveryReview ? "confirmed_work" : "worked"
               : r.decision,
         reason: r.reason || "",
         shares: (r.shares || []).map((x: any) => ({
@@ -364,7 +367,7 @@ export function WorkedIdReview({
         stations: [...new Set(list.map((r) => r.stationId))].join(","),
         month,
         worker: list[0].workerId,
-        scope: dailyUsage ? "daily" : "exceptions",
+        scope: reviewScope,
       });
     await Promise.all([
       (async () => {
@@ -501,6 +504,7 @@ export function WorkedIdReview({
         ![
           "worked",
           "not_worked",
+          "confirmed_work",
           "training",
           "approve_training",
           "reject_training",
@@ -547,7 +551,7 @@ export function WorkedIdReview({
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            scope: dailyUsage ? "daily" : "exceptions",
+            scope: reviewScope,
             preview:
               dailyUsage && validatedSignature !== JSON.stringify(selected),
             entries: selected.map((d) => ({
@@ -581,10 +585,10 @@ export function WorkedIdReview({
     <div className={`${styles.review} ${dailyUsage ? styles.daily : ""}`}>
       <PeopleOwnershipRefresh paused={saving || drafts.length > 0 || visibilityRows.length > 0} />
       {!dailyUsage && <div className={styles.tabs} aria-label="Attendance and delivery checks">
-        {[["punch_without_delivery", "Punch · no deliveries"], ["delivery_without_punch", "Deliveries · no punch"]].map(([key, label]) => (
+        {[["punch_without_delivery", "Punch · no deliveries"], ["delivery_without_punch", "Deliveries · no punch"], ["low_delivery", "Low deliveries · below 15"]].map(([key, label]) => (
           <button key={key} aria-pressed={gapView === key} disabled={saving} onClick={() => {
             if (gapView === key) return;
-            setData(null); setLoading(true); setGapView(key); setView("associate"); setNotice("");
+            setData(null); setLoading(true); setGapView(key); setCaseType("all"); setView("associate"); setNotice("");
           }}>{label}</button>
         ))}
       </div>}
@@ -694,8 +698,8 @@ export function WorkedIdReview({
               : "Pending days and final updates for the selected month."}</small>
         </section>
       )}
-      {visibilityOnly && <p className={styles.scope}>Fixed salary / MG · mapped deliveries, zero biometric punches that day. Even one punch at another station counts. Visibility only.</p>}
-      {!dailyUsage && !visibilityOnly && (
+      {deliveryReview && <p className={styles.scope}>{gapView === "low_delivery" ? "1–14 deliveries in a day · review actual work, not count alone." : "Mapped deliveries, no biometric punch · confirm who worked."} Confirmed work counts once for attendance, using that person’s own pay terms.</p>}
+      {!dailyUsage && !deliveryReview && (
         <details className={styles.scope}>
           <summary>What is included?</summary>
           <p>
@@ -780,7 +784,7 @@ export function WorkedIdReview({
                 : dailyUsage
                   ? "ID ownership and actual daily usage · expand for dates"
                   : visibilityOnly ? "Fixed-pay deliveries without a biometric punch · visibility only"
-                    : show === "reviewed" ? "Final decisions · used by Workforce Payouts"
+                    : deliveryReview ? "Check actual worker · attendance · monthly pattern" : show === "reviewed" ? "Final decisions · used by Workforce Payouts"
                     : show === "all" ? "Pending and final decisions" : "Punch found, delivery evidence needs review"}
             </p>
           </div>
@@ -851,7 +855,7 @@ export function WorkedIdReview({
                           ].join(", ")}
                         </td>
                         <td>
-                          <span className={visibilityOnly ? styles.warning : styles.punch}>{visibilityOnly ? "No punch recorded" : "Punch recorded"}</span>
+                          <span className={visibilityOnly ? styles.warning : styles.punch}>{g.rows.every((r:any)=>r.punches===0) ? "No punch recorded" : g.rows.every((r:any)=>r.punches>0) ? "Punch recorded" : "Mixed attendance"}</span>
                           <small className={styles.sub}>
                             {g.rows.length} {!visibilityOnly && show === "reviewed" ? "updated" : "flagged"} days
                           </small>
@@ -869,7 +873,7 @@ export function WorkedIdReview({
                         <td>
                           {[
                             ...new Set(
-                              g.rows.map((r: any) => visibilityOnly ? "Deliveries · no biometric punch" : pending(r) ? reasons[category(r)] : status(r)),
+                              g.rows.map((r: any) => pending(r) ? deliveryReview ? r.punches === 0 ? "Deliveries · no punch" : "Below 15 deliveries" : reasons[category(r)] : status(r)),
                             ),
                           ].join(" · ")}
                           <small className={styles.sub}>
@@ -918,7 +922,7 @@ export function WorkedIdReview({
                           </small>
                         </td>
                         <td>
-                          {visibilityOnly ? "Deliveries · no biometric punch" : reasons[category(r)]}
+                          {deliveryReview ? r.punches === 0 ? "Deliveries · no punch" : "Below 15 deliveries" : reasons[category(r)]}
                           <small className={styles.sub}>{visibilityOnly ? "Visibility only" : status(r)}</small>
                           {!visibilityOnly && r.updatedAt && <small className={styles.sub}>{updatedLabel(r)}</small>}
                           {!visibilityOnly && !pending(r) && r.payoutStatus && <small className={styles.sub}>{r.payoutStatus.label}</small>}
@@ -1010,6 +1014,7 @@ export function WorkedIdReview({
                         value={bulkDecision}
                         onChange={(e) => setBulkDecision(e.target.value)}
                       >
+                        {deliveryReview && <option value="confirmed_work">Mapped associate worked — count attendance</option>}
                         <option value="worked">Worked using another ID</option>
                         <option value="not_worked">
                           Not worked — mark absent
@@ -1190,6 +1195,7 @@ export function WorkedIdReview({
                           </strong>
                           <span>
                             {r.providerIds.length ? r.providerIds.map((id: string) => <WorkedIdProviderActivity key={id} providerId={id} name={r.providerNames?.[id] || r.name} stationId={r.stationId} month={month} />) : "No own provider ID mapped"}
+                            {r.payrollStationCode&&<small className={styles.sub}>Reported at {r.stationCode} · own pay mapped at {r.payrollStationCode}</small>}
                           </span>
                         </div>
                         <div>
@@ -1383,6 +1389,7 @@ export function WorkedIdReview({
                             patch(i, { decision: e.target.value })
                           }
                         >
+                          {r.ownDeliveries > 0 && <option value="confirmed_work">Mapped associate worked — count attendance</option>}
                           <option value="worked">
                             Worked using another ID
                           </option>
@@ -1394,7 +1401,7 @@ export function WorkedIdReview({
                               Buddy training — request CM/AOM approval
                             </option>
                           )}
-                          {!["worked", "not_worked", "training"].includes(
+                          {!["worked", "not_worked", "confirmed_work", "training"].includes(
                             d.decision,
                           ) && (
                             <option value={d.decision} disabled>
@@ -1403,6 +1410,8 @@ export function WorkedIdReview({
                           )}
                         </select>
                       </label>
+                      {r.ownDeliveries>0 && <WorkedIdPerformer row={r} month={month} disabled={!canEdit||saving||!evidenceReady||!!r.lockReason} onSaved={message=>{setNotice(message);close();void load();}}/>}
+                      {d.decision === "confirmed_work" && <p className={styles.scope}>Confirm {r.name} performed delivery work on {r.date}. Counts one attendance day; existing attendance is not added again. Own payment rules still apply.</p>}
                       {d.decision === "worked" && (
                         <>
                           <label>
@@ -1424,7 +1433,7 @@ export function WorkedIdReview({
                                 .map((s: any) => ({
                                   value: s.id,
                                   label: `${s.provider_employee_id} · ${s.provider_employee_name || s.ownerName}`,
-                                  helper: `${s.ownerName} · ${s.ownerDropxId} · ${s.counts.total_delivery} deliveries · ${s.payMethod}`,
+                                  helper: `${s.ownerName} · ${s.ownerDropxId} · ${s.counts.total_delivery} deliveries · Report ${s.station_code} · Mapped ${s.mappedStations || s.station_code} · ${s.payMethod}`,
                                 }))}
                               onValueChange={(id) => {
                                 const s = daySources(r).find(

@@ -18,14 +18,18 @@ test('provider drill-down rejects out-of-scope stations before loading personal 
  const r=route({allowed:false});assert.equal((await r.GET(get())).status,400);assert.equal(r.calls.length,0);
 });
 test('provider request binds the current company, one permitted station and selected month',async()=>{
- const r=route();assert.equal((await r.GET(get())).status,200);assert.deepEqual(r.calls[0],['company',station,'2001','2026-11-01','2026-11-30']);
+ const r=route();assert.equal((await r.GET(get())).status,200);assert.deepEqual(r.calls[0],['company',station,'2001','2026-11-01','2026-11-30',[station]]);
 });
 test('provider errors are visible instead of successful empty activity',async()=>{
  const r=route({failure:true});const response=await r.GET(get());assert.equal(response.status,400);assert.match((await response.json()).error,/retry/i);
 });
-test('reverse mismatch selects visibility-only loader and cannot submit decisions',async()=>{
+test('reverse mismatch selects actionable loader; malformed saves still reject',async()=>{
  const r=route();await r.GET(get({provider:'',scope:'delivery_without_punch'}));assert.equal(r.calls[0][7],true);
- const response=await r.POST(new Request('https://ops.dropxlogistics.com/api/provider-mapping/worked-id-review',{method:'POST',headers:{origin:'https://ops.dropxlogistics.com'},body:JSON.stringify({scope:'delivery_without_punch'})}));assert.match((await response.json()).error,/visibility-only/);
+ const response=await r.POST(new Request('https://ops.dropxlogistics.com/api/provider-mapping/worked-id-review',{method:'POST',headers:{origin:'https://ops.dropxlogistics.com'},body:JSON.stringify({scope:'delivery_without_punch'})}));assert.equal(response.status,400);assert.match((await response.json()).error,/valid month/);
+});
+test('low delivery list and evidence use the same queue',async()=>{
+ const r=route();await r.GET(get({provider:'',scope:'low_delivery'}));assert.equal(r.calls[0][8],true);
+ await r.GET(get({provider:'',scope:'low_delivery',worker:station,mode:'evidence'}));assert.equal(r.calls[1][8],true);
 });
 test('cross-month batches are rejected before writes',async()=>{
  const r=route();const response=await r.POST(new Request('https://ops.dropxlogistics.com/api/provider-mapping/worked-id-review',{method:'POST',headers:{origin:'https://ops.dropxlogistics.com'},body:JSON.stringify({entries:[{date:'2026-11-30'},{date:'2026-12-01'}]})}));assert.match((await response.json()).error,/one payout month/);

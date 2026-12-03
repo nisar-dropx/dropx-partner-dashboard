@@ -19,7 +19,8 @@ export async function workedIdRequest(url: string, init: RequestInit = {}, fetch
     const message = typeof body?.error === "string" && body.error.trim() && !/<(?:!doctype|html|head|body)\b/i.test(body.error) ? body.error : "The request could not be completed. Refresh and try again.";
     throw Error(message);
   }
-  if (!body || typeof body !== "object" || (writing && !body.validated && !body.review) || (!writing && !Array.isArray(body.rows) && !Array.isArray(body.pay)))
+  const performerEvidence = Array.isArray(body?.candidates) && Array.isArray(body?.sources) && typeof body?.date === "string" && typeof body?.ownerId === "string";
+  if (!body || typeof body !== "object" || (writing && !body.validated && !body.review) || (!writing && !Array.isArray(body.rows) && !Array.isArray(body.pay) && !performerEvidence))
     throw Error(writing ? uncertain : "The server returned incomplete data. Please retry.");
   return body;
 }

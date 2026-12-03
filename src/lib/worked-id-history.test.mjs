@@ -11,6 +11,11 @@ test('saved days survive removed punches without inventing attendance', () => {
   assert.equal(missing[0].punch_time,null);
   assert.equal(missingWorkedIdHistoryDays(reviews,[{account_id:'legacy',location_id:'s',punch_date:'2026-11-03'}],workers).length,0);
 });
+test('low volume is 1–14 across the whole day, not one station fragment',()=>{
+ for(const [count,expected] of [[0,false],[1,true],[14,true],[15,false],[40,false]])assert.equal(workedIdRowVisible({hasPaySetup:true,ownDeliveries:count,punches:2},false,false,true),expected);
+ assert.equal(workedIdRowVisible({hasPaySetup:true,ownDeliveries:10,punches:0},false,false,true),true);
+ assert.equal(workedIdRowVisible({hasPaySetup:false,ownDeliveries:10},false,false,true),false);
+});
 
 test('final and reopened history survives changed pay setup and later delivery imports', () => {
   const row = {version:2,hasPaySetup:false,ownDeliveries:50,punches:0};

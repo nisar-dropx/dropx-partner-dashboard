@@ -8,11 +8,11 @@ export function workedIdProviderDays(from: string, to: string, shipments: any[],
     const plans = mappings.filter(m => m.effective_from <= date && (!m.effective_to || m.effective_to >= date)).map(m => {
       const w = workers.get(m.workforce_id || m.employee_id || m.contractor_id || m.field_executive_id);
       const method = first(m.payment_methods);
-      return { id: m.id, workerId: w?.id || '', name: w?.full_name || 'Unmapped', dropxId: w?.dropx_id || '', client: first(m.providers)?.name || first(m.providers)?.code || '', method: method?.name || 'Not configured',
+      return { id: m.id, workerId: w?.id || '', name: w?.full_name || 'Unmapped', dropxId: w?.dropx_id || '', client: first(m.providers)?.name || first(m.providers)?.code || '', method: (m.stationCode?m.stationCode+' · ':'')+(method?.name || 'Not configured'),
         rates: (method?.payment_method_components || []).filter((c: any) => c.is_active).map((c: any) => ({ code: c.component_code, label: c.label || c.component_code, schedule: c.pay_schedule, value: m.payment_values?.[c.component_code] ?? null })),
         threshold: Boolean(m.production_threshold_config?.enabled) };
     });
-    rows.push({ date, deliveries: source.length ? source.reduce((n,s) => n + Number(s.total_delivery || 0),0) : null,
+    rows.push({ date, stationBreakdown:[...new Set(source.map(s=>s.station_code).filter(Boolean))].map(code=>({station:code,deliveries:source.filter(s=>s.station_code===code).reduce((n,s)=>n+Number(s.total_delivery||0),0)})), deliveries: source.length ? source.reduce((n,s) => n + Number(s.total_delivery || 0),0) : null,
       returns: source.length ? source.reduce((n,s) => n + Number(s.c_return || 0),0) : null,
       mfn: source.length ? source.reduce((n,s) => n + Number(s.mfn || 0),0) : null,
       plans, conflict: new Set(plans.map(p => p.workerId).filter(Boolean)).size > 1 });

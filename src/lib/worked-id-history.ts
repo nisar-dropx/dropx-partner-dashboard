@@ -12,8 +12,9 @@ export function missingWorkedIdHistoryDays(reviews: any[], evidence: any[], work
   });
 }
 
-export function workedIdRowVisible(r: any, daily: boolean, deliveryGap: boolean) {
+export function workedIdRowVisible(r: any, daily: boolean, deliveryGap: boolean, lowDelivery = false) {
   if (daily) return true;
   if (deliveryGap) return r.hasPaySetup && r.ownDeliveries > 0 && r.punches === 0;
+  if (lowDelivery) return r.hasPaySetup && r.ownDeliveries > 0 && r.ownDeliveries < 15;
   return r.version > 0 || (r.hasPaySetup && r.ownDeliveries === 0);
 }

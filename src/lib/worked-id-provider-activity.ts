@@ -3,18 +3,23 @@ import { supabaseAdmin } from './supabase-admin';
 import { readAllRows } from './supabase-pagination';
 import { workedIdProviderDays } from './worked-id-provider-days';
 
-export async function loadWorkedIdProviderActivity(company: string, stationId: string, providerId: string, from: string, to: string) {
+export async function loadWorkedIdProviderActivity(company: string, stationId: string, providerId: string, from: string, to: string, allowedStationIds: string[] | null = [stationId]) {
   if (!supabaseAdmin) throw Error('Database unavailable. Please retry.');
   if (!providerId.trim() || providerId.length > 120) throw Error('Select a valid provider ID.');
   const db = supabaseAdmin;
   const station = await db.from('stations').select('id,station_code').eq('company_id', company).eq('id',stationId).single();
   if (station.error || !station.data) throw Error('Station could not be verified. Please refresh.');
+  let locationsQuery=db.from('stations').select('id,station_code').eq('company_id',company);
+  if(allowedStationIds)locationsQuery=locationsQuery.in('id',allowedStationIds);
+  const locations=await locationsQuery;if(locations.error)throw Error('Permitted locations could not be checked.');
+  const visibleIds=new Set(locations.data.map(s=>s.id)),stationNames=new Map(locations.data.map(s=>[s.id,s.station_code]));
+  if(!visibleIds.has(stationId))throw Error('Location access denied.');
   const [activity, mapping] = await Promise.all([
-    readAllRows(db.from('cps_shipment_daily').select('id,work_date,provider_employee_name,total_delivery,c_return,mfn')
-      .eq('company_id',company).eq('station_code',station.data.station_code).eq('provider_employee_id',providerId).gte('work_date',from).lte('work_date',to).order('id')),
+    readAllRows(db.from('cps_shipment_daily').select('id,work_date,station_code,provider_employee_name,total_delivery,c_return,mfn')
+      .eq('company_id',company).in('station_code',locations.data.map(s=>s.station_code)).eq('provider_employee_id',providerId).gte('work_date',from).lte('work_date',to).order('id')),
     readAllRows(db.from('field_executive_provider_mappings')
-      .select('id,workforce_id,employee_id,contractor_id,field_executive_id,effective_from,effective_to,payment_values,production_threshold_config,providers(code,name),payment_methods(name,payment_method_components(component_code,label,pay_schedule,is_active))')
-      .eq('company_id',company).eq('station_id',stationId).eq('provider_member_id',providerId).in('status',['active','closed'])
+      .select('id,station_id,workforce_id,employee_id,contractor_id,field_executive_id,effective_from,effective_to,payment_values,production_threshold_config,providers(code,name),payment_methods(name,payment_method_components(component_code,label,pay_schedule,is_active))')
+      .eq('company_id',company).in('station_id',[...visibleIds]).eq('provider_member_id',providerId).in('status',['active','closed'])
       .lte('effective_from',to).or(`effective_to.is.null,effective_to.gte.${from}`).order('id')),
   ]);
   if (activity.error || mapping.error) throw Error('Provider activity or mapping could not be loaded. Please retry.');
@@ -26,7 +31,7 @@ export async function loadWorkedIdProviderActivity(company: string, stationId: s
     if(result.error) throw Error('Mapped associate details could not be verified. Please retry.');
     people.push(...result.data || []);
   }
-  const rows=workedIdProviderDays(from,to,activity.data || [],mapping.data || [],people);
+  const rows=workedIdProviderDays(from,to,activity.data || [],(mapping.data || []).map(m=>({...m,stationCode:stationNames.get(m.station_id)})),people);
   // Direct workforce pay may supplement the provider mapping. Read only this
   // station's effective allocations; no payroll calculations are needed here.
   const workerIds=[...new Set(people.map(w=>w.id))];
@@ -45,5 +50,5 @@ export async function loadWorkedIdProviderActivity(company: string, stationId: s
       }
     }
   }
-  return { providerId, stationCode:station.data.station_code, names:[...new Set((activity.data || []).map((s:any)=>s.provider_employee_name).filter(Boolean))], rows };
+  return { providerId, stationCode:station.data.station_code, scope:'Permitted stations', names:[...new Set((activity.data || []).map((s:any)=>s.provider_employee_name).filter(Boolean))], rows };
 }
