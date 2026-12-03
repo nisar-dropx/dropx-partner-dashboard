@@ -147,7 +147,7 @@ export function DsIrtView({ initial }: { initial: IrtSnapshotPayload }) {
         <div className={s.title}>
           <h2>IRT · Inbound reconciliation</h2>
           <p>
-            Live from the VM worker (refreshes about every 30 minutes). This page reloads every minute.
+            Live from the VM worker (the worker checks about once an hour). This page reloads every minute.
             {error ? <span className={s.errorLine}> {error}</span> : null}
           </p>
         </div>

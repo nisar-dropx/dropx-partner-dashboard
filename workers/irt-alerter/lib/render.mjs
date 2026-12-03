@@ -2,7 +2,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { ROOT } from "./env.mjs";
-import { CARD_WIDTH, cardElement } from "./cards.mjs";
+import { cardElement, cardWidth } from "./cards.mjs";
 
 let fontsCache;
 function fonts() {
@@ -13,10 +13,11 @@ function fonts() {
   return fontsCache;
 }
 
-/** satori lays the card out at CARD_WIDTH and computes the height itself. Returns a PNG Buffer. */
+/** satori lays the card out at its width and computes the height itself. Returns a PNG Buffer. */
 export async function renderCardPng(card, { scale = 2 } = {}) {
   const [{ default: satori }, { Resvg }] = await Promise.all([import("satori"), import("@resvg/resvg-js")]);
-  const svg = await satori(cardElement(card), { width: CARD_WIDTH, fonts: fonts() });
-  const resvg = new Resvg(svg, { fitTo: { mode: "width", value: CARD_WIDTH * scale }, background: "#ffffff" });
+  const width = cardWidth(card);
+  const svg = await satori(cardElement(card), { width, fonts: fonts() });
+  const resvg = new Resvg(svg, { fitTo: { mode: "width", value: width * scale }, background: "#ffffff" });
   return resvg.render().asPng();
 }

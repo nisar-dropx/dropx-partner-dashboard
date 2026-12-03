@@ -3,7 +3,10 @@
  * (360px bubble). No emoji (satori has no emoji font): status uses coloured dots / text.
  */
 
-export const CARD_WIDTH = 360;
+/** Stow needs a table row; the other cards are a strip of figures. Both stay phone-readable. */
+export function cardWidth(card) {
+  return card?.kind === "stow" ? 540 : 420;
+}
 
 const C = {
   text: "#111827",
@@ -33,10 +36,10 @@ const text = (value, style = {}) => ({
 });
 
 const title = (t) =>
-  box({ flexDirection: "column", paddingBottom: 6, marginBottom: 6, borderBottom: `1px solid ${C.line}` }, [
+  box({ flexDirection: "column", paddingBottom: 4, marginBottom: 4, borderBottom: `1px solid ${C.line}` }, [
     text(t, { fontWeight: 700, fontSize: 14 }),
   ]);
-const subtitle = (t) => text(t, { fontSize: 10.5, color: C.muted, marginBottom: 8 });
+const subtitle = (t) => text(t, { fontSize: 10, color: C.muted, marginBottom: 6 });
 const divider = () => box({ height: 0, borderTop: `1.5px dashed ${C.dash}`, margin: "8px 0" }, []);
 const sectionHead = (t) => text(t, { fontWeight: 700, fontSize: 11, color: C.muted, letterSpacing: 0.4, marginBottom: 4 });
 
@@ -81,7 +84,30 @@ const noteBox = (toneName, t) =>
     [text(t, { fontSize: 11, color: tone(toneName).fg, lineHeight: 1.4 })],
   );
 
-const footer = (t) => text(t, { fontSize: 10, color: C.muted, lineHeight: 1.4, marginTop: 4 });
+const footer = (t) => text(t, { fontSize: 9.5, color: C.muted, lineHeight: 1.35, marginTop: 4 });
+
+/** One row of figures: label over the number, with an optional small note under it. */
+function metricStrip(items) {
+  return box({ justifyContent: "space-between", gap: 8, marginBottom: 2 }, items.map((it) =>
+    box({ flexDirection: "column", flex: 1 }, [
+      text(it.label, { fontSize: 9, fontWeight: 700, color: C.muted, letterSpacing: 0.3 }),
+      text(it.value, { fontSize: 14, fontWeight: 700, color: it.color ?? C.text }),
+      text(it.note || " ", { fontSize: 9, fontWeight: 700, color: it.noteColor ?? C.muted }),
+    ]),
+  ));
+}
+
+/** "2,454" + badge, or "14 (0.5%)" -> a number with the percentage underneath. */
+function metricFromRow(r) {
+  const pct = !r.badge && typeof r.value === "string" && r.value.includes(" (") ? r.value.slice(r.value.indexOf("(")) : "";
+  return {
+    label: r.label,
+    value: r.badge || !pct ? r.value : r.value.slice(0, r.value.indexOf(" (")),
+    note: r.badge ? r.badge.text : pct,
+    noteColor: r.badge ? tone(r.badge.tone).fg : C.muted,
+    color: r.valueColor,
+  };
+}
 
 // ---------------------------------------------------------------- cards
 
@@ -91,29 +117,31 @@ function reconCard(d) {
     if (i > 0) body.push(divider());
     body.push(sectionHead(`${s.label.toUpperCase()} \u00b7 ${s.dateLabel}`));
     if (!s.rows[0].value || s.rows[0].value === "0") {
-      body.push(text("No shipments received.", { color: C.muted, fontSize: 11.5, padding: "3px 0" }));
+      body.push(text("No shipments received.", { color: C.muted, fontSize: 11, padding: "2px 0 6px" }));
     } else {
-      s.rows.forEach((r) => body.push(row(r)));
+      body.push(metricStrip(s.rows.map(metricFromRow)));
     }
-    if (s.lines.length) body.push(box({ flexDirection: "column", marginTop: 6 }, s.lines.map((l) => alertBox(l.kind, [text(l.text, { fontSize: 11, color: tone(l.kind).fg })]))));
+    s.lines.forEach((l) => body.push(text(l.text.split(" \u2013 ")[0], { fontSize: 10.5, fontWeight: 700, color: tone(l.kind).fg, marginBottom: 1 })));
   });
   if (d.footer) body.push(footer(d.footer));
   return [title(d.title), subtitle(d.subtitle), ...body];
 }
 
 function actionCard(d) {
-  const body = [];
-  d.ackRows.forEach((a) =>
-    body.push(alertBox(a.kind, [text(a.title, { fontWeight: 700, fontSize: 12, color: tone(a.kind).fg }), text(a.desc, { fontSize: 10.5, color: C.muted })])),
-  );
+  const body = [sectionHead("PENDING ACK")];
+  body.push(metricStrip(d.ackRows.map((a) => ({
+    label: a.kind === "red" ? "Shortage" : "Damage",
+    value: (a.title.match(/(\d[\d,]*)/) ?? ["0"])[0],
+    note: "high value",
+    noteColor: tone(a.kind).fg,
+    color: tone(a.kind).fg,
+  }))));
   if (d.reconLines.length) {
-    body.push(divider());
-    body.push(sectionHead(`RECON ISSUES \u00b7 ${d.totalsDate}`));
-    d.reconLines.forEach((l) => body.push(alertBox(l.kind, [text(l.text, { fontSize: 11, color: tone(l.kind).fg })])));
+    body.push(sectionHead(`RECON \u00b7 ${d.totalsDate}`));
+    d.reconLines.forEach((l) => body.push(text(l.text.split(" \u2013 ")[0], { fontSize: 10.5, fontWeight: 700, color: tone(l.kind).fg, marginBottom: 1 })));
   }
-  body.push(divider());
   body.push(sectionHead(`YESTERDAY \u00b7 ${d.totalsDate}`));
-  d.totals.forEach((r) => body.push(row(r)));
+  body.push(metricStrip(d.totals.map(metricFromRow)));
   body.push(footer(d.footer));
   return [title(d.title), subtitle(d.subtitle), ...body];
 }
@@ -132,55 +160,60 @@ function iolValueNode(c) {
 }
 
 function iolCard(d) {
-  const header = box({ borderBottom: `1.5px solid ${C.line}` }, d.headers.map((h, i) => cellBox(text(h, { fontSize: 10.5, fontWeight: 700, color: C.muted }), i === 0)));
+  const header = box({ borderBottom: `1.5px solid ${C.line}` }, d.headers.map((h, i) => cellBox(text(h, { fontSize: 10, fontWeight: 700, color: C.muted }), i === 0)));
   const rows = d.rows.map((r) =>
     box({ borderBottom: `1px solid ${C.rowLine}`, alignItems: "center" }, [
-      cellBox(text(r.name, { fontSize: 11.5 }), true),
+      cellBox(text(r.name, { fontSize: 11 }), true),
       ...r.cells.map((c) => cellBox(iolValueNode(c), false)),
     ]),
   );
-  const totalRow = box({ backgroundColor: "#f9fafb", alignItems: "center", borderTop: `1.5px solid ${C.line}` }, [
-    cellBox(text("Total", { fontSize: 11.5, fontWeight: 700 }), true),
+  const totalRow = box({ backgroundColor: "#f9fafb", alignItems: "center" }, [
+    cellBox(text("Total", { fontSize: 11, fontWeight: 700 }), true),
     ...d.totals.map((c) => cellBox(iolValueNode(c), false)),
   ]);
   return [
     title(d.title),
     subtitle(d.subtitle),
-    noteBox("amber", d.topNote),
-    box({ flexDirection: "column", marginTop: 2, marginBottom: 6 }, [header, ...rows, totalRow]),
-    ...d.notes.map((n) => noteBox(n.tone, n.text)),
+    box({ flexDirection: "column", marginBottom: 4 }, [header, ...rows, totalRow]),
+    ...d.notes.map((n) => text(n.text, { fontSize: 10, fontWeight: 700, color: tone(n.tone).fg, marginTop: 2 })),
+    footer(d.topNote),
   ];
 }
 
+const STOW_COLS = [
+  { label: "Shipment", w: 118, align: "flex-start" },
+  { label: "In", w: 64, align: "flex-start" },
+  { label: "Recv", w: 52, align: "flex-end" },
+  { label: "Stow", w: 52, align: "flex-end" },
+  { label: "Pend", w: 46, align: "flex-end" },
+  { label: "Over", w: 78, align: "flex-end" },
+];
+
+function stowCell(value, col, style) {
+  return box({ width: col.w, flexShrink: 0, justifyContent: col.align, padding: "3px 4px" }, [text(value, { fontSize: 11, whiteSpace: "nowrap", ...style })]);
+}
+
+function stowTable(items) {
+  const head = box({ borderBottom: `1.5px solid ${C.line}` }, STOW_COLS.map((c) => stowCell(c.label, c, { fontSize: 9, fontWeight: 700, color: C.muted })));
+  const lines = items.map((it) => box({ borderBottom: `1px solid ${C.rowLine}`, alignItems: "center" }, [
+    stowCell(it.ref, STOW_COLS[0], { fontWeight: 700, fontSize: 10 }),
+    stowCell(String(it.arrived).replace(" IST", ""), STOW_COLS[1], { color: C.muted, fontSize: 10 }),
+    stowCell(it.received.toLocaleString("en-IN"), STOW_COLS[2], {}),
+    stowCell(it.stowed.toLocaleString("en-IN"), STOW_COLS[3], {}),
+    stowCell(it.pending.toLocaleString("en-IN"), STOW_COLS[4], { fontWeight: 700, color: "#b91c1c" }),
+    stowCell(it.status === "breached" ? `+${it.over}` : it.sla, STOW_COLS[5], { fontWeight: 700, color: it.status === "breached" ? "#b91c1c" : "#c2410c" }),
+  ]));
+  return box({ flexDirection: "column", marginBottom: 4 }, [head, ...lines]);
+}
+
 function stowCard(d) {
-  const body = [noteBox("amber", d.clockNote)];
+  const body = [];
   d.groups.forEach((g) => {
     body.push(sectionHead(g.label.toUpperCase()));
-    g.items.forEach((it) => {
-      const breached = it.status === "breached";
-      body.push(
-        box(
-          { flexDirection: "column", backgroundColor: "#fafafa", border: `1px solid ${C.line}`, borderRadius: 7, padding: "6px 8px", marginBottom: 5 },
-          [
-            text(it.ref, { fontWeight: 700, fontSize: 11.5 }),
-            text(`Arrived ${it.arrived}`, { fontSize: 10.5, color: C.muted, marginBottom: 3 }),
-            row({ label: "Received", value: `${it.received.toLocaleString("en-IN")} units` }),
-            row({ label: "Stowed", value: `${it.stowed.toLocaleString("en-IN")} units` }),
-            row({ label: "Pending", value: `${it.pending.toLocaleString("en-IN")} units`, valueColor: "#b91c1c" }),
-            row({ label: "Time elapsed", value: it.elapsed }),
-            row({
-              label: "SLA status",
-              value: breached ? `BREACHED (SLA ${it.sla}, +${it.over})` : `At risk (SLA ${it.sla})`,
-              valueColor: breached ? "#b91c1c" : "#c2410c",
-            }),
-          ],
-        ),
-      );
-    });
+    body.push(stowTable(g.items));
   });
-  if (d.moreCount > 0) body.push(text(`+ ${d.moreCount} more shipment${d.moreCount === 1 ? "" : "s"} past SLA, sent in the next message.`, { fontSize: 10.5, color: C.muted, marginBottom: 4 }));
-  body.push(noteBox("red", d.escalate));
-  if (d.dataAsOf) body.push(footer(`IRT stow numbers changed at ${d.dataAsOf} and still show these units pending.`));
+  if (d.moreCount > 0) body.push(text(`+ ${d.moreCount} more, in the next message.`, { fontSize: 10, color: C.muted }));
+  if (d.dataAsOf) body.push(footer(`IRT numbers changed at ${d.dataAsOf} and still show these pending.`));
   return [title(d.title), subtitle(d.subtitle), ...body];
 }
 
@@ -192,7 +225,7 @@ export function cardElement(card) {
   if (!build) throw new Error(`unknown card kind: ${card.kind}`);
   return box(
     {
-      width: CARD_WIDTH,
+      width: cardWidth(card),
       flexDirection: "column",
       backgroundColor: "#ffffff",
       border: `1px solid ${C.line}`,

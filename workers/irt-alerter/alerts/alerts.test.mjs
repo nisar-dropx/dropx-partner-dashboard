@@ -103,6 +103,7 @@ test("stow pendency: alerts a confirmed breach, then not again once recorded", (
   assert.equal(first.status, "send");
   assert.deepEqual(first.refs, ["HCI2_TCD4_aaaa1111"]);
   assert.equal(first.card.groups[0].items[0].pending, 100);
+  assert.match(first.caption, /^TCD4\nStowing pendency:\n- 1 shipment past SLA, total quantity: 100\n- Worst: HCI2_TCD4_aaaa1111/);
   const second = buildStowPendency(snap, { nowMs: stowNow, sent: (r) => r === "HCI2_TCD4_aaaa1111", watch: CONFIRMED });
   assert.equal(second.status, "skip");
 });

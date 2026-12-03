@@ -12,6 +12,19 @@ import { fmtIstArrival, fmtIstClock, fmtDuration, shortRef, subtitleLine } from 
 export const MESSAGE_TYPE = "irt_stow_pendency";
 export const stowKey = (ref) => `stow|${ref}`;
 
+/** WhatsApp text under the image. Counts every shipment past SLA, not only the ones drawn on this image. */
+export function stowCaption(store, due) {
+  const qty = due.reduce((n, d) => n + (d.shipment.pending ?? 0), 0);
+  const worst = [...due].sort((a, b) => b.elapsedMin - b.slaMin - (a.elapsedMin - a.slaMin) || b.shipment.pending - a.shipment.pending)[0];
+  const n = due.length;
+  return [
+    store,
+    "Stowing pendency:",
+    `- ${n} shipment${n === 1 ? "" : "s"} past SLA, total quantity: ${qty.toLocaleString("en-IN")}`,
+    `- Worst: ${shortRef(worst.shipment.refId)} \u00b7 ${worst.shipment.pending.toLocaleString("en-IN")} pending \u00b7 ${fmtDuration(worst.elapsedMin - worst.slaMin)} over SLA`,
+  ].join("\n");
+}
+
 // Keeps the image readable in WhatsApp; the runner sends further messages for the rest.
 export const MAX_SHIPMENTS_PER_MESSAGE = 5;
 
@@ -104,7 +117,7 @@ export function buildStowPendency(
     store,
     refs: shown.map((d) => d.shipment.refId),
     moreCount: due.length - shown.length,
-    caption: `${store} - Stow pendency: ${shown.length} shipment${shown.length === 1 ? "" : "s"} past SLA`,
+    caption: stowCaption(store, due),
     card: {
       kind: "stow",
       store,
