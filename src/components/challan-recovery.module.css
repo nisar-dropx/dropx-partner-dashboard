@@ -60,3 +60,5 @@
   .caseSide { align-items: flex-start; width: 100%; }
   .row { grid-template-columns: 1fr 1fr; }
 }
+
+.context {display:flex;flex-direction:column;gap:4px;margin-top:8px;font-size:11px;color:#526176;}

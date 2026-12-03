@@ -1,4 +1,7 @@
 "use client";
+import { SearchableSelect } from "@/components/searchable-select";
+import { ChallanDocumentViewer } from "@/components/challan-document-viewer";
+import { challanPaymentLabel, challanRecoveryLabel } from "@/lib/challan-context";
 
 import { useMemo, useState } from "react";
 import styles from "@/components/nl-loss.module.css";
@@ -61,6 +64,7 @@ function titleCaseStatus(value: string) {
 }
 
 function caseStatusLabel(status: string) {
+  if (["partial","awaiting_approval"].includes(status)) return challanRecoveryLabel(status);
   return statusChip[status] || titleCaseStatus(status || "unknown");
 }
 
@@ -74,6 +78,7 @@ function caseChipClass(status: string) {
 }
 
 function deductedAllocated(c: ChallanRecoveryCase) {
+  if(c.context) return c.context.recovered;
   return c.allocations
     .filter((a) => ["deducted", "recovered"].includes(a.status))
     .reduce((sum, a) => sum + a.amount, 0);
@@ -126,6 +131,7 @@ export function ChallanRecoveryWorkspace({ view: initial }: { view: ChallanRecov
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [documentCase,setDocumentCase] = useState<ChallanRecoveryCase|null>(null);
   const [people, setPeople] = useState<ChallanRecoveryPerson[]>([]);
   const [payrollMonths, setPayrollMonths] = useState<string[]>([]);
   const [optionsLoading, setOptionsLoading] = useState(false);
@@ -165,7 +171,7 @@ export function ChallanRecoveryWorkspace({ view: initial }: { view: ChallanRecov
     `${query}|${filters.station.join(",")}|${filters.status.join(",")}|${filters.month.join(",")}`
   );
 
-  const outstanding = shown.filter((c) => !["recovered", "closed", "cancelled"].includes(c.status));
+  const outstanding = shown.filter((c) => !["recovered", "closed", "cancelled", "awaiting_approval"].includes(c.status));
   const totalOutstanding = outstanding.reduce(
     (s, c) => s + Math.max(0, c.amount - deductedAllocated(c)),
     0
@@ -193,7 +199,7 @@ export function ChallanRecoveryWorkspace({ view: initial }: { view: ChallanRecov
         "Evidence URL",
         "Assignees",
         "Salary months",
-        "Split mode"
+        "Split mode", "Incident date", "Incident location", "Recovery locations", "Fine payment", "Recovered (INR)", "Outstanding (INR)"
       ],
       rows: shown.map((c) => {
         const groups = allocationSummary(c);
@@ -214,7 +220,7 @@ export function ChallanRecoveryWorkspace({ view: initial }: { view: ChallanRecov
           c.evidenceUrl,
           groups.map((g) => `${g.name || g.ref} (${money(g.total)}${g.count > 1 ? ` · ${g.count} instalments` : ""})`).join("; "),
           groups.map((g) => monthLabel(g.month)).join("; "),
-          c.splitMode
+          c.splitMode, c.context?.incidentDate||"",c.context?.incidentStation||"History unavailable",(c.context?.recoveryStations||[c.stationCode]).join(", "),challanPaymentLabel(c.context?.paymentStatus),deductedAllocated(c),Math.max(0,c.amount-deductedAllocated(c))
         ];
       })
     };
@@ -242,12 +248,12 @@ export function ChallanRecoveryWorkspace({ view: initial }: { view: ChallanRecov
     setSplitMode(c.allocations.length ? c.splitMode : "custom");
     setRows(
       c.allocations.length
-        ? c.allocations.map((a) => ({
-            ref: a.personRef,
-            name: a.personName,
-            amount: String(a.amount),
-            salaryMonth: a.salaryMonth,
-            installmentCount: String(a.installmentCount)
+        ? allocationSummary(c).map((a) => ({
+            ref: a.ref,
+            name: a.name,
+            amount: String(a.total),
+            salaryMonth: a.month,
+            installmentCount: String(a.count)
           }))
         : [{ ref: "", name: "", amount: String(c.amount), salaryMonth: "", installmentCount: "1" }]
     );
@@ -261,7 +267,7 @@ export function ChallanRecoveryWorkspace({ view: initial }: { view: ChallanRecov
     setPayrollMonths([]);
     try {
       const res = await fetch(
-        `/api/ops-pulse/losses/challan-recovery?station=${encodeURIComponent(c.stationCode)}`,
+        `/api/ops-pulse/losses/challan-recovery?station=${encodeURIComponent(c.stationCode)}&case=${encodeURIComponent(c.id)}`,
         { cache: "no-store" }
       );
       const payload = await res.json();
@@ -533,6 +539,12 @@ export function ChallanRecoveryWorkspace({ view: initial }: { view: ChallanRecov
                     <small className={crw.meta}>
                       {c.offenseDescription || "Traffic challan"} · {c.vehicleNo} · {c.stationCode} · {monthLabel(c.month)}
                     </small>
+                    {c.context ? <div className={crw.context}>
+                      <span>Incident: {c.context.incidentDate || "Date unavailable"} · {c.context.incidentStation || "Location history unavailable"}</span>
+                      <span>Recovery locations: {c.context.recoveryStations.join(", ")}</span>
+                      <span>Fine: {challanPaymentLabel(c.context.paymentStatus)} · Recovered {money(c.context.recovered)} · Outstanding {money(Math.max(0,c.amount-c.context.recovered))}</span>
+                      {c.context.mappedAssociates.length ? <span>Mapped on incident date: {c.context.mappedAssociates.map(p=>`${p.name} (${p.providerId})${p.source==="dated_default"?" · default mapping":""}`).join(", ")} · For reference; confirm responsibility.</span>:null}
+                    </div>:null}
                     {c.allocations.length ? (
                       <div className={crw.allocs}>
                         {allocationSummary(c).map((g, i) => (
@@ -559,7 +571,7 @@ export function ChallanRecoveryWorkspace({ view: initial }: { view: ChallanRecov
                         </span>
                       </div>
                     ) : null}
-                    {view.canEdit && !["recovered", "closed", "cancelled"].includes(c.status) ? (
+                    {view.canEdit && !["recovered", "closed", "cancelled", "awaiting_approval"].includes(c.status) ? (
                       <button
                         className={`${styles.button} ${styles.primary}`}
                         type="button"
@@ -573,17 +585,9 @@ export function ChallanRecoveryWorkspace({ view: initial }: { view: ChallanRecov
                             ? "Edit assignment"
                             : "Assign recovery"}
                       </button>
-                    ) : (
-                      <a
-                        className={styles.button}
-                        href={c.evidenceUrl || "#"}
-                        target="_blank"
-                        rel="noreferrer"
-                        aria-disabled={!c.evidenceUrl}
-                      >
-                        Evidence
-                      </a>
-                    )}
+                    ) : null}
+                    {c.hasDocument ? <button type="button" className={styles.button} onClick={()=>setDocumentCase(c)}>View challan</button> : <small>Document not available</small>}
+                    {c.status==="awaiting_approval" ? <a href="https://fleet.dropxlogistics.com/?view=challans" target="_blank" rel="noreferrer">Review in Fleet ↗</a>:null}
                   </div>
                 </article>
               ))}
@@ -601,6 +605,7 @@ export function ChallanRecoveryWorkspace({ view: initial }: { view: ChallanRecov
         )}
       </section>
 
+      {documentCase ? <ChallanDocumentViewer title={`Challan · ${documentCase.challanNumber}`} url={`/api/ops-pulse/losses/challan-recovery?document=1&case=${encodeURIComponent(documentCase.id)}`} onClose={()=>setDocumentCase(null)}/>:null}
       {openCase ? (
         <div className={styles.dialogBackdrop}>
           <section
@@ -624,6 +629,9 @@ export function ChallanRecoveryWorkspace({ view: initial }: { view: ChallanRecov
               </button>
             </header>
 
+            <small>Recovery locations: {(openCase.context?.recoveryStations||[openCase.stationCode]).join(", ")} · Includes linked base / XPT stations.</small>
+            {openCase.hasDocument ? <button type="button" className={styles.button} onClick={()=>setDocumentCase(openCase)}>View challan</button>:null}
+            {openCase.context?.mappedAssociates.length ? <p className={crw.context}>Incident-date mapping: {openCase.context.mappedAssociates.map(p=>p.name).join(", ")}. Confirm responsibility before selecting an associate.</p>:null}
             {openCase.status !== "bank_pending" && (view.canBankDeposit || recoveryMode === "bank_deposit") ? (
               <div className={crw.split}>
                 <span>Recovery action:</span>
@@ -784,22 +792,10 @@ export function ChallanRecoveryWorkspace({ view: initial }: { view: ChallanRecov
                 <div className={crw.rows}>
                   {rows.map((row, i) => (
                     <div key={i} className={crw.row}>
-                      <select
-                        value={row.ref}
-                        disabled={optionsLoading}
-                        onChange={(e) => {
-                          const person = people.find((p) => p.ref === e.target.value);
-                          setRow(i, { ref: e.target.value, name: person?.fullName || "" });
-                        }}
-                      >
-                        <option value="">Select associate…</option>
-                        {people.map((p) => (
-                          <option key={p.ref} value={p.ref}>
-                            {p.fullName}
-                            {p.employeeCode ? ` (${p.employeeCode})` : ""}
-                          </option>
-                        ))}
-                      </select>
+                      <SearchableSelect name={`challan-person-${i}`} value={row.ref} disabled={optionsLoading} placeholder="Search name, ID or station…"
+                        options={people.map(p=>({value:p.ref,label:`${p.fullName}${p.employeeCode?` (${p.employeeCode})`:""}`,helper:`${p.designation} · ${p.stationCodes.join(", ")}`}))}
+                        onValueChange={ref=>setRow(i,{ref,name:people.find(p=>p.ref===ref)?.fullName||""})}/>
+
                       <input
                         type="number"
                         min="0"

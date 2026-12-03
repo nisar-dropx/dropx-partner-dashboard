@@ -1,4 +1,5 @@
 import "server-only";
+import type { ChallanContext } from "@/lib/challan-context";
 import type { AuthorizationContext } from "@/lib/authorization";
 import { hasPermission } from "@/lib/authorization";
 import { mayActivateRedispute, mayMarkAlreadyRecovered } from "@/lib/ops-pulse/loss-recovery-controls";
@@ -35,6 +36,9 @@ export type ChallanBankDeposit = {
 };
 
 export type ChallanRecoveryCase = {
+  context?: ChallanContext;
+  hasDocument?: boolean;
+  documentMime?: string;
   id: string;
   challanId: string;
   challanNumber: string;
@@ -117,10 +121,10 @@ export async function loadChallanRecovery(auth: AuthorizationContext): Promise<C
   const casesResult = codes.length
     ? await readAllRows(
         supabaseAdmin
-          .from("fleet_challan_recovery_cases")
+          .from("fleet_challan_recovery_scope")
           .select("*")
           .eq("company_id", company)
-          .in("station_code", codes)
+          .overlaps("recovery_station_codes", codes)
           .order("month", { ascending: false })
           .order("created_at", { ascending: false })
       )
@@ -128,7 +132,14 @@ export async function loadChallanRecovery(auth: AuthorizationContext): Promise<C
   if (casesResult.error) throw new Error("Challan recovery cases could not be loaded.");
   const cases = casesResult.data ?? [];
 
-  const caseIds = cases.map((c) => c.id);
+  const pending = codes.length ? await readAllRows(supabaseAdmin.from("fleet_challans").select("*").eq("company_id",company).eq("status","pending_review").overlaps("recovery_station_codes",codes).order("created_at",{ascending:false})) : {data:[],error:null};
+  if (pending.error) throw new Error("New challans could not be loaded.");
+  const known = new Set(cases.map(c=>c.challan_id));
+  for (const c of pending.data ?? []) if (!known.has(c.id)) cases.push({...c,challan_id:c.id,month:c.offense_date?.slice(0,7)||"",status:"awaiting_approval",approved_by_name:"",approved_at:null});
+  const contexts = cases.length ? await supabaseAdmin.rpc("fleet_challan_context_v1", {p_company:company,p_ids:cases.map(c=>c.challan_id)}) : {data:[],error:null};
+  if (contexts.error) throw new Error("Challan payment and recovery details could not be loaded.");
+  const contextById = new Map<string,ChallanContext>((contexts.data??[]).map((r:any)=>[r.challan_id,r.context]));
+  const caseIds = cases.filter(c=>c.status!=="awaiting_approval").map((c) => c.id);
   const allocResult = caseIds.length
     ? await readAllRows(
         supabaseAdmin
@@ -174,7 +185,10 @@ export async function loadChallanRecovery(auth: AuthorizationContext): Promise<C
       stationCode: text(c.station_code),
       month: text(c.month),
       amount: num(c.amount),
-      status: text(c.status),
+      status: contextById.get(c.challan_id)?.recoveryStatus || text(c.status),
+      context: contextById.get(c.challan_id),
+      hasDocument: !!c.drive_file_id,
+      documentMime: text(c.drive_mime_type),
       offenseDescription: text(c.offense_description),
       evidenceUrl: text(c.evidence_url),
       issuingAuthority: text(c.issuing_authority),
@@ -205,29 +219,26 @@ export async function loadChallanRecovery(auth: AuthorizationContext): Promise<C
  */
 export async function loadChallanAssignOptions(
   auth: AuthorizationContext,
-  stationCode: string
+  stationCode: string,
+  caseId?: string
 ): Promise<ChallanAssignOptions> {
   if (!supabaseAdmin) throw new Error("Database service is unavailable.");
   const { company, stations } = await nlStationScope(auth);
   const code = String(stationCode || "").trim().toUpperCase();
-  const station = stations.find((s) => s.source_code === code);
-  if (!station) return { people: [], payrollMonths: [] };
-
-  const r = await supabaseAdmin.rpc("loss_recovery_people_with_locations", {
-    p_company: company,
-    p_station: station.id
-  });
-  if (r.error) throw new Error("Associates could not be loaded for this station.");
-  const people: ChallanRecoveryPerson[] = ((r.data ?? []) as any[])
-    .filter((p) => p.is_active)
-    .map((p) => ({
-      ref: text(p.ref),
-      employeeCode: text(p.employee_code),
-      fullName: text(p.full_name),
-      designation: text(p.designation),
-      stationCodes: Array.isArray(p.station_codes) ? p.station_codes.map(text) : []
-    }))
-    .sort((a, b) => a.fullName.localeCompare(b.fullName));
+  const target = caseId ? (await loadChallanRecovery(auth)).cases.find(c=>c.id===caseId) : null;
+  if (caseId && (!target || target.status==="awaiting_approval")) throw new Error("Approve this challan in Fleet before assigning recovery.");
+  const allowedCodes = target?.context?.recoveryStations || [code];
+  // Fleet's explicit recovery scope grants this case access to the linked station families.
+  const allStations = await supabaseAdmin.from("stations").select("id,station_code").eq("company_id",company).in("station_code",allowedCodes);
+  if (allStations.error) throw new Error("Recovery locations could not be loaded.");
+  if (!target && !stations.some(s=>s.source_code===code)) return {people:[],payrollMonths:[]};
+  const unique = new Map<string,ChallanRecoveryPerson>();
+  for (const station of allStations.data??[]) {
+    const r = await supabaseAdmin.rpc("loss_recovery_people_with_locations",{p_company:company,p_station:station.id});
+    if (r.error) throw new Error("Associates could not be loaded for this station.");
+    for (const p of r.data??[]) unique.set(text(p.ref),{ref:text(p.ref),employeeCode:text(p.employee_code),fullName:text(p.full_name),designation:text(p.designation),stationCodes:Array.isArray(p.station_codes)?p.station_codes.map(text):[]});
+  }
+  const people = [...unique.values()].sort((a,b)=>a.fullName.localeCompare(b.fullName));
 
   let payrollMonths: string[] = [];
   if (people.length) {
