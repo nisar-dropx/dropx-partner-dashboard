@@ -518,6 +518,21 @@ shared table, function or status value must be checked in both repos.
   already used by another file in either repo.
 - **Every migration must be safe to run twice.** Each one has a PGlite test that applies it twice.
 
+## Recovery save timeout and payment locks — 3 December 2026
+
+The recovery directory scopes former People payroll checks to the selected station before
+calculating payable. Each save loads its station directory once for the complete split,
+preserving linked-station scope, role exclusions and all existing amount/eligibility checks.
+Previously a five-person split repeated a company-wide payroll calculation per person.
+
+Workforce allocations acquire the payment-allocation company lock before reading bank state.
+Processing payments block recovery for that person and the selected payroll month, including
+overlapping partial-period bank instructions, even if the cached paid amount is absent.
+Other months and other people's processing instructions do not trigger this guard.
+Existing paid-deduction, closed-payroll and available-pay protections remain unchanged.
+Migration: `20261203080127_scope_recovery_directory_and_processing_guard.sql`.
+Regression: `scripts/test-loss-recovery-directory-timeout.mjs` (applied twice).
+
 ## Loss recovery (Team Ops → Losses)
 
 Files: `supabase/migrations/20261015130000_loss_recovery_payroll_deductions.sql`,
