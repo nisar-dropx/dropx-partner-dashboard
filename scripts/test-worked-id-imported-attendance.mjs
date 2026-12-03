@@ -3,11 +3,15 @@ import {readFileSync} from 'node:fs';
 export async function testImportedAttendance(db,{id,company,station,owner,actor,source}) {
  const sql=readFileSync('supabase/migrations/20261203135808_worked_id_imported_attendance_review.sql','utf8');
  await db.exec(sql);await db.exec(sql);
+ await db.exec(`create table test_imported_attendance_revisions(company_id uuid,work_date date);
+ create or replace function public.workforce_bump_payout_period_dependency_revision(uuid,date) returns void language sql as 'insert into public.test_imported_attendance_revisions values($1,$2)';`);
  const worker=id(3100),period=id(3101),date='2026-11-11',stamp='2026-12-02T12:00:00Z';
  await db.query("insert into workforce select (jsonb_populate_record(null::workforce,to_jsonb(w)||jsonb_build_object('id',$1::uuid,'dropx_id','TEST-BULK'))).* from workforce w where id=$2",[worker,owner]);
  await db.query("insert into field_executive_provider_mappings select (jsonb_populate_record(null::field_executive_provider_mappings,to_jsonb(m)||jsonb_build_object('id',$1::uuid,'workforce_id',$2::uuid,'provider_member_id','TEST-BULK'))).* from field_executive_provider_mappings m where workforce_id=$3 limit 1",[id(3102),worker,owner]);
  for(const day of [date,'2026-11-12'])await db.query("insert into attendance_punches(id,company_id,account_id,location_id,punch_date,source) values(gen_random_uuid(),$1,$2,$3,$4,'biometric')",[company,worker,station,day]);
  await db.query("insert into workforce_payout_attendance_values(id,company_id,workforce_id,station_id,attendance_basis,effective_from,effective_to,quantity,updated_at) values($1,$2,$3,$4,'days','2026-11-01','2026-11-30',15,$5)",[period,company,worker,station,stamp]);
+ await db.query("insert into workforce_payout_publications(id,company_id,workforce_id,station_id,period_start,period_end,publication_kind) values($1,$2,$3,$4,'2026-11-01','2026-11-30','worksheet')",[id(3105),company,worker,station]);
+ await db.query("insert into test_mapping_open values($1,'2026-11-01','2026-11-30')",[worker]);
  const adjustment=delta=>[{id:period,quantity:15,updatedAt:stamp,delta}];
  const entry=(decision,version,delta=-1)=>({workerId:worker,stationId:station,date,decision,version,reason:'Verified absent day against monthly attendance',shares:[],attendanceAdjustments:adjustment(delta)});
  const save=entries=>db.query('select save_workforce_worked_id_batch($1,$2,$3)',[company,actor,JSON.stringify(entries)]);
@@ -16,6 +20,8 @@ export async function testImportedAttendance(db,{id,company,station,owner,actor,
  await assert.rejects(save([{...entry('not_worked',0),attendanceAdjustments:[{...adjustment(-1)[0],quantity:16}]}]),/changed/);
  await assert.rejects(save([entry('not_worked',0,1)]),/adjustment/);
  await save([entry('not_worked',0)]);assert.equal(await quantity(),14);
+ assert.deepEqual((await db.query('select company_id,work_date::text from test_imported_attendance_revisions')).rows,[{company_id:company,work_date:date}],'Attendance correction invalidates the exact work month');
+ assert.deepEqual((await db.query('select period_start::text,period_end::text from queued_worked_refresh where company_id=$1 and workforce_id=$2',[company,worker])).rows,[{period_start:'2026-11-01',period_end:'2026-11-30'}],'Attendance correction queues the entire published work month');
  assert.equal(Number((await db.query('select quantity from workforce_payout_attendance_values where id=$1',[period])).rows[0].quantity),15,'Raw uploaded total stays intact');
  await assert.rejects(save([entry('not_worked',0)]),/Another reviewer/);
  await save([entry('not_worked',1)]);assert.equal(await quantity(),14,'Editing the same absence does not subtract twice');
@@ -24,6 +30,7 @@ export async function testImportedAttendance(db,{id,company,station,owner,actor,
  await save([entry('not_worked',3,0)]);assert.equal(await quantity(),15,'A date already excluded does not subtract again');
  await assert.rejects(save([entry('not_worked',4,-1),{...entry('not_worked',99),date:'2026-11-12'}]),/Another reviewer/);
  assert.equal(await quantity(),15,'Later invalid date rolls back the earlier adjustment');
+ assert.equal(Number((await db.query('select count(*) n from test_imported_attendance_revisions')).rows[0].n),4,'Failed batch rolls back dependency changes as well');
  await save([entry('reopened',4)]);
  await db.query("insert into cps_shipment_daily select (jsonb_populate_record(null::cps_shipment_daily,to_jsonb(s)||jsonb_build_object('id',$1::uuid,'work_date',$2::date,'provider_employee_id','TEST-BULK','total_delivery',3,'amazon_delivery',3))).* from cps_shipment_daily s where id=$3",[id(3103),date,source]);
  await save([entry('confirmed_work',5,1)]);assert.equal(await quantity(),16,'Missing day is explicitly added once');

@@ -176,6 +176,25 @@ test("high-frequency attendance and shipment revisions are scoped to the payout 
 test("recovery hardening versions all loader inputs and preserves FIFO audit history", () => {
   const loaderTables = new Set([...payoutLoader.matchAll(/\.from\(["']([^"']+)["']\)/g)].map((match) => match[1]));
   for (const table of loaderTables) {
+    if (table === "workforce_worked_id_absent_days" || table === "workforce_reviewed_attendance_values" || table === "workforce_reviewed_attendance_overrides") {
+      // These are private projections, not independently writable inputs. Review
+      // saves version their work month; raw attendance keeps its existing triggers.
+      const review = source("../../supabase/migrations/20261107055448_workforce_worked_id_review.sql");
+      assert.match(review, /workforce_bump_payout_period_dependency_revision\(p_company,p_date\)/);
+      assert.match(review, /enqueue_workforce_payout_dependency_refresh\(p_company,x,p_station,p_date,p_date,p_actor\)/);
+      if (table === "workforce_worked_id_absent_days") {
+        const projection = source("../../supabase/migrations/20261203081409_worked_id_absent_delivery_exclusion.sql");
+        assert.match(projection, /from public\.workforce_worked_id_reviews where decision='not_worked'/);
+        assert.match(projection, /public\.workforce_worked_id_shares s join public\.workforce_worked_id_reviews/);
+      } else {
+        const projection = source("../../supabase/migrations/20261203135808_worked_id_imported_attendance_review.sql");
+        const rawTable = table.replace("workforce_reviewed_", "workforce_payout_");
+        assert.match(projection, new RegExp(`from public\\.${rawTable}`));
+        assert.match(projection, /public\.workforce_worked_id_reviews/);
+        assert.match(recoveryHardeningMigration, new RegExp(`'${rawTable}'`));
+      }
+      continue;
+    }
     if (table === "workforce_payout_production_facts") {
       const projection = source("../../supabase/migrations/20261203081951_worked_id_absent_production_projection.sql");
       assert.match(projection, /from public\.workforce_custom_production_inputs/);
