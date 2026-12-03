@@ -1,19 +1,25 @@
 import {STATION_OUTCOME_COLUMNS} from './loss-final-outcome';
 import {styleReportWorkbook} from '../styled-report-workbook';
 
-export type OutcomeTemplateRow={station:string;month:string;tid:string;status:string};
+export type OutcomeTemplateRow={station:string;month:string;tid:string;status:string;report?:string|null;amount?:number|null};
+const TEMPLATE_COLUMNS=[...STATION_OUTCOME_COLUMNS,'Loss period','Shipment value (₹)'];
+function lossPeriod(row:OutcomeTemplateRow) {
+ const month=/^\d{4}-(0[1-9]|1[0-2])$/.test(row.month)?new Date(`${row.month}-01T00:00:00Z`).toLocaleDateString('en-GB',{month:'long',year:'numeric',timeZone:'UTC'}):row.month;
+ return [month,row.report?.toUpperCase()].filter(Boolean).join(' · ');
+}
 /** All filtered rows are included. Identifiers stay literal strings, including leading zeros. */
 export async function buildOutcomeWorkbook(rows:OutcomeTemplateRow[]) {
  const XLSX=await import('xlsx');
  const book=XLSX.utils.book_new();
- const sheet=XLSX.utils.aoa_to_sheet([STATION_OUTCOME_COLUMNS,...rows.map(r=>[r.station,r.month,r.tid,r.status,'','',''])]);
- sheet['!cols']=[16,14,24,42,24,24,70].map(wch=>({wch}));
- sheet['!autofilter']={ref:`A1:G${rows.length+1}`};
+ const sheet=XLSX.utils.aoa_to_sheet([TEMPLATE_COLUMNS,...rows.map(r=>[r.station,r.month,r.tid,r.status,'','','',lossPeriod(r),typeof r.amount==='number'&&Number.isFinite(r.amount)?r.amount:null])]);
+ sheet['!cols']=[16,14,24,42,24,24,70,30,24].map(wch=>({wch}));
+ sheet['!autofilter']={ref:`A1:I${rows.length+1}`};
  XLSX.utils.book_append_sheet(book,sheet,'Final outcomes');
  const readme=XLSX.utils.aoa_to_sheet([
   ['How to use this file','Instructions / exact value'],
   ['Scope',`${rows.length} shipments from the selected stations and filters. No page limit.`],
   ['1. Keep identifiers','Do not edit Station, Loss month or Shipment ID.'],
+  ['Reference columns','Loss period is the original loss month and type (NL/SLP). Shipment value is the recorded shipment/loss value, not the outstanding recovery balance. These columns are for reference only; editing them does not change system values.'],
   ['2. Select final outcome','Use the dropdown in column E, or copy one of the exact values below.'],
   ['Amazon says recovery is required','Recoverable'],
   ['Amazon says recovery is not required','Non-recoverable'],
@@ -27,20 +33,26 @@ export async function buildOutcomeWorkbook(rows:OutcomeTemplateRow[]) {
  ]);
  readme['!cols']=[36,110].map(wch=>({wch}));
  XLSX.utils.book_append_sheet(book,readme,'README');
- const bytes=await styleReportWorkbook(XLSX.write(book,{type:'array',compression:true}),rows.map(()=>STATION_OUTCOME_COLUMNS.map((_,i)=>({bg:i<4?'#f1f5f9':'#fff7ed'}))));
+ const bytes=await styleReportWorkbook(XLSX.write(book,{type:'array',compression:true}),rows.map(()=>TEMPLATE_COLUMNS.map((_,i)=>({bg:i<4||i>6?'#f1f5f9':'#fff7ed',...(i===8?{align:'right' as const}:{})}))));
  const {default:JSZip}=await import('jszip'),zip=await JSZip.loadAsync(bytes);
  let xml=await zip.file('xl/worksheets/sheet1.xml')!.async('string');
  xml=xml.replace(/<sheetViews>[\s\S]*?<\/sheetViews>/,'<sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>');
  // Keep identifiers and response dates as text when users edit in Excel.
  let styles=await zip.file('xl/styles.xml')!.async('string');
  const xfBlock=styles.match(/<cellXfs count="(\d+)"[^>]*>([\s\S]*?)<\/cellXfs>/)!;
- const xfs=[...xfBlock[2].matchAll(/<xf\b[^>]*(?:\/>|>[\s\S]*?<\/xf>)/g)].map(m=>m[0]);
- const textStyles=new Map<number,number>();
+ const xfs=[...xfBlock[2].matchAll(/<xf\b[^>]*?(?:\/>|>[\s\S]*?<\/xf>)/g)].map(m=>m[0]);
+ const textStyles=new Map<number,number>(),moneyStyles=new Map<number,number>();
  xml=xml.replace(/<c\b([^>]*\br="([BCF])(\d+)"[^>]*)>/g,(whole,attrs,_col,row)=>{
   if(Number(row)<2)return whole;
   const id=Number(attrs.match(/ s="(\d+)"/)?.[1]||0);
   if(!textStyles.has(id)){textStyles.set(id,xfs.length);xfs.push(xfs[id].replace(/numFmtId="\d+"/,'numFmtId="49"'));}
   return `<c${attrs.replace(/ s="\d+"/,'')} s="${textStyles.get(id)}">`;
+ });
+ xml=xml.replace(/<c\b([^>]*\br="I(\d+)"[^>]*)>/g,(whole,attrs,row)=>{
+  if(Number(row)<2)return whole;
+  const id=Number(attrs.match(/ s="(\d+)"/)?.[1]||0);
+  if(!moneyStyles.has(id)){moneyStyles.set(id,xfs.length);xfs.push(xfs[id].replace(/numFmtId="\d+"/,'numFmtId="4"'));}
+  return `<c${attrs.replace(/ s="\d+"/,'')} s="${moneyStyles.get(id)}">`;
  });
  styles=styles.replace(xfBlock[0],`<cellXfs count="${xfs.length}">${xfs.join('')}</cellXfs>`);
  zip.file('xl/styles.xml',styles);

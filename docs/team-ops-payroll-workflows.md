@@ -1,3 +1,12 @@
+## Redispute final-outcome download reference columns — 3 December 2026
+
+Download outcomes includes the original loss period/type (for example September
+2026 · NL) and numeric shipment value in rupees. Both come from the scoped case
+matched by original month and case key, including selected-row downloads. Missing
+values stay blank; zero is retained. The existing seven upload columns, outcome
+dropdown and old-file support are preserved. The additional columns are reference
+only and cannot change the saved loss amount or month when uploaded.
+
 ## Redispute month and optional response files — 1 December 2026
 
 Loss month is the first filter and defaults to the latest permission-scoped NL
