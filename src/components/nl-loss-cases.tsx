@@ -954,7 +954,7 @@ export function RecoveryForm({
                     this station. Update People or Workforce mapping first.
                   </p>
                 ) : null}
-                {validation && selected.length ? (
+                {validation && selected.length && !salaryLoading && !salaryCheckPending ? (
                   <p role="alert" className={styles.failure}>
                     {validation}
                   </p>
