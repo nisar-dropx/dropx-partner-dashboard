@@ -16,7 +16,7 @@ replace it, and stale input/versions, negative/excess totals and locked payroll
 remain blocked atomically. Bulk hours require dated attendance. Owner reassignment
 with imported attendance requires the owner's explicit absence review first.
 
-Migration `20261203145500_worked_id_imported_attendance_review.sql` is additive and
+Migration `20261203135808_worked_id_imported_attendance_review.sql` is additive and
 must be applied individually before the app release. Older clients cannot submit
 imported attendance corrections without the new explicit adjustment payload.
 Regression: `scripts/test-worked-id-review.mjs` includes the SQL migration twice,

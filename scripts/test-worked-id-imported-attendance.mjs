@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 export async function testImportedAttendance(db,{id,company,station,owner,actor,source}) {
- const sql=readFileSync('supabase/migrations/20261203145500_worked_id_imported_attendance_review.sql','utf8');
+ const sql=readFileSync('supabase/migrations/20261203135808_worked_id_imported_attendance_review.sql','utf8');
  await db.exec(sql);await db.exec(sql);
  const worker=id(3100),period=id(3101),date='2026-11-11',stamp='2026-12-02T12:00:00Z';
  await db.query("insert into workforce select (jsonb_populate_record(null::workforce,to_jsonb(w)||jsonb_build_object('id',$1::uuid,'dropx_id','TEST-BULK'))).* from workforce w where id=$2",[worker,owner]);
