@@ -733,7 +733,7 @@ export function WorkedIdReview({
           <button className="button secondary compact" disabled={loading} onClick={() => void load()}>Retry</button>
         </p>
       )}
-      {!dailyUsage && !visibilityOnly && view !== "bulk" && (
+      {!dailyUsage && !deliveryReview && view !== "bulk" && (
         <div className={styles.tabs} aria-label="Review reasons">
           {[
             ["all", "All cases"],
@@ -802,7 +802,7 @@ export function WorkedIdReview({
               >
                 Day view
               </button>
-              {!visibilityOnly && <button
+              {!deliveryReview && <button
                 aria-pressed={view === "bulk"}
                 onClick={() => setView("bulk")}
               >

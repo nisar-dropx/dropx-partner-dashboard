@@ -4,7 +4,7 @@ import { LossCaseResponse } from "./loss-case-response";
 import { LossDepartedPerson, type DepartedPayCheck } from "./loss-departed-person";
 import { commonOpenPayrollMonths } from "@/lib/ops-pulse/loss-open-payroll";
 import { LossCaseRow, LossCaseColumns } from "./loss-case-row";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useCallback, useState, startTransition } from "react";
 import { FleetMultiSelect } from "./fleet-multi-select";
 import "./loss-list-controls.css";
 import { useRouter } from "next/navigation";
@@ -195,6 +195,11 @@ export function RecoveryForm({
   onSaved?: () => void;
 }) {
   const router = useRouter();
+  const refreshKeepScroll = useCallback(() => {
+    const x = window.scrollX, y = window.scrollY;
+    startTransition(() => { router.refresh(); });
+    requestAnimationFrame(() => window.scrollTo(x, y));
+  }, [router]);
   const old = row.recovery && !row.recovery.is_deleted ? row.recovery : null;
   const [recovery, setRecovery] = useState(row.recovery),
     [outcome, setOutcome] = useState(old?.outcome_code || ""),
@@ -496,7 +501,7 @@ export function RecoveryForm({
       setRecovery(j.recovery);
       if (Number.isInteger(j.lifecycle_version)) setLifecycleVersion(j.lifecycle_version);
       setSuccess(canResponse ? "Recovery plan saved. Payroll remains paused while the redispute is active." : outcome === "already_recovered" ? "Bank deposit submitted for SLP verification. No payroll deduction is created until it is approved." : j.recovery.approval_status === "approved" ? (j.payroll_sync?.message || "Saved for payroll. The full recovery will be included in the applicable payroll calculation.") : "Exception submitted for approval. Payroll stays paused until another authorised approver confirms it.");
-      if(onSaved)onSaved();else router.refresh();
+      if(onSaved)onSaved();else refreshKeepScroll();
     } catch (e) {
       setError(e instanceof Error ? e.message : "Could not save.");
     } finally {
@@ -531,7 +536,7 @@ export function RecoveryForm({
       setRemarks("");
       setDetails({});
       setSuccess(`Plan removed. History is preserved.${j.payroll_sync?.message ? " " + j.payroll_sync.message : ""}`);
-      if(onSaved)onSaved();else router.refresh();
+      if(onSaved)onSaved();else refreshKeepScroll();
     } catch (e) {
       setError(e instanceof Error ? e.message : "Could not remove plan.");
     } finally {
@@ -638,7 +643,7 @@ export function RecoveryForm({
                         ? "Bank deposit verified. The case is marked recovered; no payroll deduction was created."
                         : "Update approved. Scheduled balances remain outstanding until collected.",
                     );
-                    if(onSaved)onSaved();else router.refresh();
+                    if(onSaved)onSaved();else refreshKeepScroll();
                   } catch (e) {
                     setError(
                       e instanceof Error
@@ -663,7 +668,7 @@ export function RecoveryForm({
           if (!recovery) return;
           setBusy(true); setError(""); try {
             const res = await fetch("/api/ops-pulse/losses/lifecycle", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "return_to_station", month: row.month, case_key: caseKey, version: lifecycleVersion, note: returnNote }) });
-            const j=await res.json(); if(!res.ok) throw Error(j.error); setReturnNote(""); setRecovery({...recovery,approval_status:"returned",approval_note:returnNote}); if (Number.isInteger(j.lifecycle_version)) setLifecycleVersion(j.lifecycle_version); setSuccess("Returned for correction. Resubmission needs final approval again."); if(onSaved)onSaved();else router.refresh();
+            const j=await res.json(); if(!res.ok) throw Error(j.error); setReturnNote(""); setRecovery({...recovery,approval_status:"returned",approval_note:returnNote}); if (Number.isInteger(j.lifecycle_version)) setLifecycleVersion(j.lifecycle_version); setSuccess("Returned for correction. Resubmission needs final approval again."); if(onSaved)onSaved();else refreshKeepScroll();
           } catch(e) {setError(e instanceof Error?e.message:"Return failed.");} finally {setBusy(false);}
         }}>Return update</button>
       </details> : null}
@@ -694,7 +699,7 @@ export function RecoveryForm({
       {showRedispute ? (
         <>
           <label>Recovery action<select aria-label="Recovery action" value="__redispute" onChange={()=>setShowRedispute(false)}><option value="__redispute">Redispute · evidence &amp; status</option><option value="recovery">Update recovery plan</option></select></label>
-          <LossCaseResponse month={row.month} caseKey={caseKey} embedded onSaved={onSaved || (() => router.refresh())}/>
+          <LossCaseResponse month={row.month} caseKey={caseKey} embedded onSaved={onSaved || refreshKeepScroll}/>
         </>
       ) : loading ? (
         <p role="status">Loading recovery…</p>
