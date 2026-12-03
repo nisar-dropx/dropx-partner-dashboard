@@ -1,4 +1,5 @@
 "use client";
+import { challanPaymentLabel, challanRecoveryLabel, type ChallanContext } from "@/lib/challan-context";
 
 import {
   AlertTriangle,
@@ -34,6 +35,9 @@ type ChallanStatus =
   | "paid_external";
 
 type FleetChallan = {
+  context?: ChallanContext;
+  recoveryStations: string[];
+  updatedAt: string;
   id: string;
   vehicleNo: string;
   stationCode: string;
@@ -104,8 +108,8 @@ const day = (value: string | null | undefined) => {
 };
 
 function recoveryHref(challan: FleetChallan) {
-  if (!challan.recoveryMonth || !challan.recoveryCaseKey) return "/ops-pulse/team-ops/losses/challan-recovery";
-  return `/ops-pulse/team-ops/losses/challan-recovery?month=${encodeURIComponent(challan.recoveryMonth)}&case=${encodeURIComponent(challan.recoveryCaseKey)}`;
+  if (!challan.recoveryMonth || !challan.recoveryCaseKey) return "https://ops.dropxlogistics.com/team-ops/losses/challan-recovery";
+  return `https://ops.dropxlogistics.com/team-ops/losses/challan-recovery?month=${encodeURIComponent(challan.recoveryMonth)}&case=${encodeURIComponent(challan.recoveryCaseKey)}`;
 }
 
 // A pending action awaiting confirmation before it fires.
@@ -128,7 +132,7 @@ function confirmSpecFor(action: PendingAction, challan: FleetChallan, hasRecover
       body: (
         <>
           This files <strong>{money(challan.amount)}</strong> for <strong>{challan.vehicleNo}</strong> into the
-          Team&nbsp;Ops NL/SLP recovery ledger for{" "}
+          Team&nbsp;Ops challan recovery for{" "}
           <strong>{challan.offenseDate ? day(challan.offenseDate) : "this month"}</strong>. You then assign the
           responsible associate/UTR and split installments there. Payroll shows this as a <em>planned</em> deduction
           until the salary month is processed.
@@ -201,6 +205,13 @@ export function FleetChallansWorkspace({
   const [canEdit, setCanEdit] = useState(false);
   const [canAdd, setCanAdd] = useState(false);
   const [driveConfigured, setDriveConfigured] = useState(false);
+  const [paymentFilter,setPaymentFilter]=useState<string[]>([]);
+  const [recoveryFilter,setRecoveryFilter]=useState<string[]>([]);
+  const [paymentDate,setPaymentDate]=useState(data.today);
+  const [paymentReference,setPaymentReference]=useState("");
+  const [paymentKind,setPaymentKind]=useState("company_paid");
+  const [recoveryLocations,setRecoveryLocations]=useState<string[]>([]);
+  const [locationNote,setLocationNote]=useState("");
   const [query, setQuery] = useState("");
   const [stations, setStations] = useState<string[]>([]);
   const [statuses, setStatuses] = useState<string[]>(["pending_review", "disputed", "approved_for_recovery", "recovering"]);
@@ -259,6 +270,7 @@ export function FleetChallansWorkspace({
         const payload = await response.json();
         if (!response.ok) throw new Error(payload.error || "Unable to open challan.");
         setDetail({ challan: payload.challan, events: payload.events || [], recoveryHref: payload.recoveryHref });
+        setRecoveryLocations(payload.challan.recoveryStations||[payload.challan.stationCode]);setLocationNote("");setPaymentReference("");
         setNote(payload.challan.responsibleNote || "");
       })
       .catch((err) => {
@@ -276,13 +288,21 @@ export function FleetChallansWorkspace({
   );
 
   const filtered = useMemo(() => {
-    const needle = query.trim().toLowerCase();
-    return challans
-      .filter((row) => (!stations.length || stations.includes(row.stationCode))
-        && (!statuses.length || statuses.includes(row.status))
-        && (!needle || `${row.vehicleNo} ${row.stationCode} ${row.challanNumber} ${row.offenseDescription}`.toLowerCase().includes(needle)))
-      .sort((a, b) => (b.offenseDate || b.createdAt).localeCompare(a.offenseDate || a.createdAt));
-  }, [challans, query, stations, statuses]);
+    const needle=query.trim().toLowerCase();
+    return challans.filter(row=>(!stations.length||row.recoveryStations.some(s=>stations.includes(s)))
+      && (!statuses.length||statuses.includes(row.status))
+      && (!paymentFilter.length||paymentFilter.includes(row.context?.paymentStatus||"unpaid"))
+      && (!recoveryFilter.length||recoveryFilter.includes(row.context?.recoveryStatus||"awaiting_approval"))
+      && (!needle||`${row.vehicleNo} ${row.recoveryStations.join(" ")} ${row.challanNumber} ${row.offenseDescription}`.toLowerCase().includes(needle)))
+      .sort((a,b)=>(b.offenseDate||b.createdAt).localeCompare(a.offenseDate||a.createdAt));
+  },[challans,query,stations,statuses,paymentFilter,recoveryFilter]);
+  function facet(key:"station"|"review"|"payment"|"recovery") {
+    const values=(r:FleetChallan,k:typeof key)=>k==="station"?r.recoveryStations:[k==="review"?r.status:k==="payment"?(r.context?.paymentStatus||"unpaid"):(r.context?.recoveryStatus||"awaiting_approval")];
+    const selections={station:stations,review:statuses,payment:paymentFilter,recovery:recoveryFilter};
+    const needle=query.trim().toLowerCase();
+    const rows=challans.filter(r=>(!needle||`${r.vehicleNo} ${r.recoveryStations.join(" ")} ${r.challanNumber} ${r.offenseDescription}`.toLowerCase().includes(needle)) && (Object.keys(selections) as (typeof key)[]).every(k=>k===key||!selections[k].length||selections[k].some(v=>values(r,k).includes(v))));
+    return [...new Set([...selections[key],...rows.flatMap(r=>values(r,key))])].sort();
+  }
 
   const outstanding = useMemo(
     () => challans.filter((row) => ["pending_review", "disputed", "approved_for_recovery", "recovering"].includes(row.status)),
@@ -311,6 +331,17 @@ export function FleetChallansWorkspace({
     } finally {
       setBusy(false);
     }
+  }
+
+  async function saveSettlement(action:"payment"|"locations") {
+    if(!detail) return;setBusy(true);setError("");
+    try {
+      const r=await fetch(`/api/fleet/challans/${detail.challan.id}/settlement`,{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({action,expectedUpdatedAt:detail.challan.updatedAt,status:paymentKind,date:paymentDate,reference:paymentReference,note:action==="locations"?locationNote:note,stations:recoveryLocations})});
+      const result=await r.json();if(!r.ok)throw new Error(result.error||"Could not save.");
+      setDetail(current=>current?{...current,...result}:current);
+      setChallans(current=>current.map(c=>c.id===result.challan.id?result.challan:c));
+      setNotice(action==="payment"?"Payment recorded. Staff recovery remains separate.":"Recovery locations updated. Incident history retained.");
+    }catch(e){setError(e instanceof Error?e.message:"Could not save.");}finally{setBusy(false);}
   }
 
   async function runStatus(status: ChallanStatus) {
@@ -370,7 +401,7 @@ export function FleetChallansWorkspace({
     title: "Fleet challans",
     subtitle: `${data.today} · outstanding and reviewed traffic fines`,
     fileName: `fleet-challans-${data.today}`,
-    headers: ["Challan", "Vehicle", "Station", "Offense date", "Amount", "Status", "Violation", "Authority", "Evidence"],
+    headers: ["Challan", "Vehicle", "Station", "Offense date", "Amount", "Status", "Violation", "Authority", "Evidence", "Fine payment", "Recovery status", "Recovered", "Outstanding", "Recovery locations"],
     rows: filtered.map((row) => [
       row.challanNumber,
       row.vehicleNo,
@@ -380,7 +411,8 @@ export function FleetChallansWorkspace({
       statusLabel[row.status],
       row.offenseDescription,
       authorityText(row.issuingAuthority),
-      row.driveViewUrl || row.evidenceUrl || ""
+      row.driveViewUrl || row.evidenceUrl || "",
+      challanPaymentLabel(row.context?.paymentStatus),challanRecoveryLabel(row.context?.recoveryStatus),row.context?.recovered||0,Math.max(0,row.amount-(row.context?.recovered||0)),row.recoveryStations.join(", ")
     ])
   };
 
@@ -446,19 +478,23 @@ export function FleetChallansWorkspace({
             allLabel="All stations"
             label="Station"
             onChange={setStations}
-            options={[...new Set(challans.map((row) => row.stationCode))].sort().map((code) => ({ value: code, label: code }))}
+            options={facet("station").map((code) => ({ value: code, label: code }))}
             values={stations}
           />
           <FleetMultiSelect
             allLabel="All statuses"
             label="Status"
             onChange={setStatuses}
-            options={(Object.keys(statusLabel) as ChallanStatus[]).map((value) => ({ value, label: statusLabel[value] }))}
+            options={facet("review").map((value) => ({ value, label: statusLabel[value as ChallanStatus] || value }))}
             values={statuses}
           />
         </div>
       </FleetMobileSection>
 
+      <div className="fc-table-toolbar">
+        <FleetMultiSelect label="Fine payment" allLabel="All payment states" alwaysSearch values={paymentFilter} options={facet("payment").map(value=>({value,label:challanPaymentLabel(value)}))} onChange={setPaymentFilter}/>
+        <FleetMultiSelect label="Staff recovery" allLabel="All recovery states" alwaysSearch values={recoveryFilter} options={facet("recovery").map(value=>({value,label:challanRecoveryLabel(value)||value}))} onChange={setRecoveryFilter}/>
+      </div>
       <div className="fc-table-panel">
         <div className="fc-table-toolbar"><span>{loading ? "Loading…" : `${filtered.length} challans`}</span></div>
         <div className="fc-table-scroll">
@@ -470,7 +506,8 @@ export function FleetChallansWorkspace({
                 <th>Challan</th>
                 <th>Offense</th>
                 <th>Amount</th>
-                <th>Status</th>
+                <th>Review</th>
+                <th>Fine payment</th><th>Staff recovery</th>
                 <th aria-label="Actions" />
               </tr>
             </thead>
@@ -492,6 +529,8 @@ export function FleetChallansWorkspace({
                   </td>
                   <td><strong>{money(row.amount)}</strong></td>
                   <td><span className={`fc-status-pill st-${row.status}`}>{statusLabel[row.status]}</span></td>
+                  <td>{challanPaymentLabel(row.context?.paymentStatus)}</td>
+                  <td><strong>{challanRecoveryLabel(row.context?.recoveryStatus)}</strong><small>{money(row.context?.recovered||0)} recovered · {money(Math.max(0,row.amount-(row.context?.recovered||0)))} outstanding</small></td>
                   <td>
                     <button className="fc-button secondary" type="button" onClick={() => setSelectedId(row.id)}>
                       Review
@@ -591,6 +630,11 @@ export function FleetChallansWorkspace({
                   <div><span className="fc-challan-k">Source</span><span className="fc-challan-v">{sourceText(detailChallan.source)}</span></div>
                 </div>
 
+                <div className="fc-challan-grid">
+                  <div><span className="fc-challan-k">Location on incident date</span><span className="fc-challan-v">{detailChallan.context?.incidentStation||"History unavailable"}</span></div>
+                  <div><span className="fc-challan-k">Mapped associate · reference only</span><span className="fc-challan-v">{detailChallan.context?.mappedAssociates.map(p=>`${p.name} (${p.providerId})${p.source==="dated_default"?" · default mapping":""}`).join(", ")||"No dated mapping"}</span></div>
+                  <div><span className="fc-challan-k">Staff recovery</span><strong>{challanRecoveryLabel(detailChallan.context?.recoveryStatus)}</strong><p>{money(detailChallan.context?.recovered||0)} recovered · {money(Math.max(0,detailChallan.amount-(detailChallan.context?.recovered||0)))} outstanding</p></div>
+                </div>
                 <div className="fc-challan-offense">
                   <span className="fc-challan-k">Violation</span>
                   <p>{detailChallan.offenseDescription || "No violation detail recorded."}</p>
@@ -613,11 +657,27 @@ export function FleetChallansWorkspace({
                   )}
                 </div>
 
+                <section className="fc-challan-review">
+                  <h3>Fine payment · {challanPaymentLabel(detailChallan.context?.paymentStatus)}</h3>
+                  {detailChallan.context?.paymentStatus!=="unpaid" ? <p>{detailChallan.context?.paymentDetails.date} · {detailChallan.context?.paymentDetails.reference} · {detailChallan.context?.paymentDetails.by}</p> : canEdit ? <div className="fc-challan-grid">
+                    <label>Paid by<select value={paymentKind} onChange={e=>setPaymentKind(e.target.value)}><option value="company_paid">Company</option><option value="external_paid">External payer</option></select></label>
+                    <label>Payment date<input type="date" value={paymentDate} max={data.today} onChange={e=>setPaymentDate(e.target.value)}/></label>
+                    <label>Receipt / transaction reference<input value={paymentReference} maxLength={200} onChange={e=>setPaymentReference(e.target.value)}/></label>
+                    <button className="fc-button primary" disabled={busy||!paymentDate||!paymentReference.trim()} onClick={()=>void saveSettlement("payment")}>Record paid · {money(detailChallan.amount)}</button>
+                  </div>:null}
+                  <small>Records an existing payment. Staff recovery is tracked separately.</small>
+                </section>
+                {canEdit ? <details className="fc-challan-review"><summary>Recovery locations · {(detailChallan.recoveryStations||[]).join(", ")}</summary>
+                  <p>Choose where recovery can be assigned. The incident location and existing deductions stay recorded.</p>
+                  <FleetMultiSelect label="Recovery locations" allLabel="Choose locations" alwaysSearch values={recoveryLocations} options={data.stationOptions.map(s=>({value:s.code,label:`${s.code} · ${s.name}`}))} onChange={setRecoveryLocations}/>
+                  <label>Reason<input value={locationNote} maxLength={2000} onChange={e=>setLocationNote(e.target.value)}/></label>
+                  <button className="fc-button secondary" disabled={busy||!recoveryLocations.length||!locationNote.trim()} onClick={()=>void saveSettlement("locations")}>Save recovery locations</button>
+                </details>:null}
                 {hasRecoveryCase ? (
                   <div className="fc-challan-recovery-banner">
                     <ShieldCheck size={16} />
                     <div>
-                      <strong>In the NL/SLP recovery ledger</strong>
+                      <strong>In OpsPulse challan recovery</strong>
                       <small>Assign the responsible associate/UTR and split installments in Team Ops.</small>
                     </div>
                     <a className="fc-button secondary" href={detail.recoveryHref || recoveryHref(detailChallan)} target="_blank" rel="noreferrer">
@@ -637,7 +697,7 @@ export function FleetChallansWorkspace({
                         {hasRecoveryCase ? "Refresh recovery case" : "Approve & open recovery"}
                       </button>
                       <button className="fc-button secondary" type="button" disabled={busy} onClick={() => setPending({ kind: "status", status: "disputed" })}>Mark disputed</button>
-                      <button className="fc-button secondary" type="button" disabled={busy} onClick={() => setPending({ kind: "status", status: "paid_external" })}>Paid outside DropX</button>
+
                       <button className="fc-button secondary" type="button" disabled={busy} onClick={() => setPending({ kind: "status", status: "disposed" })}>Disposed / closed</button>
                       <button className="fc-button danger" type="button" disabled={busy} onClick={() => setPending({ kind: "status", status: "cancelled" })}>Cancel challan</button>
                     </div>

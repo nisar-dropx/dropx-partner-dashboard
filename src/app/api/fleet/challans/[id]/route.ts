@@ -27,7 +27,7 @@ export async function GET(_request: Request, { params }: { params: { id: string 
     const id = params.id;
     const stationCodes = await resolveFleetStationCodes(authorization, companyId);
     const detail = await loadFleetChallan(companyId, id);
-    if (stationCodes && !stationCodes.includes(detail.challan.stationCode)) {
+    if (stationCodes && !detail.challan.recoveryStations.some(s=>stationCodes.includes(s))) {
       return NextResponse.json({ error: "This challan is outside your assigned stations." }, { status: 403 });
     }
     return NextResponse.json({

@@ -37,7 +37,7 @@ export async function GET(request: Request) {
 
     const existing = await supabaseAdmin
       .from("fleet_challans")
-      .select("station_code,drive_file_id")
+      .select("station_code,recovery_station_codes,drive_file_id")
       .eq("company_id", companyId)
       .eq("id", id)
       .maybeSingle();
@@ -45,7 +45,7 @@ export async function GET(request: Request) {
     if (!existing.data) return NextResponse.json({ error: "Challan was not found." }, { status: 404 });
 
     const stationCodes = await resolveFleetStationCodes(authorization, companyId);
-    if (stationCodes && !stationCodes.includes(String(existing.data.station_code || "").trim().toUpperCase())) {
+    if (stationCodes && !(existing.data.recovery_station_codes || [existing.data.station_code]).some((s:string)=>stationCodes.includes(s))) {
       return NextResponse.json({ error: "This challan is outside your assigned stations." }, { status: 403 });
     }
 

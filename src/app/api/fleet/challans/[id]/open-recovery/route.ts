@@ -3,7 +3,7 @@ import { NextResponse } from "next/server";
 import { getAuthorization, hasPermission } from "@/lib/authorization";
 import { requireCompanyId } from "@/lib/company-scope";
 import { hasActiveFleetMembership } from "@/lib/fleet-control";
-import { mapFleetChallan, resolveFleetStationCodes, teamOpsRecoveryHref } from "@/lib/fleet/challans";
+import { mapFleetChallan, loadFleetChallan, resolveFleetStationCodes, teamOpsRecoveryHref } from "@/lib/fleet/challans";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 
 export const dynamic = "force-dynamic";
@@ -34,13 +34,13 @@ async function handlePOST(request: Request) {
     if (stationCodes) {
       const existing = await supabaseAdmin
         .from("fleet_challans")
-        .select("station_code")
+        .select("station_code,recovery_station_codes")
         .eq("company_id", companyId)
         .eq("id", id)
         .maybeSingle();
       if (existing.error) throw new Error(existing.error.message);
       if (!existing.data) return NextResponse.json({ error: "Challan was not found." }, { status: 404 });
-      if (!stationCodes.includes(String(existing.data.station_code || "").trim().toUpperCase())) {
+      if (!(existing.data.recovery_station_codes || [existing.data.station_code]).some((s:string)=>stationCodes.includes(s))) {
         return NextResponse.json({ error: "This challan is outside your assigned stations." }, { status: 403 });
       }
     }
@@ -53,7 +53,7 @@ async function handlePOST(request: Request) {
       p_note: note || null
     });
     if (result.error) throw new Error(result.error.message);
-    const challan = mapFleetChallan(result.data);
+    const {challan} = await loadFleetChallan(companyId,id);
     return NextResponse.json({
       ok: true,
       challan,

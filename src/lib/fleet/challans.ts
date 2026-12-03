@@ -1,4 +1,5 @@
 import "server-only";
+import type { ChallanContext } from "@/lib/challan-context";
 import { readAllRows } from "@/lib/supabase-pagination";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 
@@ -13,6 +14,8 @@ export type FleetChallanStatus =
   | "paid_external";
 
 export type FleetChallan = {
+  context?: ChallanContext;
+  recoveryStations: string[];
   id: string;
   vehicleId: string;
   vehicleNo: string;
@@ -52,6 +55,7 @@ const text = (value: unknown) => String(value ?? "").trim();
 
 export function mapFleetChallan(row: any): FleetChallan {
   return {
+    recoveryStations: row.recovery_station_codes || [row.station_code],
     id: row.id,
     vehicleId: row.vehicle_id,
     vehicleNo: text(row.vehicle_no).toUpperCase(),
@@ -83,15 +87,20 @@ export async function listFleetChallans(companyId: string, stationCodes: string[
   let query = supabaseAdmin
     .from("fleet_challans")
     .select(
-      "id,vehicle_id,vehicle_no,station_code,state_code,challan_number,offense_at,offense_date,offense_description,issuing_authority,amount,status,source,evidence_url,drive_file_id,drive_view_url,drive_mime_type,responsible_note,recovery_month,recovery_case_key,reviewed_at,created_at,updated_at"
+      "*"
     )
     .eq("company_id", companyId)
     .order("offense_date", { ascending: false, nullsFirst: false })
     .order("created_at", { ascending: false });
-  if (stationCodes) query = query.in("station_code", stationCodes.length ? stationCodes : ["__NONE__"]);
+  if (stationCodes) query = query.overlaps("recovery_station_codes", stationCodes.length ? stationCodes : ["__NONE__"]);
   const result = await readAllRows(query);
   if (result.error) throw new Error(result.error.message);
-  return (result.data ?? []).map(mapFleetChallan);
+  const rows=(result.data??[]).map(mapFleetChallan);
+  if (!rows.length) return rows;
+  const contexts=await supabaseAdmin.rpc("fleet_challan_context_v1",{p_company:companyId,p_ids:rows.map(c=>c.id)});
+  if(contexts.error) throw new Error(contexts.error.message);
+  const byId=new Map<string,ChallanContext>((contexts.data??[]).map((r:any)=>[r.challan_id,r.context]));
+  return rows.map(c=>({...c,context:byId.get(c.id)}));
 }
 
 export async function loadFleetChallan(companyId: string, challanId: string) {
@@ -112,8 +121,10 @@ export async function loadFleetChallan(companyId: string, challanId: string) {
     .order("created_at", { ascending: false })
     .limit(50);
   if (events.error) throw new Error(events.error.message);
+  const contexts=await supabaseAdmin.rpc("fleet_challan_context_v1",{p_company:companyId,p_ids:[challanId]});
+  if(contexts.error) throw new Error(contexts.error.message);
   return {
-    challan: mapFleetChallan(result.data),
+    challan: {...mapFleetChallan(result.data),context:contexts.data?.[0]?.context as ChallanContext},
     events: (events.data ?? []).map((row): FleetChallanEvent => ({
       id: row.id,
       action: text(row.action),
@@ -151,9 +162,9 @@ export function challanStatusLabel(status: string) {
 
 // Challan recovery lives on its OWN screen, separate from the NL/SLP recovery ledger.
 export function teamOpsRecoveryHref(month: string | null, caseKey: string | null) {
-  if (!month || !caseKey) return "/ops-pulse/team-ops/losses/challan-recovery";
+  if (!month || !caseKey) return "https://ops.dropxlogistics.com/team-ops/losses/challan-recovery";
   const params = new URLSearchParams({ month, case: caseKey });
-  return `/ops-pulse/team-ops/losses/challan-recovery?${params.toString()}`;
+  return `https://ops.dropxlogistics.com/team-ops/losses/challan-recovery?${params.toString()}`;
 }
 
 export async function resolveFleetStationCodes(
