@@ -20,6 +20,7 @@ import { WorkedIdProviderActivity } from "./worked-id-provider-activity";
 import { WorkedIdPerformer } from "./worked-id-performer";
 import { WorkedIdImport } from "./worked-id-import";
 import { WorkedIdBulkPerformer } from "./worked-id-bulk-performer";
+import { workedIdSourceLabel, workedIdSourceKey, workedIdEmptySources } from '@/lib/worked-id-picker';
 type Location = {
   id: string;
   station_code: string;
@@ -35,6 +36,7 @@ type Draft = {
   reason: string;
   shares: any[];
   buddySourceId: string;
+  attendanceChoices?: Record<string, string>;
 };
 const money = (n: number) =>
   new Intl.NumberFormat("en-IN", {
@@ -70,9 +72,14 @@ const status = (r: any) =>
 const updatedLabel = (r: any) => r.updatedAt
   ? `${r.updatedBy || "Recorded user"} · ${new Date(r.updatedAt).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" })} IST`
   : "";
-const sourceKey = (s: any) => `${s.client}|${s.provider_employee_id}`;
+const sourceKey = workedIdSourceKey;
 const choices = (a: string[]) =>
   [...new Set(a)].sort().map((value) => ({ value, label: value }));
+const attendanceChoice = (d: Draft, p: any) => {
+  const saved = d.row.attendanceAdjustments?.find((a: any) => a.id === p.id);
+  const value = d.attendanceChoices?.[p.id] ?? (saved ? String(saved.delta) : '');
+  return (d.decision === 'not_worked' ? ['-1', '0'] : ['0', '1']).includes(value) ? value : '';
+};
 export function WorkedIdReview({
   locations,
   initialMonth,
@@ -103,6 +110,9 @@ export function WorkedIdReview({
     [caseType, setCaseType] = useState("all"),
     [view, setView] = useState("associate");
   const [importEditing,setImportEditing]=useState(false);
+  const [workerEditors,setWorkerEditors]=useState<Record<string,boolean>>({});
+  const workerEditing=Object.values(workerEditors).some(Boolean);
+  const workerEditor=(key:string,open:boolean)=>setWorkerEditors(state=>!!state[key]===open?state:{...state,[key]:open});
   const [bulkSourceId,setBulkSourceId]=useState("");
   const [bulkKeys,setBulkKeys]=useState<string[]>([]);
   const [gapView, setGapView] = useState("punch_without_delivery");
@@ -481,8 +491,8 @@ export function WorkedIdReview({
           sourceKey(s),
           {
             value: sourceKey(s),
-            label: `${s.provider_employee_id} · ${s.provider_employee_name || s.ownerName}`,
-            helper: s.ownerName,
+            label: workedIdSourceLabel(s),
+            helper: `${s.provider_employee_name || ''} · ${s.station_code}`,
           },
         ]),
     ).values(),
@@ -530,6 +540,14 @@ export function WorkedIdReview({
         setError(`${d.row.date}: add a short reason.`);
         return;
       }
+      if (['not_worked', 'confirmed_work'].includes(d.decision)) {
+        for (const p of d.row.bulkPeriods || []) {
+          if (p.attendance_basis !== 'days' || attendanceChoice(d, p) === '') {
+            setError(`${d.row.date}: ${p.attendance_basis === 'days' ? 'choose how this day changes the uploaded attendance total.' : 'this bulk hours upload needs dated attendance before a day-level correction.'}`);
+            return;
+          }
+        }
+      }
       if (d.decision === "worked") {
         if (!d.shares.length) {
           setError(`${d.row.date}: select the ID used.`);
@@ -575,6 +593,7 @@ export function WorkedIdReview({
               reason: d.reason,
               shares: d.decision === "worked" ? d.shares : [],
               buddySourceId: d.buddySourceId,
+              attendanceAdjustments: ['not_worked', 'confirmed_work'].includes(d.decision) ? (d.row.bulkPeriods || []).map((p: any) => ({id:p.id,quantity:p.original_quantity ?? p.quantity,updatedAt:p.updated_at,delta:Number(attendanceChoice(d,p))})) : [],
             })),
           }),
         });
@@ -1051,7 +1070,7 @@ export function WorkedIdReview({
                     >
                       Apply decision
                     </button>
-                    {bulkDecision === "confirmed_work" && <div><span className={styles.sub}>Mapped ID · selected dates</span>{[...new Map<string,any>(selected.flatMap(d=>d.row.providerIds.map((id:string)=>[id,{id,name:d.row.providerNames?.[id]||d.row.name,stationId:d.row.stationId}]))).values()].map((p:any)=><WorkedIdProviderActivity key={p.id} providerId={p.id} name={p.name} stationId={p.stationId} month={month}/>)}</div>}
+
                     {bulkDecision === "worked" && <><label>
                       Alternative worked ID
                       <SearchableSelect
@@ -1131,7 +1150,7 @@ export function WorkedIdReview({
                   </div>
                 </section>
               )}
-              {deliveryReview && drafts.filter(d=>d.enabled&&d.row.ownDeliveries>0).length>1 && <WorkedIdBulkPerformer key={drafts.filter(d=>d.enabled).map(d=>d.row.key).join(',')} rows={drafts.filter(d=>d.enabled&&d.row.ownDeliveries>0).map(d=>d.row)} month={month} onBusy={setSaving} disabled={!canEdit||saving||!evidenceReady} onSaved={message=>{setNotice(message);close();void load();}}/>}
+              {deliveryReview && bulkDecision==='confirmed_work' && drafts.filter(d=>d.enabled&&d.row.ownDeliveries>0).length>1 && <WorkedIdBulkPerformer key={drafts.filter(d=>d.enabled).map(d=>d.row.key).join(',')} rows={drafts.filter(d=>d.enabled&&d.row.ownDeliveries>0).map(d=>d.row)} month={month} onBusy={setSaving} onEditing={open=>workerEditor("bulk",open)} disabled={!canEdit||saving||!evidenceReady} onSaved={message=>{setNotice(message);close();void load();}}/>}
               {drafts.map((d, i) => {
                 const r = d.row,
                   dayPay = (pay || []).filter(
@@ -1430,36 +1449,41 @@ export function WorkedIdReview({
                           )}
                         </select>
                       </label>
-                      {r.ownDeliveries>0 && <WorkedIdPerformer row={r} month={month} disabled={!canEdit||saving||!evidenceReady||!!r.lockReason} onSaved={message=>{setNotice(message);close();void load();}}/>}
+                      {r.ownDeliveries>0 && d.decision==='confirmed_work' && <WorkedIdPerformer row={r} month={month} onBusy={setSaving} onEditing={open=>workerEditor(r.key,open)} disabled={!canEdit||saving||!evidenceReady||!!r.lockReason} onSaved={message=>{setNotice(message);close();void load();}}/>}
                       {d.decision === "confirmed_work" && <p className={styles.scope}>Confirm {r.name} performed delivery work on {r.date}. Counts one attendance day; existing attendance is not added again. Own payment rules still apply.</p>}
+                      {['not_worked','confirmed_work'].includes(d.decision) && (r.bulkPeriods || []).map((p:any) => <label key={p.id} className={styles.warning}>
+                        Attendance total · {p.quantity} {p.attendance_basis} · uploaded {p.original_quantity ?? p.quantity} · {p.effective_from} – {p.effective_to}
+                        {p.attendance_basis === 'days' ? <select aria-label={`${r.date} uploaded attendance adjustment`} value={attendanceChoice(d,p)} disabled={saving||!canEdit} onChange={e=>patch(i,{attendanceChoices:{...d.attendanceChoices,[p.id]:e.target.value}})}>
+                          <option value="">Was this date included in the uploaded total?</option>
+                          {d.decision==='not_worked' ? <><option value="-1">Yes — reduce total by 1 day</option><option value="0">Already excluded — keep total</option></> : <><option value="0">Already included — keep total</option><option value="1">Missing from total — add 1 day</option></>}
+                        </select> : <small>Use dated attendance to correct a bulk hours upload.</small>}
+                      </label>)}
                       {d.decision === "worked" && (
                         <>
                           <label>
                             Actual provider ID used
                             <SearchableSelect
-                              key={d.shares.length}
                               name={`worked-id-${i}`}
-                              value=""
-                              placeholder="Search ID or mapped name"
+                              value={d.shares.at(-1)?.source_shipment_id || ''}
+                              allowClear={false}
+                              placeholder="Search DropX ID, name or provider ID"
+                              emptyMessage={workedIdEmptySources(r, daySources(r))}
                               disabled={!canEdit || saving || !evidenceReady}
                               options={daySources(r)
                                 .filter(
                                   (s: any) =>
-                                    !s.lockReason &&
-                                    !d.shares.some(
-                                      (x) => x.source_shipment_id === s.id,
-                                    ),
+                                    !s.lockReason,
                                 )
                                 .map((s: any) => ({
                                   value: s.id,
-                                  label: `${s.provider_employee_id} · ${s.provider_employee_name || s.ownerName}`,
+                                  label: workedIdSourceLabel(s),
                                   helper: `${s.ownerName} · ${s.ownerDropxId} · ${s.counts.total_delivery} deliveries · Report ${s.station_code} · Mapped ${s.mappedStations || s.station_code} · ${s.payMethod}`,
                                 }))}
                               onValueChange={(id) => {
                                 const s = daySources(r).find(
                                   (x: any) => x.id === id,
                                 );
-                                if (s)
+                                if (s && !d.shares.some(x => x.source_shipment_id === s.id))
                                   patch(i, {
                                     shares: [...d.shares, makeShare(s)],
                                   });
@@ -1624,7 +1648,7 @@ export function WorkedIdReview({
                                 .filter((s: any) => s.ownerPunches > 0)
                                 .map((s: any) => ({
                                   value: s.id,
-                                  label: `${s.ownerName} · ${s.provider_employee_id}`,
+                                  label: workedIdSourceLabel(s),
                                   helper: `${s.ownerDropxId} · ${s.counts.total_delivery} deliveries`,
                                 }))}
                               onValueChange={(v) =>
@@ -1708,7 +1732,7 @@ export function WorkedIdReview({
               </span>
               <button
                 className="button"
-                disabled={saving || !selected.length || !evidenceReady}
+                disabled={saving || workerEditing || !selected.length || !evidenceReady}
                 onClick={() => void save()}
               >
                 {saving

@@ -19,10 +19,11 @@ type SearchableSelectProps = {
   disabled?: boolean;
   allowClear?: boolean;
   maxOptions?: number;
+  emptyMessage?: string;
   onValueChange?: (value: string) => void;
 };
 
-export function SearchableSelect({ name, options, defaultValue, value: controlledValue, placeholder, required, disabled, allowClear = true, maxOptions = 30, onValueChange }: SearchableSelectProps) {
+export function SearchableSelect({ name, options, defaultValue, value: controlledValue, placeholder, required, disabled, allowClear = true, maxOptions = 30, emptyMessage = 'No matches', onValueChange }: SearchableSelectProps) {
   const isControlled = controlledValue !== undefined;
   const initialValue = isControlled ? controlledValue ?? "" : defaultValue ?? "";
   const initialOption = options.find((option) => option.value === initialValue);
@@ -224,7 +225,7 @@ export function SearchableSelect({ name, options, defaultValue, value: controlle
               {option.helper ? <small>{option.helper}</small> : null}
             </button>
           )) : (
-            <div className="searchable-empty">No matches</div>
+            <div className="searchable-empty">{options.length ? 'No matches' : emptyMessage}</div>
           )}
         </div>
       ) : null}

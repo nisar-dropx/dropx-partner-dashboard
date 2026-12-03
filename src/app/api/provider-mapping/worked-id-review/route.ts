@@ -167,6 +167,7 @@ export async function POST(req: Request) {
         reason: e.reason,
         shares: e.shares || [],
         buddySourceId: e.buddySourceId,
+        attendanceAdjustments: e.attendanceAdjustments,
         sources: p.mode === 'assign_performer_batch' || importing ? e.sources : undefined,
       };
       if (e.decision === "training") {

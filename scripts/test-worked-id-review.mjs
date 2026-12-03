@@ -313,4 +313,6 @@ const {testDeliveryReview}=await import('./test-worked-id-delivery-review.mjs');
 await testDeliveryReview(db,{id,company,station,owner,actor,source});
 const {testPerformer}=await import('./test-worked-id-performer.mjs');
 await testPerformer(db,{id,company,station,worker,owner,actor,source});
+const {testImportedAttendance}=await import('./test-worked-id-imported-attendance.mjs');
+await testImportedAttendance(db,{id,company,station,owner,actor,source});
 await db.close();

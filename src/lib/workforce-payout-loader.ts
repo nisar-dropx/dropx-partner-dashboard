@@ -339,7 +339,7 @@ export async function loadWorkforcePayoutRows(
     const production: any[] = [];
     const chunkResults = await mapWithConcurrency(chunkedValues(payoutInputWorkforceIds, 100), 3, async (workforceChunk) => {
       const [attendanceResult, attendancePeriodsResult, paymentFieldResult, productionResult] = await Promise.all([
-        readAllRows(admin.from("workforce_payout_attendance_overrides")
+        readAllRows(admin.from("workforce_reviewed_attendance_overrides")
           .select("id,workforce_id,station_id,work_date,attendance_status,work_minutes")
           .eq("company_id", companyId)
           .in("workforce_id", workforceChunk)
@@ -347,7 +347,7 @@ export async function loadWorkforcePayoutRows(
           .lte("work_date", toDate)
           .order("work_date")
           .order("id")),
-        readAllRows(admin.from("workforce_payout_attendance_values")
+        readAllRows(admin.from("workforce_reviewed_attendance_values")
           .select("id,workforce_id,station_id,attendance_basis,effective_from,effective_to,quantity")
           .eq("company_id", companyId)
           .in("workforce_id", workforceChunk)

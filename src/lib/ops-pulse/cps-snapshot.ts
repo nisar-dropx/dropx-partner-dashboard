@@ -239,8 +239,8 @@ const snapshot = cache(
     };
     // Same entered inputs as Dashboard. These private facts never leave the server.
     const payoutInputs = await Promise.all([
-      readAllRows(supabaseAdmin.from("workforce_payout_attendance_overrides").select("workforce_id,work_date,attendance_status,work_minutes").eq("company_id", company).gte("work_date", attendanceFrom).lte("work_date", to).order("id")),
-      readAllRows(supabaseAdmin.from("workforce_payout_attendance_values").select("id,workforce_id,station_id,attendance_basis,effective_from,effective_to,quantity").eq("company_id", company).lte("effective_from", to).gte("effective_to", attendanceFrom).order("id")),
+      readAllRows(supabaseAdmin.from("workforce_reviewed_attendance_overrides").select("workforce_id,work_date,attendance_status,work_minutes").eq("company_id", company).gte("work_date", attendanceFrom).lte("work_date", to).order("id")),
+      readAllRows(supabaseAdmin.from("workforce_reviewed_attendance_values").select("id,workforce_id,station_id,attendance_basis,effective_from,effective_to,quantity").eq("company_id", company).lte("effective_from", to).gte("effective_to", attendanceFrom).order("id")),
       readAllRows(supabaseAdmin.from("workforce_payment_field_overrides").select("workforce_id,station_id,payment_field_id,field_code_snapshot,effective_from,effective_to,input_value").eq("company_id", company).lte("effective_from", to).gte("effective_to", attendanceFrom).order("id")),
       readAllRows(supabaseAdmin.from("workforce_custom_production_inputs").select("workforce_id,station_id,payment_field_id,field_code_snapshot,work_date,units").eq("company_id", company).gte("work_date", attendanceFrom).lte("work_date", to).order("id")),
     ]);

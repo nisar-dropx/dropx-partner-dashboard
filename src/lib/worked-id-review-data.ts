@@ -50,11 +50,11 @@ export async function loadWorkedIdReview(
     st.data.map((s) => [s.id, { ...s, ...owners.byStation.get(s.id)! }]),
   );
   const selectedCodes = st.data.map((s) => s.station_code);
-  const bulkResult = deliveriesWithoutPunch ? { data: [], error: null } : await readAllRows(
+  const bulkResult = await readAllRows(
     db
-      .from("workforce_payout_attendance_values")
+      .from("workforce_reviewed_attendance_values")
       .select(
-        "id,workforce_id,station_id,effective_from,effective_to,attendance_basis,quantity,source_type,source_batch_id,source_row_id,updated_at",
+        "id,workforce_id,station_id,effective_from,effective_to,attendance_basis,quantity,original_quantity,source_type,source_batch_id,source_row_id,updated_at",
       )
       .eq("company_id", company)
       .in("station_id", stationIds)
@@ -441,7 +441,7 @@ export async function loadWorkedIdReview(
               from: a.effective_from,
               to: a.effective_to,
               values: a.payment_values || {},
-              components: (a.payment_components || []).map((c: any) => ({
+              components: (a.payment_components || []).filter((c: any) => c.active !== false && c.is_active !== false).map((c: any) => ({
                 code: c.code || c.component_code,
                 label: c.label,
                 type: c.type || c.component_type,
@@ -492,16 +492,14 @@ export async function loadWorkedIdReview(
       r.punches++;
       r.punchTimes.push(p.punch_time);
     }
-    if (dailyUsage)
-      r.hasPaySetup = r.payPlans.some(
-        (plan: any) => plan.components.length > 0,
-      );
+    r.hasFixedPay = r.hasFixedPay ?? r.hasPaySetup;
     if (!r.hasPaySetup && r.ownDeliveries>0) {
       const reportedIds=new Set(shipments.filter(s=>s.work_date===r.date&&s.station_code===r.stationCode&&Number(s.total_delivery)>0).map(s=>normalizePayoutIdentity(s.provider_employee_id)));
       const dated=mappings.filter(m=>fixed(m)&&active(m,r.date)&&reportedIds.has(normalizePayoutIdentity(m.provider_member_id))&&wm.get(m.workforce_id||m.contractor_id||m.employee_id||m.field_executive_id)?.id===w.id);
       const payStations=[...new Set(dated.map(m=>m.station_id))];
-      if(payStations.length===1){r.hasPaySetup=true;r.payrollStationId=payStations[0];r.payrollStationCode=stationCodes.get(payStations[0]);}
+      if(payStations.length===1){r.hasPaySetup=true;r.hasFixedPay=true;r.payrollStationId=payStations[0];r.payrollStationCode=stationCodes.get(payStations[0]);}
     }
+    if (dailyUsage) r.hasPaySetup = r.payPlans.some((plan: any) => plan.components.length > 0) || r.hasFixedPay;
     r.bulkPeriods = bulkInputs.filter(
       (a) =>
         a.workforce_id === w.id &&
@@ -669,6 +667,7 @@ export async function loadWorkedIdReview(
         version: review.version,
         reason: review.reason,
         reviewId: review.id,
+        attendanceAdjustments: review.attendance_adjustments || [],
         updatedAt: review.updated_at,
         updatedBy: reviewers.get(review.updated_by) || review.updated_by,
         payoutStatus: dailyUsage ? undefined : workedIdPayoutStatus(review,

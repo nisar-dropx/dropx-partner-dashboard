@@ -1,3 +1,29 @@
+## Worked ID review: dated pickers and imported attendance — 3 December 2026
+
+Review pickers show DropX ID, workforce name and provider ID. Selected alternative
+IDs remain visible, and common-date choices keep distinct dated owners separate.
+Mapped-worker confirmation shows the existing worker immediately and loads change
+options only on demand. Fixed/MG eligibility is retained independently of the
+general Daily ID usage view; pure production, inactive and zero fixed components
+cannot qualify for any of the three review queues or performer choices.
+
+An aggregate attendance upload does not identify which dates its total includes.
+Day review therefore requires an explicit total adjustment: absent minus one or
+already excluded; confirmed work plus one or already included. These are versioned
+review overlays, never edits to the original upload/punches. Payout and CPS readers
+use the reviewed attendance views. Reopening removes the overlay; repeated saves
+replace it, and stale input/versions, negative/excess totals and locked payroll
+remain blocked atomically. Bulk hours require dated attendance. Owner reassignment
+with imported attendance requires the owner's explicit absence review first.
+
+Migration `20261203145500_worked_id_imported_attendance_review.sql` is additive and
+must be applied individually before the app release. Older clients cannot submit
+imported attendance corrections without the new explicit adjustment payload.
+Regression: `scripts/test-worked-id-review.mjs` includes the SQL migration twice,
+15→14 and keep-total cases, reopen, stale data, atomic rollback, raw preservation,
+daily override exclusion and owner-to-actual-worker conservation. No production
+payroll decisions are made for testing.
+
 ## Advance payroll month filter and open deduction reallocation — 3 December 2026
 
 The register payroll-month facet derives actual deducted months from recovery
