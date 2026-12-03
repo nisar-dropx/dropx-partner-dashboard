@@ -23,3 +23,18 @@ Both mismatch queues support a common decision across selected dates and individ
 Loading reuses selected-station evidence, checks only remaining stations, bounds parallel reads and reads current month allocations once. A failed source query is an error, never an empty successful result. Superseded browser requests are cancelled, and periodic refresh pauses while loading or editing.
 
 Deliveries without punches now supports selection across associates and dates, plus an Excel roundtrip. Download follows current filters or selected rows and includes identities, raw evidence, effective payment terms and saved history. Orange columns have decision, dated worker and owner-worked dropdowns plus the verification note. Blank decisions are skipped. Upload refreshes evidence and rejects stale review versions. Preview uses the real transaction validator with rollback; confirm applies up to 200 day updates atomically. Locks, scope, version checks, source conservation and publication refresh remain enforced. No writes are automatically retried. Mixed partial/shared quantities stay in the individual review.
+
+## Fresh monthly reads and mapped default — 3 December 2026
+
+The review uses service-role-only `worked_id_read_snapshot` and
+`worked_id_outside_evidence` to fetch the same raw monthly evidence in two reads,
+rather than paging biometric/report rows over hundreds of HTTP requests. Both
+functions are read-only, bounded at 100,000 rows per source, and fail visibly on
+incomplete evidence. Endpoint location authorization and output redaction remain
+unchanged. Cross-station punches use the same identity aliases and biometric-only
+rule; no attendance or payout decision is cached. Approval routing is memoized
+only within a single request. Test: `node scripts/test-worked-id-snapshot.mjs`.
+
+The common decision panel shows mapped provider IDs/names for confirmed work.
+Alternative ID and owner-worked inputs appear only for another-ID decisions;
+the alternative selection remains visible after choosing it.

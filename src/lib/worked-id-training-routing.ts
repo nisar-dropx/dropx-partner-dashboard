@@ -35,7 +35,9 @@ export async function workedIdTrainingRouting(
       "The station’s Cluster Manager/AOM could not be resolved. Check the People reporting hierarchy.",
     );
   const active = new Set((profiles.data || []).map((x) => x.id));
+  const memo=new Map<string,{userIds:string[];names:string[];level:any}>();
   return (station: string, requester: string) => {
+    const key=station+'|'+requester,cached=memo.get(key);if(cached)return cached;
     const ownPeople = new Set(
       (links.data || [])
         .filter((x) => x.user_id === requester)
@@ -58,6 +60,6 @@ export async function workedIdTrainingRouting(
           .map((x) => x.user_id),
       ),
     ];
-    return { userIds: users, names: route.names, level: route.level };
+    const result={ userIds: users, names: route.names, level: route.level };memo.set(key,result);return result;
   };
 }

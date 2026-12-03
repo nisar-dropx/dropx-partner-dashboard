@@ -130,8 +130,9 @@ test("all financial readers use reviewed facts; operational evidence remains raw
   );
   assert.match(
     readFileSync("src/lib/worked-id-review-data.ts", "utf8"),
-    /\.from\("attendance_punches"\)/,
+    /\.rpc\("worked_id_read_snapshot"/,
   );
+  assert.match(readFileSync("supabase/migrations/20261203120723_worked_id_read_snapshot.sql", "utf8"), /from public\.attendance_punches[\s\S]*source='biometric'/);
 });
 
 test("combined Delivery splits conserve Amazon/SWA and all four payment categories", async () => {

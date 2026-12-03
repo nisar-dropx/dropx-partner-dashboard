@@ -103,6 +103,7 @@ export function WorkedIdReview({
     [caseType, setCaseType] = useState("all"),
     [view, setView] = useState("associate");
   const [importEditing,setImportEditing]=useState(false);
+  const [bulkSourceId,setBulkSourceId]=useState("");
   const [bulkKeys,setBulkKeys]=useState<string[]>([]);
   const [gapView, setGapView] = useState("punch_without_delivery");
   const visibilityOnly = false;
@@ -338,6 +339,7 @@ export function WorkedIdReview({
     setValidatedSignature("");
     setError("");
     setBulkReason("");
+    setBulkSourceId("");
     setBulkDecision(deliveryReview ? "confirmed_work" : "worked");
     setPay(null);
     setPayError("");
@@ -486,6 +488,7 @@ export function WorkedIdReview({
     ).values(),
   ] as { value: string; label: string; helper: string }[];
   function applyId(key: string) {
+    setBulkSourceId(key);
     const next = drafts.map((d) => {
       if (!d.enabled) return d;
       const source = daySources(d.row).find((s: any) => sourceKey(s) === key);
@@ -1025,7 +1028,7 @@ export function WorkedIdReview({
                       Decision
                       <select
                         value={bulkDecision}
-                        onChange={(e) => setBulkDecision(e.target.value)}
+                        onChange={(e) => {setBulkDecision(e.target.value);setError("");}}
                       >
                         {deliveryReview && <option value="confirmed_work">Mapped associate worked — count attendance</option>}
                         <option value="worked">Worked using another ID</option>
@@ -1037,21 +1040,23 @@ export function WorkedIdReview({
                     <button
                       className="button secondary"
                       disabled={!canEdit || saving || !evidenceReady}
-                      onClick={() =>
+                      onClick={() => {
+                        setError("");
                         setDrafts((ds) =>
                           ds.map((d) =>
                             d.enabled ? { ...d, decision: bulkDecision } : d,
                           ),
-                        )
-                      }
+                        );
+                      }}
                     >
                       Apply decision
                     </button>
-                    <label>
-                      Same worked ID
+                    {bulkDecision === "confirmed_work" && <div><span className={styles.sub}>Mapped ID · selected dates</span>{[...new Map<string,any>(selected.flatMap(d=>d.row.providerIds.map((id:string)=>[id,{id,name:d.row.providerNames?.[id]||d.row.name,stationId:d.row.stationId}]))).values()].map((p:any)=><WorkedIdProviderActivity key={p.id} providerId={p.id} name={p.name} stationId={p.stationId} month={month}/>)}</div>}
+                    {bulkDecision === "worked" && <><label>
+                      Alternative worked ID
                       <SearchableSelect
                         name="bulk-worked-id"
-                        value=""
+                        value={bulkSourceId}
                         placeholder="Find ID or mapped name"
                         options={commonOptions}
                         onValueChange={applyId}
@@ -1102,6 +1107,7 @@ export function WorkedIdReview({
                         </option>
                       </select>
                     </label>
+                    </>}
                     <label>
                       Common review note
                       <input

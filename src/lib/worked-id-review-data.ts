@@ -4,7 +4,7 @@ import { loadPeopleOperationalHierarchy } from "./people-operational-hierarchy";
 import { nlPeopleClusters } from "./ops-pulse/nl-loss-clusters";
 import { supabaseAdmin } from "./supabase-admin";
 import { readAllRows } from "./supabase-pagination";
-import { readWorkedIdRows, workedIdReadBatches } from "./worked-id-read";
+import { readWorkedIdRows } from "./worked-id-read";
 import {
   workedIdCounts,
   workedIdKey,
@@ -72,6 +72,11 @@ export async function loadWorkedIdReview(
   const evidenceTo = [to, ...bulkInputs.map((p) => p.effective_to)]
     .sort()
     .at(-1)!;
+  const snapshotPromise = (async () => {
+    const result = await db.rpc("worked_id_read_snapshot", {p_company: company, p_from: evidenceFrom, p_to: evidenceTo, p_stations: stationIds});
+    if (result.error || !result.data) throw Error("Monthly evidence could not be loaded. Please retry.");
+    return result.data as {mappings:any[];punches:any[];shipments:any[]};
+  })();
   const results = await Promise.all([
     readWorkedIdRows(() =>
       db
@@ -82,43 +87,9 @@ export async function loadWorkedIdReview(
         .eq("company_id", company)
         .order("id"),
     ),
-    readAllRows(
-      db
-        .from("field_executive_provider_mappings")
-        .select(
-          "id,workforce_id,employee_id,contractor_id,field_executive_id,provider_member_id,station_id,effective_from,effective_to,payment_values,production_threshold_config,providers(code,name),payment_methods(name,payment_method_components(component_code,label,component_type,pay_schedule,is_active))",
-        )
-        .eq("company_id", company)
-        .in("status", ["active", "closed"])
-        .lte("effective_from", evidenceTo)
-        .or(`effective_to.is.null,effective_to.gte.${evidenceFrom}`)
-        .order("id"),
-    ),
-    readWorkedIdRows(() =>
-      db
-        .from("attendance_punches")
-        .select(
-          "id,account_id,employee_id,contractor_id,field_executive_id,punch_date,punch_time,location_id",
-        )
-        .eq("company_id", company)
-        .eq("source", "biometric")
-        .in("location_id", stationIds)
-        .gte("punch_date", evidenceFrom)
-        .lte("punch_date", evidenceTo)
-        .order("id"),
-    ),
-    readWorkedIdRows(() =>
-      db
-        .from("cps_shipment_daily")
-        .select(
-          "id,work_date,station_code,client,provider_employee_id,provider_employee_name,amazon_delivery,swa_delivery,total_delivery,c_return,mfn,mfn_return,assigned_count,delivery_assigned_count,pickup_assigned_count",
-        )
-        .eq("company_id", company)
-        .in("station_code", selectedCodes)
-        .gte("work_date", evidenceFrom)
-        .lte("work_date", evidenceTo)
-        .order("id"),
-    ),
+    snapshotPromise.then(data=>({data:data.mappings,error:null})),
+    snapshotPromise.then(data=>({data:data.punches.filter(p=>stationIds.includes(p.location_id)),error:null})),
+    snapshotPromise.then(data=>({data:data.shipments.filter(s=>selectedCodes.includes(s.station_code)),error:null})),
     readAllRows(
       db
         .from("workforce_worked_id_reviews")
@@ -239,25 +210,14 @@ export async function loadWorkedIdReview(
   // Selected-station reports are already loaded. Only read the remaining
   // stations for whole-day verification, avoiding a second copy of the month.
   const evidence: any[] = [...shipments];
-  const outsideCodes = `station_code.is.null,station_code.not.in.(${selectedCodes.map(c=>JSON.stringify(c)).join(",")})`;
-  const extraEvidence = await workedIdReadBatches(memberIds, 100, async batch => {
-    const result = await readAllRows(
-      db
-        .from("cps_shipment_daily")
-        .select(
-          "provider_employee_id,provider_employee_name,work_date,client,station_code,total_delivery",
-        )
-        .eq("company_id", company)
-        .in("provider_employee_id", batch)
-        .or(outsideCodes)
-        .gte("work_date", evidenceFrom)
-        .lte("work_date", evidenceTo)
-        .order("id"),
-    );
-    if (result.error) throw Error(result.error.message);
-    return result.data || [];
-  });
-  evidence.push(...extraEvidence.flat());
+  const deliveredIdentities = (deliveriesWithoutPunch || lowDelivery) ? [...new Set(shipments.filter(s=>Number(s.total_delivery)>0).flatMap(s=>{
+    const owner=resolve(s),w=owner.kind==='mapped'?wm.get(owner.workforceId):null;
+    return w?[w.id,w.source_profile_id].filter(Boolean):[];
+  }))] : [];
+  const outsideResult = await db.rpc('worked_id_outside_evidence',{p_company:company,p_from:evidenceFrom,p_to:evidenceTo,p_stations:stationIds,p_members:memberIds,p_identities:deliveredIdentities});
+  if(outsideResult.error||!outsideResult.data)throw Error('Cross-station evidence could not be verified. Please retry.');
+  const outside=outsideResult.data as {shipments:any[];punches:any[]};
+  evidence.push(...outside.shipments);
   const ownDelivery = new Map<string, number>();
   const periodDeliveryEvidence: {
     workerId: string;
@@ -332,17 +292,11 @@ export async function loadWorkedIdReview(
     }))];
     const present = new Set<string>();
     const candidatePunches: any[] = punches.filter(p=>p.punch_date>=from && p.punch_date<=to);
-    const extraPunches = await workedIdReadBatches(identities, 40, async batch => {
-      const ids = batch.join(",");
-      const result = await readAllRows(db.from("attendance_punches")
-        .select("id,account_id,employee_id,contractor_id,field_executive_id,punch_date,punch_time,location_id")
-        .eq("company_id", company).eq("source", "biometric").gte("punch_date", from).lte("punch_date", to)
-        .or(`and(or(location_id.is.null,location_id.not.in.(${stationIds.join(",")})),or(${["account_id", "employee_id", "contractor_id", "field_executive_id"].map(k => `${k}.in.(${ids})`).join(",")}))`).order("id"));
-      if (result.error) throw Error("Biometric attendance could not be verified. Please retry.");
-      return result.data || [];
-    });
+    const identitySet = new Set(identities);
+    const extraPunches = outside.punches.filter(p=>p.punch_date>=from&&p.punch_date<=to&&!stationIds.includes(p.location_id)&&
+      [p.account_id,p.employee_id,p.contractor_id,p.field_executive_id].some(id=>identitySet.has(id)));
     const seenPunches = new Set(candidatePunches.map(p=>p.id));
-    for(const p of extraPunches.flat())if(!seenPunches.has(p.id)){seenPunches.add(p.id);candidatePunches.push(p);}
+    for(const p of extraPunches)if(!seenPunches.has(p.id)){seenPunches.add(p.id);candidatePunches.push(p);}
     const punchesByDay = new Map<string, any[]>();
       for (const p of candidatePunches) {
         const w = wm.get(p.account_id || p.field_executive_id || p.contractor_id || p.employee_id);
@@ -823,6 +777,7 @@ export async function loadWorkedIdReview(
   if (trainingResult.error) throw Error(trainingResult.error.message);
   const training = trainingResult.data || [];
   const route = await workedIdTrainingRouting(company, stationIds, hierarchy);
+  const registeredFormatter = new Intl.DateTimeFormat("en-CA", {timeZone:"Asia/Kolkata",year:"numeric",month:"2-digit",day:"2-digit"});
   for (const r of rows.values()) {
     const t = training.find(
       (x) =>
@@ -853,12 +808,7 @@ export async function loadWorkedIdReview(
       : null;
     r.trainingRoute = route(r.stationId, viewerId).names;
     const registered = r.registeredAt
-      ? new Intl.DateTimeFormat("en-CA", {
-          timeZone: "Asia/Kolkata",
-          year: "numeric",
-          month: "2-digit",
-          day: "2-digit",
-        }).format(new Date(r.registeredAt))
+      ? registeredFormatter.format(new Date(r.registeredAt))
       : "";
     r.registeredDate = registered;
     r.trainingEligible =
