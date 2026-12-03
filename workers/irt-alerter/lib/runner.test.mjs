@@ -209,3 +209,17 @@ test("TESTING_GROUP_JID routes every store to the testing group but still writes
   assert.equal(calls.sent[0].to, "120363429732355530@g.us");
   assert.ok(state.jobsDone["2026-12-03|recon|TCD4"]);
 });
+
+test("--group test sends use a fresh client_ref each time (the bot ignores repeated refs); live sends keep a stable one", async () => {
+  const { deps, calls } = harness({ snapFor: clean });
+  const t = IST("2026-12-03T12:00:00");
+  const testOpts = { ...live, job: "recon", testGroup: "test@g.us" };
+  await runTick({ nowMs: t, stores, state: emptyState(), deps, opts: testOpts, log: () => {} });
+  await new Promise((r) => setTimeout(r, 5));
+  await runTick({ nowMs: t, stores, state: emptyState(), deps, opts: testOpts, log: () => {} });
+  assert.notEqual(calls.sent[0].clientRef, calls.sent[1].clientRef);
+  assert.match(calls.sent[0].clientRef, /^[A-Za-z0-9_-]{8,64}$/);
+  const real = harness({ snapFor: clean });
+  await runTick({ nowMs: IST("2026-12-03T06:02:00"), stores, state: emptyState(), deps: real.deps, opts: live, log: () => {} });
+  assert.equal(real.calls.sent[0].clientRef, "irt-recon-TCD4-2026-12-03");
+});

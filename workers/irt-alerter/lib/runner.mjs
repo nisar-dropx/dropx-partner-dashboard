@@ -169,7 +169,11 @@ export async function runTick({ nowMs, stores, state, deps, opts: o = {}, log = 
     if (!group.to) return { outcome: "failed", reason: "no WhatsApp group configured for this store" };
     if (sentCount > 0 && opts.sendGapMs) await deps.sleep?.(opts.sendGapMs);
     try {
-      await deps.send({ to: group.to, clientRef, png, caption: built.caption });
+      // The Report Bot treats a repeated client_ref as a retry and returns the cached result WITHOUT posting.
+      // A manual --group test must always post, so it gets a one-off ref (real runs keep the stable ref so a
+      // retry can never post twice).
+      const ref = opts.testGroup ? `${clientRef}-t${Date.now().toString(36)}`.slice(0, 64) : clientRef;
+      await deps.send({ to: group.to, clientRef: ref, png, caption: built.caption });
     } catch (err) {
       return { outcome: "failed", reason: String(err?.message ?? err) };
     }
