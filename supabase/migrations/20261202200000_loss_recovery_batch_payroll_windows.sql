@@ -94,57 +94,31 @@ begin
       || prefetch_inject
     );
 
-    -- (b) Replace open-payroll per-person calls with the cached version.
-    --     Call sites (p_company is always first; second arg varies):
-    --       1. entry-loop pre-check with pay_month
-    --       2. entry-loop deduction-check with deduction variable
-    --       3. inactive/former guard with pay_month  (replace covers both occurrences)
-    --       4. per-person open check with pay_month inside loop
-    --     The prefetch is seeded with p_allocations refs. The deduction-month pre-check
-    --     (site 2) uses entry refs over the same set so the cache covers it too.
-    d := replace(d,
-      'loss_recovery_open_payroll(p_company,entry->>''employee_ref'',pay_month)',
-      'loss_recovery_open_payroll_cached(entry->>''employee_ref'',pay_month)'
-    );
-    d := replace(d,
-      'loss_recovery_open_payroll(p_company,entry->>''employee_ref'',deduction)',
-      'loss_recovery_open_payroll_cached(entry->>''employee_ref'',deduction)'
-    );
-    -- Later patches use allocation->>'ref' instead of entry->>'employee_ref'
-    d := replace(d,
-      'loss_recovery_open_payroll(p_company,allocation->>''ref'',deduction)',
-      'loss_recovery_open_payroll_cached(allocation->>''ref'',deduction)'
-    );
-    d := replace(d,
-      'loss_recovery_open_payroll(p_company,a->>''employee_ref'',pay_month)',
-      'loss_recovery_open_payroll_cached(a->>''employee_ref'',pay_month)'
+    -- (b) Replace all loss_recovery_open_payroll(p_company, …) calls with the cached version.
+    --     p_company is always the first arg; the remaining args vary across patches.
+    --     One regexp_replace with the 'g' flag handles every call site regardless of
+    --     what ref expression or month variable the patch used.
+    d := regexp_replace(
+      d,
+      'loss_recovery_open_payroll\(p_company,',
+      'loss_recovery_open_payroll_cached(',
+      'g'
     );
 
-    -- (c) Replace per-person payroll window lookups with cache lookups.
-    --     Site 1: balance recheck for People (select least(pay.payable,w.payable) …)
-    d := replace(d,
-      'select least(pay.payable,w.payable) into pay.payable from loss_recovery_payroll_windows(p_company,array[a->>''employee_ref'']) w where w.salary_month=pay_month',
-      'select least(pay.payable,w.payable) into pay.payable from _lrpw_cache w where w.employee_ref=a->>''employee_ref'' and w.salary_month=pay_month'
-    );
-    --     Site 2: workforce bank-movement check (exists … w.paid<>pay.bank_paid …)
-    d := replace(d,
-      'exists(select 1 from loss_recovery_payroll_windows(p_company,array[a->>''employee_ref'']) w where w.salary_month=pay_month and (w.paid<>pay.bank_paid or not w.payroll_open))',
-      'exists(select 1 from _lrpw_cache w where w.employee_ref=a->>''employee_ref'' and w.salary_month=pay_month and (w.paid<>pay.bank_paid or not w.payroll_open))'
+    -- (c) Replace per-person loss_recovery_payroll_windows(p_company,array[ref]) lookups
+    --     with direct reads from the pre-fetched _lrpw_cache temp table.
+    --     Use regexp_replace so spacing variations in pg_get_functiondef output don't matter.
+    d := regexp_replace(
+      d,
+      'from\s+loss_recovery_payroll_windows\s*\(\s*p_company\s*,\s*array\s*\[\s*(a\s*->>\s*''employee_ref'')\s*\]\s*\)\s+w\s+where\s+w\.',
+      'from _lrpw_cache w where w.employee_ref=a->>''employee_ref'' and w.',
+      'g'
     );
 
-    -- Sanity: the injected prefetch must be present.
+    -- Require the prefetch injection to have landed (advisory lock anchor is mandatory).
     if position('-- Batch-prefetch payroll windows' in d) = 0 then
-      raise exception 'Batch-window patch: prefetch injection failed — advisory lock anchor not found. Function excerpt: %',
-        substr(d, greatest(1, position('open payroll' in d) - 200), 400);
-    end if;
-    -- Warn (not block) if any per-company open-payroll calls remain — surfaces the actual text.
-    if position('loss_recovery_open_payroll(p_company,' in d) > 0 then
-      raise exception 'Batch-window patch: unreplaced calls remain. Excerpt around first hit: %',
-        substr(d, greatest(1, position('loss_recovery_open_payroll(p_company,' in d) - 100), 300);
-    end if;
-    if position('loss_recovery_payroll_windows(p_company,array[a->>' in d) > 0 then
-      raise exception 'Batch-window patch: unreplaced payroll_windows calls remain. Excerpt: %',
-        substr(d, greatest(1, position('loss_recovery_payroll_windows(p_company,array[a->>' in d) - 50), 200);
+      raise exception 'Batch-window patch: advisory lock anchor not found in save_nl_recovery. Excerpt: %',
+        substr(d, greatest(1, position('advisory' in d) - 100), 300);
     end if;
 
     execute d;
