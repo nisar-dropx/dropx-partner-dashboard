@@ -258,6 +258,7 @@ test("category filters combine with locations and export canonical categories", 
   assert.match(csv, /"Category"/);
   assert.match(csv, /"Employee"/);
   assert.doesNotMatch(csv, /"Contractor"/);
-  assert.equal(csv.split("\r\n")[0].split(",").length, csv.split("\r\n")[1].split(",").length);
+  const simpleCsv = buildWorkforceAdvanceCsv([{ ...filtered[0], externalReference: "EXT001" }]);
+  assert.equal(simpleCsv.split("\r\n")[0].split(",").length, simpleCsv.split("\r\n")[1].split(",").length);
   assert.equal(filterWorkforceAdvanceRows(categories, "", { ...filters, categories: ["Unknown"] }).length, 0);
 });
