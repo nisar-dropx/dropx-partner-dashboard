@@ -5,7 +5,7 @@ const {buildWorkedIdImportWorkbook,readWorkedIdImportWorkbook}=load('worked-id-i
 const row={workerId:'w',stationId:'s',date:'2026-11-20',version:2,name:'Example Associate',dropxId:'00123',stationCode:'NLRC',providerIds:['2000077388875'],providerNames:{'2000077388875':'Provider name'},deliveries:5,punches:0,punchTimes:[],payMethod:'MG Per Day',decision:'pending',candidates:[{workerId:'w',stationId:'s',version:2,label:'00123 · Example Associate · NLRC'}],sources:[]};
 const bytes=await buildWorkedIdImportWorkbook([row,{...row,date:'2026-11-21'}],'2026-11');
 const zip=await JSZip.loadAsync(bytes),xml=await zip.file('xl/worksheets/sheet1.xml').async('string'),workbook=await zip.file('xl/workbook.xml').async('string');
-assert.match(xml,/dataValidations count="4"/);assert.match(xml,/sqref="O2"/);assert.match(xml,/Workers_2/);assert.match(xml,/state="frozen"/);assert.match(workbook,/name="Workers_2"/);assert.match(workbook,/state="veryHidden"/);
+assert.match(xml,/autoFilter ref="A1:V3"/);assert.match(xml,/dataValidations count="3"/);assert.match(xml,/sqref="O2:O3"/);assert.match(xml,/INDIRECT.*\$V2/);assert.match(xml,/state="frozen"/);assert.match(workbook,/name="Workers_2"/);assert.match(workbook,/state="veryHidden"/);
 const book=XLSX.read(bytes,{type:'array'}),sheet=book.Sheets['No punch review'];assert.equal(sheet.C2.v,'00123');assert.equal(sheet.E2.v,'2000077388875');
 sheet.N2={t:'s',v:'Confirm mapped associate worked'};sheet.Q2={t:'s',v:'Verified route evidence'};
 const write=()=>XLSX.write(book,{type:'array',bookType:'xlsx'});

@@ -5,7 +5,7 @@ export async function buildWorkedIdImportWorkbook(rows:any[],month:string){
  const XLSX=await import('xlsx'),book=XLSX.utils.book_new();
  const main=XLSX.utils.aoa_to_sheet([columns,...rows.map((r,i)=>[r.date,r.stationCode,r.dropxId,r.name,r.providerIds.join(', '),Object.values(r.providerNames||{}).join(', '),r.deliveries,r.punches,(r.punchTimes||[]).map((t:string)=>t?new Date(t).toLocaleTimeString('en-IN',{timeZone:'Asia/Kolkata',hour:'2-digit',minute:'2-digit'}):'Time unavailable').join(', '),r.payMethod,r.decision,[r.updatedBy,r.updatedAt].filter(Boolean).join(' · '),r.reason||'','','','','',r.cReturn||0,r.mfn||0,r.payTerms||'',r.lockReason||'',String(i+1)])]);
  main['!cols']=[14,14,18,28,30,36,14,16,24,30,24,36,40,34,45,23,55,14,14,60,45,10].map(wch=>({wch}));main['!cols'][columns.length-1].hidden=true;
- main['!autofilter']={ref:`A1:U${rows.length+1}`};XLSX.utils.book_append_sheet(book,main,'No punch review');
+ main['!autofilter']={ref:`A1:V${rows.length+1}`};XLSX.utils.book_append_sheet(book,main,'No punch review');
  const meta=[['Version','worked-id-v1',month],...rows.map((r,i)=>{const json=JSON.stringify(r);if(json.length>32000)throw Error('Too many candidate details for one Excel row. Use the screen for this case.');return [String(i+1),json];})];
  XLSX.utils.book_append_sheet(book,XLSX.utils.aoa_to_sheet(meta),'_state');
  const choices:string[][]=[],ranges=new Map<string,[number,number]>(),rowRanges:[number,number][]=[];
@@ -16,9 +16,9 @@ export async function buildWorkedIdImportWorkbook(rows:any[],month:string){
  const bytes=await styleReportWorkbook(XLSX.write(book,{type:'array',compression:true}),rows.map(()=>columns.map((_,i)=>({bg:i>=13&&i<=16?'#fff7ed':'#f1f5f9'}))));
  const {default:JSZip}=await import('jszip'),zip=await JSZip.loadAsync(bytes);let xml=await zip.file('xl/worksheets/sheet1.xml')!.async('string');
  const rule=(range:string,formula:string)=>`<dataValidation type="list" errorStyle="stop" allowBlank="1" showErrorMessage="1" errorTitle="Choose a listed option" error="Use the dropdown." sqref="${range}"><formula1>${formula}</formula1></dataValidation>`;
- const rules=[rule(`N2:N${rows.length+1}`,`"${workedImportDecisions.join(',')}"`),rule(`P2:P${rows.length+1}`,'"Yes,No"'),...rows.map((_,i)=>rule(`O${i+2}`,`Workers_${i+2}`))].join('');
+ const rules=[rule(`N2:N${rows.length+1}`,`"${workedImportDecisions.join(',')}"`),rule(`P2:P${rows.length+1}`,'"Yes,No"'),rule(`O2:O${rows.length+1}`,'INDIRECT("Workers_"&amp;($V2+1))')].join('');
  xml=xml.replace(/<sheetViews>[\s\S]*?<\/sheetViews>/,'<sheetViews><sheetView workbookViewId="0"><pane xSplit="4" ySplit="1" topLeftCell="E2" activePane="bottomRight" state="frozen"/></sheetView></sheetViews>');
- xml=xml.replace(/(<ignoredErrors|<pageMargins|<pageSetup|<headerFooter|<drawing|<extLst|<\/worksheet>)/,`<dataValidations count="${rows.length+2}">${rules}</dataValidations>$1`);zip.file('xl/worksheets/sheet1.xml',xml);
+ xml=xml.replace(/(<ignoredErrors|<pageMargins|<pageSetup|<headerFooter|<drawing|<extLst|<\/worksheet>)/,`<dataValidations count="3">${rules}</dataValidations>$1`);zip.file('xl/worksheets/sheet1.xml',xml);
  return zip.generateAsync({type:'uint8array',compression:'DEFLATE'});
 }
 export async function readWorkedIdImportWorkbook(bytes:ArrayBuffer,month:string){
