@@ -21,6 +21,7 @@ import { WorkedIdPerformer } from "./worked-id-performer";
 import { WorkedIdImport } from "./worked-id-import";
 import { WorkedIdBulkPerformer } from "./worked-id-bulk-performer";
 import { workedIdSourceLabel, workedIdSourceKey, workedIdEmptySources } from '@/lib/worked-id-picker';
+import { keepIncludedAttendance } from '@/lib/worked-id-attendance-adjustments';
 type Location = {
   id: string;
   station_code: string;
@@ -1151,6 +1152,12 @@ export function WorkedIdReview({
                 </section>
               )}
               {deliveryReview && bulkDecision==='confirmed_work' && drafts.filter(d=>d.enabled&&d.row.ownDeliveries>0).length>1 && <WorkedIdBulkPerformer key={drafts.filter(d=>d.enabled).map(d=>d.row.key).join(',')} rows={drafts.filter(d=>d.enabled&&d.row.ownDeliveries>0).map(d=>d.row)} month={month} onBusy={setSaving} onEditing={open=>workerEditor("bulk",open)} disabled={!canEdit||saving||!evidenceReady} onSaved={message=>{setNotice(message);close();void load();}}/>}
+              {drafts.length > 1 && drafts.some(d => d.enabled && ['confirmed_work','not_worked'].includes(d.decision) && d.row.bulkPeriods?.length) && <section className={styles.warning}>
+                <strong>Uploaded attendance</strong>
+                <p>{Array.from(new Map(drafts.filter(d=>d.enabled).flatMap(d=>(d.row.bulkPeriods||[]).map((p:any)=>[p.id,p] as const))).values()).map((p:any)=>`${p.quantity} ${p.attendance_basis} · ${p.effective_from} – ${p.effective_to}`).join(' / ')}</p>
+                <p>Already counted in this upload? Apply once, then adjust only the missing or excluded dates below.</p>
+                {(['confirmed_work','not_worked'] as const).filter(decision=>drafts.some(d=>d.enabled&&d.decision===decision&&d.row.bulkPeriods?.some((p:any)=>p.attendance_basis==='days'))).map(decision=><button key={decision} className="button secondary compact" disabled={!canEdit||saving||!evidenceReady} onClick={()=>{setError('');setDrafts(ds=>keepIncludedAttendance(ds,decision));}}>{decision==='confirmed_work'?'Selected worked days already included':'Selected absent days already excluded'}</button>)}
+              </section>}
               {drafts.map((d, i) => {
                 const r = d.row,
                   dayPay = (pay || []).filter(

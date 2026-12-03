@@ -49,5 +49,20 @@ export async function testImportedAttendance(db,{id,company,station,owner,actor,
  const another='2026-11-12';
  await assert.rejects(save([{...entry('not_worked',0),date:another,attendanceAdjustments:[{...adjustment(-1)[0],updatedAt:'2026-12-01T12:00:00Z'}]}]),/changed/);
  await assert.rejects(save([{...entry('not_worked',0),date:another,attendanceAdjustments:[{...adjustment(-1)[0],delta:-15}]}]),/adjustment/);
- console.log('Imported attendance: explicit adjustment, 15→14, preserved raw input, repeat-save safety, stale versions, rollback, reopen, already-excluded dates, confirmation, daily overrides and private views passed.');
+ const batchWorker=id(3120),batchPeriod=id(3121);
+ await db.query("insert into workforce select (jsonb_populate_record(null::workforce,to_jsonb(w)||jsonb_build_object('id',$1::uuid,'dropx_id','TEST-28-DAYS'))).* from workforce w where id=$2",[batchWorker,owner]);
+ await db.query("insert into field_executive_provider_mappings select (jsonb_populate_record(null::field_executive_provider_mappings,to_jsonb(m)||jsonb_build_object('id',$1::uuid,'workforce_id',$2::uuid,'provider_member_id','TEST-28-DAYS'))).* from field_executive_provider_mappings m where workforce_id=$3 limit 1",[id(3122),batchWorker,owner]);
+ await db.query("insert into workforce_payout_attendance_values(id,company_id,workforce_id,station_id,attendance_basis,effective_from,effective_to,quantity,updated_at) values($1,$2,$3,$4,'days','2026-11-01','2026-11-30',27,$5)",[batchPeriod,company,batchWorker,station,stamp]);
+ const batch=[];
+ for(let day=1;day<=28;day++) {
+  const workDate=`2026-11-${String(day).padStart(2,'0')}`;
+  await db.query("insert into cps_shipment_daily select (jsonb_populate_record(null::cps_shipment_daily,to_jsonb(s)||jsonb_build_object('id',$1::uuid,'work_date',$2::date,'provider_employee_id','TEST-28-DAYS','total_delivery',14,'amazon_delivery',14))).* from cps_shipment_daily s where id=$3",[id(3200+day),workDate,source]);
+  batch.push({workerId:batchWorker,stationId:station,date:workDate,decision:'confirmed_work',version:0,reason:'27 days already uploaded; one additional worked day verified',shares:[],attendanceAdjustments:[{id:batchPeriod,quantity:27,updatedAt:stamp,delta:day===28?1:0}]});
+ }
+ await save(batch);
+ assert.equal(Number((await db.query('select quantity from workforce_reviewed_attendance_values where id=$1',[batchPeriod])).rows[0].quantity),28,'Confirming 28 dates adds only one missing day to the existing 27');
+ assert.equal(Number((await db.query('select quantity from workforce_payout_attendance_values where id=$1',[batchPeriod])).rows[0].quantity),27,'Original 27-day upload is unchanged');
+ assert.equal(Number((await db.query("select count(*) n from workforce_worked_id_reviews where workforce_id=$1 and decision='confirmed_work'",[batchWorker])).rows[0].n),28);
+ await assert.rejects(save(batch),/Another reviewer/);
+ console.log('Imported attendance: 15→14, 27→28 across 28 dates, raw preservation, repeat-save safety, stale versions, refresh dependency, rollback, reopen, already-counted dates, daily overrides and private views passed.');
 }
