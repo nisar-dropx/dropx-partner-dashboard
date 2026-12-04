@@ -82,7 +82,7 @@ export async function GET(req: Request) {
         if (a.hasAllLocationAccess || a.isMasterOwner || a.roleCode === "OWNER") {
           if (!supabaseAdmin) throw Error("Database unavailable.");
           const stations = await readAllRows(supabaseAdmin.from("stations").select("id").eq("company_id", a.companyId!).order("id"));
-          if (stations.error) throw Error("Location evidence unavailable. Retry.");
+          if (stations.error || !stations.data) throw Error("Location evidence unavailable. Retry.");
           evidenceStations = stations.data.map(s => s.id);
         }
         return Response.json(

@@ -1,9 +1,9 @@
 import test from 'node:test';import assert from 'node:assert/strict';import {readFileSync} from 'node:fs';import ts from 'typescript';
 import {workedIdMonth,workedIdErrorMessage} from '../../../../lib/worked-id-review.ts';
 const station='11111111-1111-1111-1111-111111111111';
-function route({allowed=true,failure=false,db=null,readOnly=false,refresh,scopeIds}={}){
+function route({allowed=true,failure=false,db=null,readOnly=false,refresh,scopeIds,allLocations=false}={}){
  const calls=[];const mocks={
-  '@/lib/authorization':{getAuthorization:async()=>({companyId:'company',userId:'viewer',readOnly,locationScopeIds:allowed?(scopeIds||[station]):[]}),hasPermission:()=>true},
+  '@/lib/authorization':{getAuthorization:async()=>({companyId:'company',userId:'viewer',readOnly,hasAllLocationAccess:allLocations,locationScopeIds:allowed?(scopeIds||[station]):[]}),hasPermission:()=>true},
   '@/lib/provider-mapping-access':{currentProviderMappingPageCode:()=> 'ops_provider_mapping'},
   '@/lib/worked-id-review':{workedIdMonth,workedIdErrorMessage},
   '@/lib/worked-id-read':{workedIdReadBatches:async(ids,size,fn)=>[await fn(ids)]},
@@ -98,6 +98,15 @@ test('alternative evidence includes every permitted location rather than the lis
  const r=route({scopeIds:[station,other]});
  assert.equal((await r.GET(get({provider:'',worker:station,mode:'evidence',scope:'exceptions'}))).status,200);
  assert.deepEqual(r.calls[0][1],[station,other]);
+});
+
+test('all-location evidence returns a retryable error when station lookup fails or has no data',async()=>{
+ for(const result of [{data:null,error:null},{data:null,error:{message:'timeout'}}]){
+  const db={from:()=>{const q={select:()=>q,eq:()=>q,order:()=>q,then:resolve=>resolve(result)};return q;}};
+  const r=route({db,allLocations:true});
+  const response=await r.GET(get({provider:'',worker:station,mode:'evidence',scope:'exceptions'}));
+  assert.equal(response.status,400);assert.equal((await response.json()).error,'Location evidence unavailable. Retry.');assert.equal(r.calls.length,0);
+ }
 });
 
 test('cross-location shares reject source locations outside reviewer access before any save',async()=>{
