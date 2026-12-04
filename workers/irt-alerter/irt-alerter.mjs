@@ -283,8 +283,6 @@ async function tickRun() {
         stationMap,
         fallbackGroup: process.env.DARK_STORE_OPS_GROUP_JID ?? "",
         pollMinute: envNum("STOW_POLL_MINUTE", 50, { min: 0, max: 59 }),
-        quietStartHour: envNum("IRT_QUIET_START_HOUR", 2, { min: 0, max: 23 }),
-        quietEndHour: envNum("IRT_QUIET_END_HOUR", 6, { min: 0, max: 23 }),
         repeatPending: envNum("STOW_REPEAT", 1, { min: 0, max: 1 }) === 1,
         maxLateMin: envNum("STOW_MAX_LATE_MIN", 0, { min: 0 }),
         minPending: envNum("STOW_MIN_PENDING_UNITS", 1, { min: 1 }),

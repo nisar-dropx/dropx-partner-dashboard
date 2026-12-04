@@ -46,23 +46,6 @@ const live = { live: true, stationMap, sendGapMs: 0 };
 const stowRow = (stow, refId = "HCI2_TCD4_aaaa1111") => shipment({ refId, received: 800, stow, receivedOn: "2026-12-03T04:30:00" });
 const batch = (stow, prefix) => Array.from({ length: 7 }, (_, i) => stowRow(stow, `${prefix}${i}`));
 
-test("quiet hours (02:00-06:00 IST): runTick skips fetching and sending, then resumes at 06:00", async () => {
-  const { deps, calls } = harness({ snapFor: clean });
-  const state = emptyState();
-  const logs = [];
-  const q = await runTick({ nowMs: IST("2026-12-04T02:50:00"), stores, state, deps, opts: live, log: (m) => logs.push(m) });
-  assert.equal(q.ran, false);
-  assert.equal(calls.scrape.length, 0);
-  assert.equal(calls.sent.length, 0);
-  assert.ok(logs.some((m) => m.includes("quiet hours (02:00-06:00 IST)")));
-
-  // At 06:00 IST, daily recon + morning stow poll both run
-  const morning = await runTick({ nowMs: IST("2026-12-04T06:00:00"), stores, state, deps, opts: live, log: () => {} });
-  assert.equal(morning.ran, true);
-  assert.equal(calls.scrape.length, 1);
-  assert.ok(morning.sent.includes("recon/TCD4"));
-});
-
 test("06:00 tick sends the recon alert once and marks it done", async () => {
   const { deps, calls } = harness({ snapFor: clean });
   const state = emptyState();

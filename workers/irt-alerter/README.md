@@ -61,10 +61,8 @@ Useful: `Get-Content irt.log -Tail 40`, `state\health.json` (last run), `state\s
   unreachable the alert is sent (defaults: enabled, immediate).
 - If the Amazon login expires the run exits with code 2 and `state\health.json` shows it. Open IRT in Firefox and sign in.
 - Stores are fetched one at a time, 30 seconds apart (`STORE_GAP_MS`). Cards are sent only after every store has been fetched. A shipment call that returns HTTP 504 is retried after 30 seconds (`IRT_RETRY_GAP_MS`, up to `IRT_RETRIES` extra tries) and the store is fetched once more at the end. If it still fails, that store is skipped this hour and tried again next hour. No card is sent from a half-loaded shipment list.
-- Stow Pendency starts pulling once an hour at :50 (IST, `STOW_POLL_MINUTE`) from 06:00 through 02:00 IST so all
-  stores finish with the 30s gaps and retries and WhatsApp messages go out by :05 (the 01:50 pull delivers the 02:00 AM
-  message). Quiet hours are 02:00–06:00 IST (`IRT_QUIET_START_HOUR=2`, `IRT_QUIET_END_HOUR=6`, 4 hours): no scheduled
-  fetch or WhatsApp messages run during that window. IRT refreshes its shipment numbers in batches
+- Stow Pendency starts pulling once an hour at :50 (IST, `STOW_POLL_MINUTE`) so all stores finish with the 30s gaps
+  and retries and WhatsApp messages go out by :05. IRT refreshes its shipment numbers in batches
   with an unknown lag, so a breach is only alerted from numbers that were first seen after the shipment's SLA time
   (the previous poll was already past the SLA). Until then the log says `waiting for an IRT refresh`. Expect an alert
   one to two hours after a breach, depending on when IRT refreshes. The card states when the numbers changed.
