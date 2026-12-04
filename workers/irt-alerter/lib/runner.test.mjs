@@ -286,6 +286,26 @@ test("--group test sends use a fresh client_ref each time (the bot ignores repea
   assert.equal(real.calls.sent[0].clientRef, "irt-recon-TCD4-2026-12-03");
 });
 
+test("catch-up stow poll at :02 and next scheduled poll at :50 use distinct client_refs", async () => {
+  const { deps, calls } = harness({ snapFor: () => snapshot({ shipments: [stowRow(700)] }) });
+  const state = emptyState();
+  state.sent["stow|HCI2_TCD4_aaaa1111"] = { type: "irt_stow_pendency", store: "TCD4", at: IST("2026-12-03T09:00:00") };
+  state.lastPollAt = IST("2026-12-03T09:50:00");
+  // VM woke up late at 11:02 (catching up 10:50 slot), then runs on time at 11:50.
+  await runTick({ nowMs: IST("2026-12-03T11:02:00"), stores, state, deps, opts: live, log: () => {} });
+  await runTick({ nowMs: IST("2026-12-03T11:50:00"), stores, state, deps, opts: live, log: () => {} });
+  assert.equal(calls.sent.length, 2);
+  assert.notEqual(calls.sent[0].clientRef, calls.sent[1].clientRef);
+});
+
+test("portal snapshot skip reason is logged when portal env vars are missing", async () => {
+  const { deps } = harness({ snapFor: clean });
+  deps.postPortal = async () => ({ ok: false, skipped: true, reason: "PORTAL_URL / IRT_WORKER_SECRET not set" });
+  const lines = [];
+  await runTick({ nowMs: IST("2026-12-03T06:02:00"), stores, state: emptyState(), deps, opts: live, log: (m) => lines.push(m) });
+  assert.ok(lines.some((l) => l.includes("portal snapshot skipped: PORTAL_URL / IRT_WORKER_SECRET not set")));
+});
+
 test("unknown --job is rejected", async () => {
   const { deps } = harness({ snapFor: clean });
   await assert.rejects(() => runTick({ nowMs: Date.now(), stores, state: emptyState(), deps, opts: { job: "nope" }, log: () => {} }), /unknown --job/);

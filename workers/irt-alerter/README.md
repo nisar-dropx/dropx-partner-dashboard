@@ -9,7 +9,7 @@ dashboard (Dark Store → IRT).
 | Recon Status | 06:00 daily | always |
 | Action Needed | 06:30 daily | only if high-value pending ACKs exist |
 | IOL Ageing | 07:00 daily | always |
-| Stow Pendency | poll hourly at :05, 24/7 | every hour, lists all shipments past SLA with units still pending, including ones already posted (STOW_REPEAT=0 = once per shipment) |
+| Stow Pendency | poll hourly at :50 (sent by :05), 24/7 | every hour after the full 6-store fetch finishes, lists all shipments past SLA with units still pending, including ones already posted (STOW_REPEAT=0 = once per shipment) |
 
 SLA: Frozen (FC `HCI3*`) 60 min. Everything else is treated as Dry Grocery: 4 h up to 1,500 units, +1 h per extra 650
 units, pro-rata. FNV cannot be identified from IRT data and is skipped. The clock starts at the shipment's `received_on`.
@@ -44,7 +44,8 @@ Useful: `Get-Content irt.log -Tail 40`, `state\health.json` (last run), `state\s
   unreachable the alert is sent (defaults: enabled, immediate).
 - If the Amazon login expires the run exits with code 2 and `state\health.json` shows it. Open IRT in Firefox and sign in.
 - Stores are fetched one at a time, 30 seconds apart (`STORE_GAP_MS`). Cards are sent only after every store has been fetched. A shipment call that returns HTTP 504 is retried after 30 seconds (`IRT_RETRY_GAP_MS`, up to `IRT_RETRIES` extra tries) and the store is fetched once more at the end. If it still fails, that store is skipped this hour and tried again next hour. No card is sent from a half-loaded shipment list.
-- Stow Pendency runs once an hour at :05 (IST, `STOW_POLL_MINUTE`). IRT refreshes its shipment numbers in batches
+- Stow Pendency starts pulling once an hour at :50 (IST, `STOW_POLL_MINUTE`) so all stores finish with the 30s gaps
+  and retries and WhatsApp messages go out by :05. IRT refreshes its shipment numbers in batches
   with an unknown lag, so a breach is only alerted from numbers that were first seen after the shipment's SLA time
   (the previous poll was already past the SLA). Until then the log says `waiting for an IRT refresh`. Expect an alert
   one to two hours after a breach, depending on when IRT refreshes. The card states when the numbers changed.

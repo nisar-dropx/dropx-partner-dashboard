@@ -279,7 +279,7 @@ async function tickRun() {
         routeOverride: process.env.TESTING_GROUP_JID ?? "",
         stationMap,
         fallbackGroup: process.env.DARK_STORE_OPS_GROUP_JID ?? "",
-        pollMinute: envNum("STOW_POLL_MINUTE", 5, { min: 0, max: 59 }),
+        pollMinute: envNum("STOW_POLL_MINUTE", 50, { min: 0, max: 59 }),
         repeatPending: envNum("STOW_REPEAT", 1, { min: 0, max: 1 }) === 1,
         maxLateMin: envNum("STOW_MAX_LATE_MIN", 0, { min: 0 }),
         minPending: envNum("STOW_MIN_PENDING_UNITS", 1, { min: 1 }),
@@ -289,7 +289,8 @@ async function tickRun() {
       console.warn(`[irt] ${result.failed.length} problem(s):\n  ${result.failed.join("\n  ")}`);
       exitCode = 1;
     }
-    writeHealth({ ok: result.failed.length === 0, sent: result.sent.length, failed: result.failed, session });
+    // Only update health.json on a real run; idle 5-min ticks must not wipe the last run's cookieExpiry or errors.
+    if (result.ran) writeHealth({ ok: result.failed.length === 0, sent: result.sent.length, failed: result.failed, session });
   } catch (err) {
     if (err instanceof IrtSessionError) {
       console.error(`[irt] SESSION PROBLEM: ${err.message}`);

@@ -49,7 +49,10 @@ $settings = New-ScheduledTaskSettingsSet `
 $cmdLine = "cmd /c node `"$script`" --tick >> `"$logFile`" 2>&1"
 $arg     = "//B //Nologo `"$hiddenVbs`" `"$cmdLine`""
 $action  = New-ScheduledTaskAction -Execute $wscript -Argument $arg -WorkingDirectory $workerDir
-$trigger = New-ScheduledTaskTrigger -RepetitionInterval (New-TimeSpan -Minutes 5) -Once -At (Get-Date)
+# Align to the next 5-minute clock boundary (:00, :05, ..., :50, :55) so the :50 hourly fetch starts on time.
+$now     = Get-Date
+$startAt = $now.Date.AddHours($now.Hour).AddMinutes($now.Minute + (5 - ($now.Minute % 5)))
+$trigger = New-ScheduledTaskTrigger -RepetitionInterval (New-TimeSpan -Minutes 5) -Once -At $startAt
 
 try {
   Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $trigger -Settings $settings -Principal $principal -Force | Out-Null

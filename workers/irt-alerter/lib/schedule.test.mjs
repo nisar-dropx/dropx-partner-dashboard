@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { dueDailyJobs, jobKey, stowPollDue } from "./schedule.mjs";
+import { dueDailyJobs, jobKey, pollSlotMs, stowPollDue } from "./schedule.mjs";
 import { IST } from "./fixtures.mjs";
 
 const stores = ["TCD4", "TTA5"];
@@ -30,18 +30,21 @@ test("a new day starts fresh", () => {
   assert.deepEqual(ids(dueDailyJobs({ nowMs: IST("2026-12-04T06:01:00"), stores, jobsDone: done })), ["recon"]);
 });
 
-test("stow poll runs once an hour at :05 IST", () => {
+test("stow poll starts once an hour at :50 IST (default)", () => {
   const at = (hhmm, last) => stowPollDue({ nowMs: IST(`2026-12-03T${hhmm}:00`), lastPollAtMs: last ? IST(`2026-12-03T${last}:00`) : null });
-  assert.equal(at("10:02", null), true); // first ever run polls right away
-  assert.equal(at("10:02", "09:05"), false); // 09:05 slot done, next is 10:05
-  assert.equal(at("10:05", "09:05"), true);
-  assert.equal(at("10:07", "09:05"), true); // a tick a little late still polls
-  assert.equal(at("10:07", "10:05"), false); // ...but only once per slot
-  assert.equal(at("11:04", "10:07"), false);
-  assert.equal(at("11:05", "10:07"), true);
+  assert.equal(at("10:45", null), true); // first ever run polls right away
+  assert.equal(at("10:45", "09:50"), false); // 09:50 slot done, next is 10:50
+  assert.equal(at("10:50", "09:50"), true);
+  assert.equal(at("10:53", "09:50"), true); // a tick a little late still polls
+  assert.equal(at("10:53", "10:50"), false); // ...but only once per slot
+  assert.equal(at("11:49", "10:53"), false);
+  assert.equal(at("11:50", "10:53"), true);
 });
 
-test("stow poll catches up once after the VM slept through a slot", () => {
-  assert.equal(stowPollDue({ nowMs: IST("2026-12-03T14:20:00"), lastPollAtMs: IST("2026-12-03T09:05:00") }), true);
-  assert.equal(stowPollDue({ nowMs: IST("2026-12-03T14:20:00"), lastPollAtMs: IST("2026-12-03T14:05:00") }), false);
+test("stow poll catches up once after the VM slept through a slot and keeps slot ids distinct", () => {
+  assert.equal(stowPollDue({ nowMs: IST("2026-12-03T14:20:00"), lastPollAtMs: IST("2026-12-03T09:50:00") }), true);
+  assert.equal(stowPollDue({ nowMs: IST("2026-12-03T14:20:00"), lastPollAtMs: IST("2026-12-03T13:50:00") }), false);
+  // A 01:02 catch-up belongs to the 00:50 slot, not the 01:50 slot.
+  assert.equal(pollSlotMs(IST("2026-12-03T01:02:00"), 50), IST("2026-12-03T00:50:00"));
+  assert.equal(pollSlotMs(IST("2026-12-03T01:50:00"), 50), IST("2026-12-03T01:50:00"));
 });

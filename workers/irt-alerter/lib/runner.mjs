@@ -9,7 +9,7 @@
  */
 import { createHash } from "node:crypto";
 import { addDays, istDate } from "./model.mjs";
-import { DAILY_JOBS, JOB_BY_ID, dueDailyJobs, jobKey, stowPollDue } from "./schedule.mjs";
+import { DAILY_JOBS, JOB_BY_ID, dueDailyJobs, jobKey, pollSlotMs, stowPollDue } from "./schedule.mjs";
 import { resolveGroup } from "./sender.mjs";
 import { doneJobKeys, hasSent, markJobDone, markSent, peekStowWatch, pruneState, touchStowWatch } from "./state.mjs";
 import { buildReconStatus } from "../alerts/recon-status.mjs";
@@ -38,7 +38,7 @@ export const DEFAULT_OPTS = Object.freeze({
   routeOverride: "", // TESTING_GROUP_JID: pilot routing, real run (state IS written so nothing repeats)
   stationMap: {},
   fallbackGroup: "",
-  pollMinute: 5, // stow poll runs once an hour at this minute (IST)
+  pollMinute: 50, // stow poll starts once an hour at :50 IST so all stores finish and send by :05
   repeatPending: true, // every poll lists all shipments still past SLA, even ones posted before
   catchUpMin: 60,
   maxLateMin: 0, // 0 = off; stow alerts are already gated on IRT data confirmed after each SLA
@@ -99,7 +99,7 @@ export async function runTick({ nowMs, stores, state, deps, opts: o = {}, log = 
   }
 
   if (!dailyDue.length && !runPoll) {
-    log("[irt] nothing due this tick");
+    log("[irt] nothing due this tick (no data fetched)");
     return result;
   }
   result.ran = true;
@@ -283,9 +283,9 @@ export async function runTick({ nowMs, stores, state, deps, opts: o = {}, log = 
           if (built.status === "retry") result.failed.push(`${label}: ${built.reason}`);
           break;
         }
-        // The same list is posted again every hour, so the hour slot is part of the refs: a retry inside one slot
-        // can never double-post, while the next hour is a new message.
-        const slot = opts.repeatPending ? `-h${Math.floor((nowMs + 330 * 60_000) / 3_600_000)}` : "";
+        // The same list is posted again every hour, so the poll slot is part of the refs: a retry inside one slot
+        // can never double-post, while the next hour (even after a late catch-up) is a new message.
+        const slot = opts.repeatPending ? `-h${Math.floor((pollSlotMs(nowMs, opts.pollMinute) + 330 * 60_000) / 3_600_000)}` : "";
         const refsKey = hash([...built.refs].sort().join(","));
         const r = await deliver({ built, store, dedupeKey: `stow|${store}|${refsKey}${slot}`, clientRef: `irt-stow-${store}-${refsKey}${slot}` });
         log(`[irt] ${label}: ${r.outcome} (${built.refs.length} shipment${built.refs.length === 1 ? "" : "s"})${r.reason ? ` - ${r.reason}` : ""}`);
@@ -314,6 +314,7 @@ export async function runTick({ nowMs, stores, state, deps, opts: o = {}, log = 
   if (deps.postPortal && scrape.stores.length) {
     const p = await deps.postPortal(scrape);
     if (p && !p.ok && !p.skipped) log(`[irt] portal snapshot not saved: ${p.reason}`);
+    else if (p?.skipped && p.reason) log(`[irt] portal snapshot skipped: ${p.reason}`);
     else if (p?.ok) log("[irt] portal snapshot saved");
   }
 

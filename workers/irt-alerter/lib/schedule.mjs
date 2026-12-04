@@ -5,7 +5,8 @@
  *   recon   06:00  Alert 4 - Recon Status (always)
  *   action  06:30  Alert 1 - Action Needed (only when pending ACKs exist)
  *   iol     07:00  Alert 3 - IOL Ageing (always)
- *   poll    hourly at :05 (STOW_POLL_MINUTE), 24/7 - refresh data, evaluate Stow Pendency (Alert 2), post dashboard
+ *   poll    hourly at :50 (STOW_POLL_MINUTE), 24/7 - start pulling data before the hour so all stores finish
+ *           and WhatsApp messages go out by :05 after the full fetch, then post dashboard
  *
  * A daily job runs on the first tick at/after its time and stays eligible for CATCH_UP_MIN minutes (so a VM
  * that was asleep at 06:00 still sends at 06:20, but never sends a 06:00 report at 09:00).
@@ -45,12 +46,22 @@ const IST_OFFSET_MS = 330 * 60_000;
 const HOUR_MS = 3_600_000;
 
 /**
- * Stow poll: once an hour at `minute` past (IST, default :05). Each slot is run by the first tick at or after it, so
- * a tick that is 0-4 minutes late still polls once, and a VM that slept through a slot catches up at its next tick.
+ * Start timestamp of the most recent hourly poll slot at or before `nowMs` (IST, default :50).
+ * Using this slot timestamp (rather than wall-clock hour) keeps a late catch-up run (e.g. 01:02 for the 00:50 slot)
+ * distinct from the next real slot (01:50) in dedupe / client_ref keys.
  */
-export function stowPollDue({ nowMs, lastPollAtMs, minute = 5 }) {
+export function pollSlotMs(nowMs, minute = 50) {
   const hourStart = Math.floor((nowMs + IST_OFFSET_MS) / HOUR_MS) * HOUR_MS - IST_OFFSET_MS;
   let slot = hourStart + minute * 60_000;
   if (slot > nowMs) slot -= HOUR_MS;
-  return !lastPollAtMs || lastPollAtMs < slot;
+  return slot;
+}
+
+/**
+ * Stow poll: once an hour at `minute` past (IST, default :50 so the full 6-store fetch finishes and sends by :05).
+ * Each slot is run by the first tick at or after it, so a tick that is 0-4 minutes late still polls once, and a VM
+ * that slept through a slot catches up at its next tick.
+ */
+export function stowPollDue({ nowMs, lastPollAtMs, minute = 50 }) {
+  return !lastPollAtMs || lastPollAtMs < pollSlotMs(nowMs, minute);
 }
