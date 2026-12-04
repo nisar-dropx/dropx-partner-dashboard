@@ -22,7 +22,7 @@ import { WorkedIdImport } from "./worked-id-import";
 import { WorkedIdBulkPerformer } from "./worked-id-bulk-performer";
 import { workedIdSourceLabel, workedIdSourceKey, workedIdEmptySources } from '@/lib/worked-id-picker';
 import { keepIncludedAttendance } from '@/lib/worked-id-attendance-adjustments';
-import { workedIdPending as pending } from '@/lib/worked-id-history';
+import { workedIdPending as pending, workedIdDailyNeedsReview } from '@/lib/worked-id-history';
 type Location = {
   id: string;
   station_code: string;
@@ -222,15 +222,11 @@ export function WorkedIdReview({
                 : [
                     ...(r.paymentLocked ? ["locked"] : []),
                     ...(r.canAllocate === false ? ["readonly"] : []),
-                    ...(["worked", "not_worked"].includes(r.decision)
+                    ...((!pending(r) || r.ownerExcluded)
                       ? ["reviewed"]
                       : []),
                     ...(r.punches || r.ownDeliveries ? ["evidence"] : ["none"]),
-                    ...(!r.lockReason &&
-                    !["worked", "not_worked"].includes(r.decision) &&
-                    r.hasStationDeliveryData &&
-                    ((r.punches > 0 && !r.ownDeliveries) ||
-                      (!r.punches && r.ownDeliveries > 0))
+                    ...(workedIdDailyNeedsReview(r)
                       ? ["gaps"]
                       : []),
                   ],
@@ -963,8 +959,8 @@ export function WorkedIdReview({
                           </small>
                         </td>
                         <td>
-                          {deliveryReview ? r.punches === 0 ? "Deliveries · no punch" : "Below 15 deliveries" : reasons[category(r)]}
-                          <small className={styles.sub}>{visibilityOnly ? "Visibility only" : status(r)}</small>
+                          {!pending(r) ? status(r) : deliveryReview ? r.punches === 0 ? "Deliveries · no punch" : "Below 15 deliveries" : reasons[category(r)]}
+                          {pending(r) && <small className={styles.sub}>{visibilityOnly ? "Visibility only" : status(r)}</small>}
                           {!visibilityOnly && r.updatedAt && <small className={styles.sub}>{updatedLabel(r)}</small>}
                           {!visibilityOnly && !pending(r) && r.payoutStatus && <small className={styles.sub}>{r.payoutStatus.label}</small>}
                         </td>

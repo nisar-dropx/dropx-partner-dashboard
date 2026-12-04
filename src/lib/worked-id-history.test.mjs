@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { missingWorkedIdHistoryDays, workedIdRowVisible, workedIdReviewByDay, workedIdPending, workedIdAllocationState } from './worked-id-history.ts';
+import { missingWorkedIdHistoryDays, workedIdRowVisible, workedIdReviewByDay, workedIdPending, workedIdAllocationState, workedIdDailyNeedsReview } from './worked-id-history.ts';
 
 test('saved days survive removed punches without inventing attendance', () => {
   const reviews = [{ station_id:'s', workforce_id:'w', work_date:'2026-11-03' }];
@@ -44,4 +44,14 @@ test('allocation clearance uses every source across stations without concealing 
   assert.equal(workedIdPending({decision:'pending',...state}),!resolved);
  }
  assert.equal(workedIdAllocationState(own,new Map([['x',10],['y',5]]),new Set()).resolvedByAllocation,false,'A shared ID owner who also worked still needs their own decision');
+});
+
+test('Daily ID usage does not reopen resolved mismatches from raw biometric evidence',()=>{
+ const raw={decision:'pending',hasStationDeliveryData:true,punches:0,ownDeliveries:10};
+ assert.equal(workedIdDailyNeedsReview(raw),true);
+ for(const decision of ['worked','confirmed_work','not_worked','other_work'])assert.equal(workedIdDailyNeedsReview({...raw,decision}),false);
+ assert.equal(workedIdDailyNeedsReview({...raw,ownerExcluded:true}),false);
+ assert.equal(workedIdDailyNeedsReview({...raw,lockReason:'Paid'}),false);
+ assert.equal(workedIdDailyNeedsReview({...raw,hasStationDeliveryData:false}),false);
+ assert.equal(workedIdDailyNeedsReview({...raw,decision:'reopened'}),true);
 });

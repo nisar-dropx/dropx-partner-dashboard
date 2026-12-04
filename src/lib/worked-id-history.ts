@@ -40,6 +40,11 @@ export function workedIdPending(r: any) {
     r.training?.status === 'pending' || Boolean(r.ownerAbsenceNeedsReview);
 }
 
+export function workedIdDailyNeedsReview(r: any) {
+  return !r.lockReason && !r.ownerExcluded && workedIdPending(r) && r.hasStationDeliveryData &&
+    ((r.punches > 0 && !r.ownDeliveries) || (!r.punches && r.ownDeliveries > 0));
+}
+
 export function workedIdAllocationState(own: any[], assigned: Map<string, number>, absentOwners: Set<string>) {
   const total = own.reduce((n, s) => n + Number(s.total_delivery || 0), 0);
   const allocatedDeliveries = own.reduce((n, s) => n + (assigned.get(s.id) || 0), 0);
