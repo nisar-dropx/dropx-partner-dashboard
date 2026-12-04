@@ -42,8 +42,13 @@ function fmtSeconds(sec: number | null | undefined): string {
 
 const TESTING_GROUP_ID = "120363429732355530@g.us";
 
-type DailyRow  = { station_code: string; username: string; order_count: number; unit_count: number; avg_ppt_seconds: number | null };
-type HourlyRow = { station_code: string; hour: number; order_count: number; unit_count: number; avg_ppt_seconds: number | null };
+type DailyRow  = { station_code: string; username: string; order_count: number; unit_count: number; total_ppt_ms?: number | null; avg_ppt_seconds: number | null };
+type HourlyRow = { station_code: string; hour: number; order_count: number; unit_count: number; total_ppt_ms?: number | null; avg_ppt_seconds: number | null };
+
+function rowTotalPptSeconds(r: { order_count: number; total_ppt_ms?: number | null; avg_ppt_seconds: number | null }): number {
+  if (r.total_ppt_ms != null && Number.isFinite(Number(r.total_ppt_ms))) return Number(r.total_ppt_ms) / 1000;
+  return (r.avg_ppt_seconds ?? 0) * r.order_count;
+}
 
 /** Build the compact PPI caption:
  *  TCD4
@@ -56,7 +61,7 @@ function buildCaption(
   windowHour: number,
 ): string {
   const totalUnits  = daily.reduce((s, r) => s + r.unit_count, 0);
-  const totalPptS   = daily.reduce((s, r) => s + (r.avg_ppt_seconds ?? 0) * r.order_count, 0);
+  const totalPptS   = daily.reduce((s, r) => s + rowTotalPptSeconds(r), 0);
   const avgPpt      = totalUnits > 0 ? totalPptS / totalUnits : null;
 
   const pad = (n: number) => String(n).padStart(2, "0");
@@ -123,12 +128,12 @@ export async function GET(request: Request) {
 
   const [dailyResult, hourlyResult] = await Promise.all([
     db.from("ds_ppi_daily")
-      .select("station_code,username,order_count,unit_count,avg_ppt_seconds")
+      .select("station_code,username,order_count,unit_count,total_ppt_ms,avg_ppt_seconds")
       .eq("company_id", COMPANY_ID)
       .in("station_code", stationCodes)
       .eq("business_date", today),
     db.from("ds_ppi_hourly")
-      .select("station_code,hour,order_count,unit_count,avg_ppt_seconds")
+      .select("station_code,hour,order_count,unit_count,total_ppt_ms,avg_ppt_seconds")
       .eq("company_id", COMPANY_ID)
       .in("station_code", stationCodes)
       .eq("business_date", today),
@@ -166,7 +171,7 @@ export async function GET(request: Request) {
         const ex = pickerMap.get(r.username) ?? { orders: 0, units: 0, totalPptS: 0 };
         ex.orders    += r.order_count;
         ex.units     += r.unit_count;
-        ex.totalPptS += (r.avg_ppt_seconds ?? 0) * r.order_count;
+        ex.totalPptS += rowTotalPptSeconds(r);
         pickerMap.set(r.username, ex);
       }
       const pickers = [...pickerMap.entries()].map(([name, v]) => ({

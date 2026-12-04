@@ -21,6 +21,7 @@ if (-not (Test-Path $workspace)) {
 
 New-Item -ItemType Directory -Force -Path $workspace | Out-Null
 Copy-Item "$workerSrc\fetch.mjs"           "$workspace\fetch.mjs"           -Force
+Copy-Item "$workerSrc\ppi-calc.mjs"        "$workspace\ppi-calc.mjs"        -Force
 Copy-Item "$workerSrc\package.json"        "$workspace\package.json"         -Force
 Copy-Item "$workerSrc\schedule-windows.ps1" "$workspace\schedule-windows.ps1" -Force
 

@@ -14,6 +14,7 @@ export type PpiHourlySource = {
   hour: number;
   order_count: number;
   unit_count: number;
+  total_ppt_ms?: number | null;
   avg_ppt_seconds: number | null;
 };
 
@@ -50,12 +51,15 @@ function toDisplayRow(sourceHour: number, displayHour: number, byHour: Map<numbe
   const avg = row.avg_ppt_seconds == null || !Number.isFinite(Number(row.avg_ppt_seconds))
     ? null
     : Number(row.avg_ppt_seconds);
+  const sumPpt = row.total_ppt_ms != null && Number.isFinite(Number(row.total_ppt_ms))
+    ? Number(row.total_ppt_ms) / 1000
+    : (avg != null ? avg * order_count : 0);
   return {
     hour: displayHour,
     order_count,
     unit_count,
     avg_ppt_seconds: avg,
-    sum_ppt_seconds: avg != null ? avg * order_count : 0
+    sum_ppt_seconds: sumPpt
   };
 }
 

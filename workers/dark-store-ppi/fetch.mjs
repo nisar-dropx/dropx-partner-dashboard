@@ -25,6 +25,7 @@ import { readFileSync, existsSync, copyFileSync, unlinkSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
+import { computePPI, fetchChunked } from "./ppi-calc.mjs";
 
 const __dir = dirname(fileURLToPath(import.meta.url));
 
@@ -349,6 +350,15 @@ async function sbUpsert(table, rows, onConflict) {
   if (!r.ok) throw new Error(`Supabase upsert ${table}: ${r.status} ${await r.text()}`);
 }
 
+async function sbDelete(table, filterQs) {
+  if (dryRun) { console.log(`  [dry-run] delete ${table}?${filterQs}`); return; }
+  const r = await fetch(`${SUPABASE_URL}/rest/v1/${table}?${filterQs}`, {
+    method: "DELETE",
+    headers: SB_HEADERS
+  });
+  if (!r.ok) throw new Error(`Supabase delete ${table}: ${r.status} ${await r.text()}`);
+}
+
 async function logRun(stationCode, runType, date, status, msg, rows) {
   await sbUpsert("ds_fetch_runs", [{
     company_id: COMPANY_ID, station_code: stationCode, run_type: runType,
@@ -377,8 +387,8 @@ function whitetreeHeaders() {
   };
 }
 
-// ── Inventory Audit download ─────────────────────────────────────────────────
-async function fetchInventoryAudit(store, fromMs, toMs) {
+// ── Inventory Audit download (chunked so busy stores never hit the API row cap) ──
+async function fetchInventoryAuditSlice(store, fromMs, toMs) {
   const body = {
     format: "STRUCTURED",
     fromTimeMs: fromMs,
@@ -405,8 +415,15 @@ async function fetchInventoryAudit(store, fromMs, toMs) {
   return data.inventoryAuditResults ?? [];
 }
 
-// ── Associate Audit download ─────────────────────────────────────────────────
-async function fetchAssociateAudit(store, fromMs, toMs) {
+async function fetchInventoryAudit(store, fromMs, toMs) {
+  return fetchChunked((s, e) => fetchInventoryAuditSlice(store, s, e), fromMs, toMs, {
+    chunkMs: 3 * 3600 * 1000,
+    splitThreshold: 4500,
+  });
+}
+
+// ── Associate Audit download (chunked so busy stores never lose 06:00–07:00 to the ~6k row cap) ──
+async function fetchAssociateAuditSlice(store, fromMs, toMs) {
   // Subdomain: {store-id-lowercase-dash}.{region}.ihmlabortrackingnative.jihmcdo.com
   const subdomain = `${store.amazon_store_id.toLowerCase()}.${store.region_code}`;
   const body = {
@@ -448,95 +465,18 @@ async function fetchAssociateAudit(store, fromMs, toMs) {
   });
 }
 
-// ── PPI computation ───────────────────────────────────────────────────────────
-function computePPI(auditRows, invRows) {
-  // Build a map: procurementListId → { offered: {username, startMs}, complete: {username, endMs} }
-  const orders = new Map();
-  for (const row of auditRows) {
-    const id = row.procurementListId;
-    if (!id) continue;
-    if (!orders.has(id)) orders.set(id, { offered: null, complete: null });
-    const o = orders.get(id);
-    if (row.process === "OFFERED" && (!o.offered || row.startTimestamp < o.offered.startMs)) {
-      o.offered = { username: row.username, startMs: row.startTimestamp };
-    }
-    if (row.process === "COMPLETE_PACKAGE") {
-      o.complete = { username: row.username, endMs: row.endTimestamp };
-    }
-  }
-
-  // Match inventory rows to orders by username + timestamp within order window.
-  // Inventory referenceId is an Amazon order ID, not the procurement list UUID,
-  // so we join on: same username, inventory timestamp between order OFFERED and COMPLETE.
-  // Build a lookup: username → sorted array of {tsMs, delta}
-  const invByUser = new Map();
-  for (const row of invRows) {
-    const user = row.user ?? row.username ?? row.User;
-    if (!user) continue;
-    const tsMs = Number(row.eventTimestampMs ?? row.timestamp ?? row.Timestamp ?? 0);
-    const delta = Math.abs(Number(row.deltaQuantity ?? row.Quantity ?? 0));
-    if (!tsMs || !delta) continue;
-    if (!invByUser.has(user)) invByUser.set(user, []);
-    invByUser.get(user).push({ tsMs, delta });
-  }
-  // Sort each user's inventory rows by timestamp for efficient range scan
-  for (const arr of invByUser.values()) arr.sort((a, b) => a.tsMs - b.tsMs);
-
-  const unitsByOrder = new Map();
-
-  const orderResults = [];
-  for (const [id, o] of orders) {
-    if (!o.offered || !o.complete) continue;
-    // Skip rows where timestamps were not populated (zero = missing data)
-    if (!o.offered.startMs || !o.complete.endMs) continue;
-    const pptMs = o.complete.endMs - o.offered.startMs;
-    if (pptMs < 0 || pptMs > 7200000) continue; // skip bogus (negative or >2h)
-    const completedAt = new Date(o.complete.endMs).toISOString();
-    // Sum inventory deltas for this picker within the order's time window
-    const userInv = invByUser.get(o.complete.username) ?? [];
-    let unitCount = 0;
-    for (const inv of userInv) {
-      if (inv.tsMs >= o.offered.startMs && inv.tsMs <= o.complete.endMs) unitCount += inv.delta;
-    }
-    if (unitCount === 0) unitCount = 1; // fallback
-    orderResults.push({
-      procurement_list_id: id,
-      username: o.complete.username,
-      completed_at: completedAt,
-      unit_count: unitCount,
-      ppt_ms: pptMs,
-      ppt_seconds: pptMs / 1000
-    });
-  }
-
-  // Per-picker summary
-  const byUser = new Map();
-  for (const o of orderResults) {
-    if (!byUser.has(o.username)) byUser.set(o.username, { orders: 0, units: 0, totalPptMs: 0 });
-    const u = byUser.get(o.username);
-    u.orders++;
-    u.units += o.unit_count;
-    u.totalPptMs += o.ppt_ms;
-  }
-
-  // Hourly breakdown — use IST hour (UTC+5:30) so it matches the cron window labels
-  const byHour = new Map();
-  for (const o of orderResults) {
-    const h = Math.floor((new Date(o.completed_at).getTime() / 1000 + 5.5 * 3600) / 3600) % 24;
-    if (!byHour.has(h)) byHour.set(h, { orders: 0, units: 0, totalPptMs: 0 });
-    const hd = byHour.get(h);
-    hd.orders++;
-    hd.units += o.unit_count;
-    hd.totalPptMs += o.ppt_ms;
-  }
-
-  return { orderResults, byUser, byHour };
+async function fetchAssociateAudit(store, fromMs, toMs) {
+  return fetchChunked((s, e) => fetchAssociateAuditSlice(store, s, e), fromMs, toMs, {
+    chunkMs: 3 * 3600 * 1000,
+    splitThreshold: 4500,
+  });
 }
 
 // ── Push PPI to DB ────────────────────────────────────────────────────────────
 async function pushPPI(store, date, ppi) {
   const { orderResults, byUser, byHour } = ppi;
   const base = { company_id: COMPANY_ID, station_id: store.station_id, station_code: store.station_code, business_date: date };
+  const scopeFilter = `company_id=eq.${COMPANY_ID}&station_code=eq.${encodeURIComponent(store.station_code)}&business_date=eq.${date}`;
 
   // Orders
   if (orderResults.length) {
@@ -547,23 +487,31 @@ async function pushPPI(store, date, ppi) {
     })), "company_id,station_code,business_date,procurement_list_id");
   }
 
-  // Daily per picker
+  // Daily per picker — upsert fresh rows then remove any stale pickers no longer present
   const dailyRows = [...byUser.entries()].map(([username, s]) => ({
     ...base, username,
     order_count: s.orders, unit_count: s.units,
     total_ppt_ms: s.totalPptMs,
     avg_ppt_seconds: s.orders > 0 ? parseFloat((s.totalPptMs / s.orders / 1000).toFixed(2)) : null
   }));
-  if (dailyRows.length) await sbUpsert("ds_ppi_daily", dailyRows, "company_id,station_code,business_date,username");
+  if (dailyRows.length) {
+    await sbUpsert("ds_ppi_daily", dailyRows, "company_id,station_code,business_date,username");
+    const keepUsers = dailyRows.map(r => `"${String(r.username).replace(/"/g, '\\"')}"`).join(",");
+    await sbDelete("ds_ppi_daily", `${scopeFilter}&username=not.in.(${encodeURIComponent(keepUsers)})`);
+  }
 
-  // Hourly
+  // Hourly — upsert fresh rows then remove any stale hours no longer present
   const hourlyRows = [...byHour.entries()].map(([hour, s]) => ({
     ...base, hour,
     order_count: s.orders, unit_count: s.units,
     total_ppt_ms: s.totalPptMs,
     avg_ppt_seconds: s.orders > 0 ? parseFloat((s.totalPptMs / s.orders / 1000).toFixed(2)) : null
   }));
-  if (hourlyRows.length) await sbUpsert("ds_ppi_hourly", hourlyRows, "company_id,station_code,business_date,hour");
+  if (hourlyRows.length) {
+    await sbUpsert("ds_ppi_hourly", hourlyRows, "company_id,station_code,business_date,hour");
+    const keepHours = hourlyRows.map(r => r.hour).join(",");
+    await sbDelete("ds_ppi_hourly", `${scopeFilter}&hour=not.in.(${keepHours})`);
+  }
 
   return orderResults.length;
 }
