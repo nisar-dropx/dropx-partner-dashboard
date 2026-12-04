@@ -13,6 +13,39 @@ export type IrtShipmentCounts = {
   stale: number;
 };
 
+export type IrtSummaryDay = {
+  date: string;
+  received: number;
+  stow: number;
+  dmg: number;
+  short: number;
+  tsr?: number;
+  overage?: number;
+  iog?: number;
+  shipments?: number;
+  reconciled?: number;
+  reconciledShortage?: number;
+  inProgress?: number;
+  overdue?: number;
+  ackPending?: number;
+};
+
+/** Compact shipment line stored for the store detail view. */
+export type IrtShipmentRow = {
+  refId?: string;
+  fc?: string;
+  receivedOn?: string | null;
+  receivedDate?: string | null;
+  received?: number;
+  stow?: number;
+  pending?: number;
+  dmg?: number;
+  short?: number;
+  status?: string | null;
+  needsReason?: boolean;
+  reconPct?: number | null;
+};
+
 export type IrtSnapshotData = {
   store?: string;
   city?: string | null;
@@ -21,11 +54,18 @@ export type IrtSnapshotData = {
   parts?: string[];
   errors?: Record<string, string>;
   partsUpdatedAt?: Record<string, string>;
-  alerts?: { pendingAcks?: { dmg: number; short: number; iog: number; total: number } } | null;
-  summary?: { date: string; received: number; stow: number; dmg: number; short: number }[];
+  alerts?: {
+    dMinus1?: unknown;
+    pendingAcks?: { dmg: number; short: number; iog: number; total: number };
+    items?: { type?: string; severity?: string; title?: string; desc?: string }[];
+  } | null;
+  summary?: IrtSummaryDay[];
   shipmentCounts?: Record<string, IrtShipmentCounts>;
   stowByDate?: Record<string, { shipments: number; received: number; stow: number; pending: number }>;
-  iol?: { lastRefresh?: string | null; rows: { name: string; cells: Record<string, number> }[] } | null;
+  shipmentRows?: IrtShipmentRow[];
+  shipmentsComplete?: boolean;
+  reconThreshold?: number;
+  iol?: { lastRefresh?: string | null; isLoading?: boolean; cols?: string[]; rows: { name: string; cells: Record<string, number> }[] } | null;
   [key: string]: unknown;
 };
 
@@ -57,15 +97,39 @@ export function validateIrtPayload(body: unknown): { ok: true; value: IrtIncomin
   return { ok: true, value: { scrapedAt: new Date(scrapedAt).toISOString(), stores } };
 }
 
+const MAX_STORED_SHIPMENT_ROWS = 400;
+
+/**
+ * Shipment lines: replace the dates this run loaded, keep the other dates still inside the retention window.
+ * A today-only poll must not drop yesterday, and lines for dates that aged out must not accumulate.
+ * Incoming lines come first so the cap can never drop what was just loaded.
+ */
+function mergeShipmentRows(prev: IrtSnapshotData["shipmentRows"], incoming: IrtSnapshotData): IrtSnapshotData["shipmentRows"] {
+  if (!Array.isArray(incoming.shipmentRows)) return prev;
+  const replaced = new Set<string>();
+  for (const row of incoming.shipmentRows) if (row.receivedDate) replaced.add(String(row.receivedDate));
+  for (const date of Object.keys(incoming.stowByDate ?? {})) replaced.add(date);
+  for (const date of Object.keys(incoming.shipmentCounts ?? {})) replaced.add(date);
+  const floor = incoming.istDate ? retentionFloor(incoming.istDate) : null;
+  const kept = (prev ?? []).filter(
+    (row) => row.receivedDate && !replaced.has(String(row.receivedDate)) && (floor == null || String(row.receivedDate) >= floor),
+  );
+  return [...incoming.shipmentRows, ...kept].slice(0, MAX_STORED_SHIPMENT_ROWS);
+}
+
+function retentionFloor(today: string): string {
+  return new Date(Date.parse(`${today}T00:00:00Z`) - KEEP_DAYS * 86_400_000).toISOString().slice(0, 10);
+}
+
 function pruneDates<T>(obj: Record<string, T> | undefined, today: string | undefined): Record<string, T> {
   if (!obj) return {};
   if (!today) return { ...obj };
-  const floor = new Date(Date.parse(`${today}T00:00:00Z`) - KEEP_DAYS * 86_400_000).toISOString().slice(0, 10);
+  const floor = retentionFloor(today);
   return Object.fromEntries(Object.entries(obj).filter(([d]) => d >= floor));
 }
 
 /**
- * The worker only fetches some parts per run (e.g. the 30-minute stow poll skips yesterday's shipments), so an
+ * The worker only fetches some parts per run (an hourly stow poll can skip yesterday's shipments), so an
  * incoming snapshot is merged over the stored one: new parts replace old ones, parts that were not fetched (or failed)
  * keep their previous value, and per-date maps are merged by date.
  */
@@ -76,6 +140,7 @@ export function mergeIrtSnapshot(old: IrtSnapshotData | null, incoming: IrtSnaps
   const merged: IrtSnapshotData = { ...prev, ...incoming };
   merged.shipmentCounts = pruneDates({ ...prev.shipmentCounts, ...incoming.shipmentCounts }, incoming.istDate);
   merged.stowByDate = pruneDates({ ...prev.stowByDate, ...incoming.stowByDate }, incoming.istDate);
+  merged.shipmentRows = mergeShipmentRows(prev.shipmentRows, incoming);
   merged.partsUpdatedAt = { ...prev.partsUpdatedAt };
   for (const part of fetched) merged.partsUpdatedAt[part] = scrapedAt;
 

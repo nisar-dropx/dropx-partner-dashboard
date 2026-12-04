@@ -51,6 +51,54 @@ test("merge: a refetched part clears its old error and old dates are pruned", ()
   assert.deepEqual(m.shipmentCounts, {});
 });
 
+test("merge keeps shipment lines for dates this run did not load", () => {
+  const old = {
+    istDate: "2026-12-04",
+    shipmentRows: [
+      { refId: "y", receivedDate: "2026-12-03", pending: 4 },
+      { refId: "t", receivedDate: "2026-12-04", pending: 9 }
+    ]
+  };
+  const todayOnly = mergeIrtSnapshot(old, {
+    istDate: "2026-12-04",
+    parts: ["shipments"],
+    stowByDate: { "2026-12-04": { shipments: 1, received: 10, stow: 1, pending: 9 } },
+    shipmentRows: [{ refId: "t2", receivedDate: "2026-12-04", pending: 9 }]
+  }, "t1");
+  assert.deepEqual(todayOnly.shipmentRows.map((r) => r.refId).sort(), ["t2", "y"]);
+
+  const untouched = mergeIrtSnapshot(old, { istDate: "2026-12-04", parts: ["iol"], iol: { rows: [] } }, "t2");
+  assert.deepEqual(untouched.shipmentRows.map((r) => r.refId), ["y", "t"]);
+});
+
+test("merge drops shipment lines that aged out of the retention window and never drops new lines", () => {
+  const old = {
+    istDate: "2026-12-04",
+    shipmentRows: [
+      { refId: "ancient", receivedDate: "2026-11-01", pending: 1 },
+      { refId: "edge", receivedDate: "2026-11-30", pending: 1 },
+      { refId: "undated", receivedDate: null, pending: 1 },
+    ]
+  };
+  const m = mergeIrtSnapshot(old, {
+    istDate: "2026-12-04",
+    parts: ["shipments"],
+    stowByDate: { "2026-12-04": { shipments: 1, received: 10, stow: 1, pending: 9 } },
+    shipmentRows: [{ refId: "new", receivedDate: "2026-12-04", pending: 9 }]
+  }, "t1");
+  // Floor for 2026-12-04 with KEEP_DAYS = 4 is 2026-11-30: that day stays, 2026-11-01 and undated lines go.
+  assert.deepEqual(m.shipmentRows.map((r) => r.refId), ["new", "edge"]);
+
+  const capped = Array.from({ length: 450 }, (_, i) => ({ refId: `old${i}`, receivedDate: "2026-12-03", pending: 1 }));
+  const big = mergeIrtSnapshot({ istDate: "2026-12-04", shipmentRows: capped }, {
+    istDate: "2026-12-04",
+    parts: ["shipments"],
+    shipmentRows: [{ refId: "fresh", receivedDate: "2026-12-04", pending: 1 }]
+  }, "t1");
+  assert.equal(big.shipmentRows.length, 400);
+  assert.equal(big.shipmentRows[0].refId, "fresh");
+});
+
 test("merge into nothing stores the incoming snapshot", () => {
   const m = mergeIrtSnapshot(null, { istDate: "2026-12-03", parts: ["alerts"], alerts: { pendingAcks: { total: 0 } } }, "t1");
   assert.equal(m.alerts.pendingAcks.total, 0);
