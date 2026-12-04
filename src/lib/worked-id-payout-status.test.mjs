@@ -26,3 +26,9 @@ test('latest publication supersedes older calculation and completed jobs do not 
   const old = { ...published, source_calculated_at: '2026-12-01T07:00:00Z', published_at: '2026-12-01T08:00:00Z' };
   assert.equal(status(review, [old, published], [{ ...published, status: 'completed', created_at: review.updated_at }]).code, 'updated');
 });
+
+test('transferred report uses the saved payroll station and never hides an unfinished job',()=>{
+ assert.equal(status({...review,station_id:'report-station',payroll_station_id:'one'},[published],[]).code,'updated');
+ assert.equal(status(review,[],[{...published,status:'pending',created_at:review.updated_at}]).code,'pending');
+ assert.equal(status(review,[],[{...published,status:'failed',created_at:review.updated_at}]).code,'failed');
+});

@@ -5,7 +5,7 @@ import { loadPeopleOperationalHierarchy } from "./people-operational-hierarchy";
 import { nlPeopleClusters } from "./ops-pulse/nl-loss-clusters";
 import { supabaseAdmin } from "./supabase-admin";
 import { readAllRows } from "./supabase-pagination";
-import { readWorkedIdRows } from "./worked-id-read";
+import { readWorkedIdRows, workedIdReadBatches } from "./worked-id-read";
 import {
   workedIdCounts,
   workedIdKey,
@@ -15,7 +15,7 @@ import {
 import { workedIdTrainingRouting } from "./worked-id-training-routing";
 import { workedIdPayoutStatus } from "./worked-id-payout-status";
 import { unpunchedDeliveryDays } from "./worked-id-delivery-gap";
-import { missingWorkedIdHistoryDays, workedIdHistoryKey, workedIdRowVisible } from "./worked-id-history";
+import { missingWorkedIdHistoryDays, workedIdHistoryKey, workedIdRowVisible, workedIdReviewByDay, workedIdAllocationState } from "./worked-id-history";
 import { compareBulkAttendancePeriod } from "./worked-id-bulk-period";
 import { todayKolkata } from "./ops-pulse/cod";
 import {
@@ -311,6 +311,10 @@ export async function loadWorkedIdReview(
       if (lowDelivery && matching.length) dayEvidence.push(...matching.map(p => ({...p, account_id:d.workerId, location_id:station.id})));
       else dayEvidence.push({ account_id: d.workerId, location_id: station.id, punch_date: d.date, punch_time: null, synthetic: true });
     }
+    for (const day of missingWorkedIdHistoryDays(reviews, dayEvidence, wm)) {
+      const matching = punchesByDay.get(workedIdKey(day.account_id, day.punch_date)) || [];
+      dayEvidence.push(...(matching.length ? matching.map(p => ({ ...p, account_id: day.account_id, location_id: day.location_id })) : [day]));
+    }
   }
   if (dailyUsage) {
     const existing = new Set(
@@ -361,7 +365,7 @@ export async function loadWorkedIdReview(
     let w = wm.get(
       p.account_id || p.field_executive_id || p.contractor_id || p.employee_id,
     );
-    const savedDay = !deliveriesWithoutPunch && savedDayKeys.has(workedIdHistoryKey(p.location_id, w?.id || '', p.punch_date));
+    const savedDay = savedDayKeys.has(workedIdHistoryKey(p.location_id, w?.id || '', p.punch_date));
     if (
       !w ||
       (!savedDay &&
@@ -602,24 +606,40 @@ export async function loadWorkedIdReview(
           "Delivery allocation is available for DA, DCD, ODCD and Wish Master only.";
     }
   }
+  // Company-wide day decisions prevent a station transfer from creating a
+  // second pending review. Read only candidate identities; outside-scope notes,
+  // reviewer identities and allocation details are never returned to the UI.
+  const candidateWorkers = [...new Set([...rows.values()].map(r => r.workerId))];
+  const sharedPages = await workedIdReadBatches(candidateWorkers, 100, ids => readAllRows(db.from('workforce_worked_id_reviews')
+    .select('id,workforce_id,station_id,work_date,decision,version,updated_at,payroll_station_id,workforce_worked_id_shares(owner_worked,owner_absence_confirmed)')
+    .eq('company_id', company).in('workforce_id', ids).gte('work_date', from).lte('work_date', to).order('id')));
+  if (sharedPages.some(p => p.error)) throw Error('Saved day decisions could not be verified. Please retry.');
+  const scopedReviews = new Map(reviews.map(r => [r.id, r]));
+  const sharedReviews = sharedPages.flatMap(p => p.data || []).map(r => {
+    const scoped = scopedReviews.get(r.id);
+    if (selectedStations.has(r.station_id) && (!scoped || scoped.version !== r.version))
+      throw Error('A saved decision changed while loading. Refresh to see the latest update.');
+    return scoped || r;
+  });
+  const reviewByDay = workedIdReviewByDay(sharedReviews);
   const reviewerIds = [...new Set(reviews.map((r) => r.updated_by))],
     reviewers = new Map<string, string>();
   // Read compact publication metadata in batches; never calculate payroll for the list.
   const publicationsByWorker = new Map<string, any[]>();
   const jobsByWorker = new Map<string, any[]>();
   let publicationStatusAvailable = true;
-  const reviewedWorkerIds = [...new Set(reviews.map(r => r.workforce_id))];
-  if (!dailyUsage && !deliveriesWithoutPunch) for (let i = 0; i < reviewedWorkerIds.length; i += 100) {
+  const reviewedWorkerIds = [...new Set(sharedReviews.map(r => r.workforce_id))];
+  if (!dailyUsage) for (let i = 0; i < reviewedWorkerIds.length; i += 100) {
     const ids = reviewedWorkerIds.slice(i, i + 100);
     const [published, jobs] = await Promise.all([
       readAllRows(db.from("workforce_payout_publications")
         .select("id,workforce_id,station_id,period_start,period_end,source_calculated_at,published_at")
         .eq("company_id", company).eq("publication_kind", "worksheet")
-        .in("station_id", stationIds).in("workforce_id", ids)
+        .in("workforce_id", ids)
         .lte("period_start", to).gte("period_end", from).order("id")),
       readAllRows(db.from("workforce_payout_publication_refresh_jobs")
         .select("id,workforce_id,station_id,period_start,period_end,status,created_at")
-        .eq("company_id", company).in("station_id", stationIds).in("workforce_id", ids)
+        .eq("company_id", company).in("workforce_id", ids)
         .lte("period_start", to).gte("period_end", from)
         .in("status", ["pending", "processing", "failed"]).order("id")),
     ]);
@@ -636,39 +656,34 @@ export async function loadWorkedIdReview(
     if (result.error) throw Error(result.error.message);
     for (const p of result.data || []) reviewers.set(p.id, p.full_name || p.id);
   }
-  for (const review of reviews) {
-    const k = `${review.station_id}|${workedIdKey(review.workforce_id, review.work_date)}`,
-      r = rows.get(k);
-    if (r)
+  for (const r of rows.values()) {
+    const review = reviewByDay.get(workedIdKey(r.workerId, r.date));
+    if (review) {
+      const visible = scopedReviews.has(review.id);
       Object.assign(r, {
         decision: review.decision,
         version: review.version,
-        reason: review.reason,
-        reviewId: review.id,
-        attendanceAdjustments: review.attendance_adjustments || [],
+        reason: visible ? review.reason : '',
+        reviewId: visible ? review.id : undefined,
+        attendanceAdjustments: visible ? review.attendance_adjustments || [] : [],
         updatedAt: review.updated_at,
-        updatedBy: reviewers.get(review.updated_by) || review.updated_by,
+        updatedBy: visible ? reviewers.get(review.updated_by) || review.updated_by : 'Saved at another location',
+        reviewElsewhere: review.station_id !== r.stationId ? (selectedStations.has(review.station_id) ? stationCodes.get(review.station_id) : 'another location') : null,
+        reviewStationId: visible ? review.station_id : undefined,
         payoutStatus: dailyUsage ? undefined : workedIdPayoutStatus(review,
           publicationsByWorker.get(review.workforce_id) || [], jobsByWorker.get(review.workforce_id) || [], publicationStatusAvailable),
-        shares: review.workforce_worked_id_shares || [],
+        shares: visible ? review.workforce_worked_id_shares || [] : [],
+        ownerAbsenceNeedsReview: review.decision === 'worked' && (review.workforce_worked_id_shares || []).some((s: any) => s.owner_worked === false && !s.owner_absence_confirmed),
       });
+    }
   }
   const shares = reviews
     .filter((r) => r.decision === "worked")
     .flatMap((r) => r.workforce_worked_id_shares || []);
   for (const r of rows.values()) {
-    r.ownerAbsenceNeedsReview = r.shares.some(
+    r.ownerAbsenceNeedsReview ||= r.decision === 'worked' && r.shares.some(
       (s: any) => s.owner_worked === false && !s.owner_absence_confirmed,
     );
-    const elsewhere = reviews.find(
-      (v) =>
-        v.workforce_id === r.workerId &&
-        v.work_date === r.date &&
-        v.station_id !== r.stationId,
-    );
-    r.reviewElsewhere = elsewhere
-      ? stationCodes.get(elsewhere.station_id)
-      : null;
   }
   const sources = (evidenceWorker || includeSources ? shipments : [])
     .filter((s) => Number(s.total_delivery) > 0)
@@ -724,9 +739,9 @@ export async function loadWorkedIdReview(
   // Read the same allocation ledger used by Punch · no deliveries. A resolved
   // source must not appear as fresh, unassigned work in the reverse queue.
   if (deliveriesWithoutPunch || lowDelivery) {
-    const sourceIds = new Set(shipments.filter(s => Number(s.total_delivery) > 0).map(s => s.id));
+    const sourceIds = new Set(evidence.filter(s => Number(s.total_delivery) > 0).map(s => s.id));
     const sourcesByWorkerDay = new Map<string, any[]>();
-    for(const s of shipments){const key=workedIdKey(resolve(s).workforceId,s.work_date);const list=sourcesByWorkerDay.get(key)||[];list.push(s);sourcesByWorkerDay.set(key,list);}
+    for(const s of evidence){const key=workedIdKey(resolve(s).workforceId,s.work_date);const list=sourcesByWorkerDay.get(key)||[];list.push(s);sourcesByWorkerDay.set(key,list);}
     const assigned = new Map<string, number>();
     const absentOwners = new Set<string>();
     if (sourceIds.size) {
@@ -739,9 +754,7 @@ export async function loadWorkedIdReview(
     }
     for (const r of rows.values()) {
       const own = sourcesByWorkerDay.get(workedIdKey(r.workerId,r.date)) || [];
-      r.allocatedDeliveries = own.reduce((sum,s)=>sum+(assigned.get(s.id)||0),0);
-      r.remainingDeliveries = Math.max(0,r.ownDeliveries-r.allocatedDeliveries);
-      r.resolvedByAllocation = r.ownDeliveries>0 && r.remainingDeliveries===0 && own.some(s=>absentOwners.has(s.id));
+      Object.assign(r, workedIdAllocationState(own, assigned, absentOwners));
     }
   }
   const trainingResult = await readAllRows(
@@ -760,7 +773,7 @@ export async function loadWorkedIdReview(
       (x) =>
         x.workforce_id === r.workerId &&
         x.work_date === r.date &&
-        x.station_id === r.stationId,
+        x.station_id === (reviewByDay.get(workedIdKey(r.workerId, r.date))?.station_id || r.stationId),
     );
     r.trainingUsed = training.filter(
       (x) =>
@@ -768,7 +781,9 @@ export async function loadWorkedIdReview(
         ["pending", "approved"].includes(x.status),
     ).length;
     const buddySource = sources.find((s) => s.id === t?.buddy_source_id);
-    r.training = t
+    r.training = t && !selectedStations.has(t.station_id)
+      ? { status: t.status, approver_names: [], canApprove: false }
+      : t
       ? {
           ...t,
           buddyName: buddySource?.ownerName,
@@ -777,6 +792,7 @@ export async function loadWorkedIdReview(
           buddyDeliveries: buddySource?.counts.total_delivery,
           buddyPunches: buddySource?.ownerPunches,
           canApprove:
+            !r.reviewElsewhere &&
             t.status === "pending" &&
             t.requested_by !== viewerId &&
             t.approver_ids.includes(viewerId) &&

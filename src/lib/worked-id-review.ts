@@ -105,8 +105,10 @@ export const workedIdKey = (worker: string, date: string) =>
   `${worker}|${date}`;
 export function workedIdErrorMessage(error: unknown, fallback: string) {
   const message = error instanceof Error ? error.message : fallback;
-  if (/<(?:!doctype|html|head|body)\b/i.test(message) || /SSL handshake|fetch failed/i.test(message))
+  if (/<(?:!doctype|html|head|body)\b/i.test(message) || /SSL handshake|fetch failed|ECONNRESET|ETIMEDOUT|connection (?:terminated|refused)|statement timeout|canceling statement due to/i.test(message))
     return "The database connection is temporarily unavailable. Refresh and try again.";
+  if (/schema cache|relation .+ does not exist|column .+ does not exist|could not find the function/i.test(message))
+    return "The review service is not ready. Refresh once; if this continues, contact support. Your saved decisions are retained.";
   return message;
 }
 export function workedIdMonth(month: string) {

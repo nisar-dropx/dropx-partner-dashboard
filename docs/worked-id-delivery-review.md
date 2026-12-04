@@ -1,5 +1,17 @@
 # Delivery and attendance review
 
+## Clearance and preservation — 4 December 2026
+
+Recommended order: punch without deliveries → deliveries without punches → remaining low-delivery days → Workforce Payouts for the same month. The compact numbered navigation permits any order. Each associate/date has one saved decision across the three checks; transfers cannot create a second pending decision. Final updates is the shared month-filtered history, including days whose punches, delivery imports or pay setup changed later. Amend at the original review station and retain existing payment/month locks.
+
+Full reallocation with confirmed owner absence clears related pending rows. Partial source allocations and unfinished training/owner checks remain pending. Allocation reconciliation uses the entire day's evidence across report stations, checking remaining quantity per source. No original evidence or saved review is rewritten by this reconciliation.
+
+All queues load compact publication metadata and use the saved payroll station when it differs from the reporting station. Live calculation, unpublished payout, pending/failed refresh and unavailable status are separate states. A committed save stays successful if publication refresh fails; an uncertain network response is never automatically resubmitted. Missing source or shared-decision reads produce a retryable error, not an empty queue. Outside-location decision summaries exclude notes, reviewer identity and share details.
+
+Production read-only reconciliation on 4 December: 344 November decisions for 39 associates. All 136 confirmed-work days have the expected payroll attendance fact; none of 194 absent days has a present payroll fact. All 14 another-ID allocations, covering 301 deliveries, match recipient payroll facts. These associates have no November worksheet publications, so no stale published snapshot required rebuilding. Existing decisions and their history remain intact; users do not need to enter them again.
+
+Regression coverage includes transactional SQL guards, actual loader tests across all three scopes, 60 fresh-queue combinations, source/read failures, cross-station history, late punches, partial allocations, publication station/freshness, committed-save refresh failures and lost-response handling. Run `test:worked-id-review`, `verify:adhoc-da`, `test:workforce-payout-summary`, `test:workforce-payout-bank` and `test:salary-hold`.
+
 Worked ID review has three queues with the same month, station, People manager and region filters: punch without deliveries, deliveries without punches, and low deliveries (1–14 for the entire associate/date). A single biometric punch at any station excludes a no-punch case. Low volume is evidence for review, never an automatic absence or automatic paid day.
 
 The mapped person is the default. Confirming actual work creates one payroll attendance fact, without creating biometric events or invented punch times. Existing attendance on that date is replaced in the payout projection, not added to it. Raw records remain unchanged. Confirmed attendance uses the person's own dated fixed terms. Ambiguous dated payment stations, mapping locks, payroll approval, bank files and paid periods block changes.

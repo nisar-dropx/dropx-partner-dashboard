@@ -1,7 +1,7 @@
 import test from 'node:test';import assert from 'node:assert/strict';import {readFileSync} from 'node:fs';import ts from 'typescript';
 import {workedIdMonth,workedIdErrorMessage} from '../../../../lib/worked-id-review.ts';
 const station='11111111-1111-1111-1111-111111111111';
-function route({allowed=true,failure=false,db=null,readOnly=false}={}){
+function route({allowed=true,failure=false,db=null,readOnly=false,refresh}={}){
  const calls=[];const mocks={
   '@/lib/authorization':{getAuthorization:async()=>({companyId:'company',userId:'viewer',readOnly,locationScopeIds:allowed?[station]:[]}),hasPermission:()=>true},
   '@/lib/provider-mapping-access':{currentProviderMappingPageCode:()=> 'ops_provider_mapping'},
@@ -9,6 +9,7 @@ function route({allowed=true,failure=false,db=null,readOnly=false}={}){
   '@/lib/worked-id-provider-activity':{loadWorkedIdProviderActivity:async(...args)=>{calls.push(args);if(failure)throw Error('Provider activity could not be loaded. Please retry.');return {rows:[]};}},
   '@/lib/worked-id-review-data':{loadWorkedIdReview:async(...args)=>{calls.push(args);return {rows:[]};}},
   '@/lib/supabase-admin':{supabaseAdmin:db},
+  '@/lib/workforce-payout-publication-refresh':{refreshWorkforcePayoutPublicationJobs:async args=>{calls.push({refresh:args});if(refresh instanceof Error)throw refresh;return refresh||{queueStatusChecked:true,failed:0,remainingUnfinished:0,warnings:[]};}},
   '@/lib/worked-id-performer':{loadWorkedIdPerformers:async(...args)=>{calls.push(args);return {days:[]};}},
  };
  const m={exports:{}};new Function('require','exports','module',ts.transpileModule(readFileSync(new URL('./route.ts',import.meta.url),'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText)(key=>mocks[key]||{},m.exports,m);
@@ -17,6 +18,25 @@ function route({allowed=true,failure=false,db=null,readOnly=false}={}){
 const get=(extra={})=>new Request('https://ops.dropxlogistics.com/api/provider-mapping/worked-id-review?'+new URLSearchParams({station,month:'2026-11',provider:'2001',...extra}));
 test('provider drill-down rejects out-of-scope stations before loading personal details',async()=>{
  const r=route({allowed:false});assert.equal((await r.GET(get())).status,400);assert.equal(r.calls.length,0);
+});
+
+test('committed updates remain successful when refresh fails, times out or cannot verify its queue',async()=>{
+ const entries=[{stationId:station,workerId:station,date:'2026-11-20',decision:'confirmed_work',version:0,reason:'Verified work'}];
+ for(const refresh of [new Error('timeout'),{queueStatusChecked:false,failed:0,remainingUnfinished:0,warnings:[]},{queueStatusChecked:true,failed:1,remainingUnfinished:0,warnings:[]},{queueStatusChecked:true,failed:0,remainingUnfinished:1,warnings:[]}]){
+  let writes=0;const db={rpc:async()=>{writes++;return {data:{affected_workforce_ids:['actual','owner']},error:null}}};
+  const r=route({db,refresh});const response=await r.POST(new Request('https://ops.dropxlogistics.com/api/provider-mapping/worked-id-review',{method:'POST',headers:{origin:'https://ops.dropxlogistics.com'},body:JSON.stringify({scope:'delivery_without_punch',entries})}));
+  assert.equal(response.status,200);assert.match((await response.json()).message,/Saved.*refresh is pending/);assert.equal(writes,1);
+  assert.deepEqual(r.calls.find(c=>c.refresh).refresh.workforceIds,['actual','owner']);
+  assert.equal(r.calls.find(c=>c.refresh).refresh.periodStart,'2026-11-01');assert.equal(r.calls.find(c=>c.refresh).refresh.periodEnd,'2026-11-30');
+ }
+});
+
+test('business conflict returns its precise reason and never runs publication refresh',async()=>{
+ for(const reason of ['Another reviewer changed this day. Reload before saving.','Mapping locked for this payout month.','Delivery evidence changed. Reload before allocating.']){
+  const r=route({db:{rpc:async()=>({data:null,error:{message:reason}})}});
+  const response=await r.POST(new Request('https://ops.dropxlogistics.com/api/provider-mapping/worked-id-review',{method:'POST',headers:{origin:'https://ops.dropxlogistics.com'},body:JSON.stringify({stationId:station,workerId:station,date:'2026-11-20',decision:'confirmed_work',version:0,reason:'Verified'})}));
+  assert.equal(response.status,400);assert.equal((await response.json()).error,reason);assert.equal(r.calls.length,0);
+ }
 });
 test('provider request binds the current company, one permitted station and selected month',async()=>{
  const r=route();assert.equal((await r.GET(get())).status,200);assert.deepEqual(r.calls[0],['company',station,'2001','2026-11-01','2026-11-30',[station]]);

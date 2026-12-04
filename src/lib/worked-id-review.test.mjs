@@ -9,7 +9,11 @@ import {
   workedIdDeliveryRoles,
   workedIdErrorMessage,
 } from "./worked-id-review.ts";
-test("upstream HTML is replaced by a short recovery message while review errors remain specific", () => {
+test("infrastructure failures give recovery guidance while business decisions remain specific", () => {
+  for (const message of ['canceling statement due to statement timeout','ECONNRESET','ETIMEDOUT'])
+    assert.match(workedIdErrorMessage(new Error(message),'Failed'),/temporarily unavailable/);
+  for (const message of ['relation xyz does not exist','Could not find the function in the schema cache'])
+    assert.match(workedIdErrorMessage(new Error(message),'Failed'),/saved decisions are retained/);
   assert.equal(workedIdErrorMessage(new Error('<!DOCTYPE html><html><title>525 SSL handshake failed</title></html>'), 'Failed'),
     'The database connection is temporarily unavailable. Refresh and try again.');
   assert.equal(workedIdErrorMessage(new Error('Only the assigned Cluster Manager may approve.'), 'Failed'),

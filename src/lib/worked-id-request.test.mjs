@@ -30,3 +30,12 @@ test('superseded reads propagate cancellation to the fetch',async()=>{
  const controller=new AbortController();controller.abort();
  await assert.rejects(workedIdRequest('/review',{signal:controller.signal},async(_url,init)=>{assert.equal(init.signal.aborted,true);throw Error('aborted');}),/retry/);
 });
+
+test('all server-error write responses preserve uncertainty; no automatic second save',async()=>{
+ for(const status of [500,502,503,504]){
+  let calls=0;await assert.rejects(workedIdRequest('/review',{method:'POST'},async()=>{calls++;return Response.json({error:'Internal failure'},{status})}),/check Final updates before retrying/);
+  assert.equal(calls,1);
+ }
+ for(const body of ['{}','null','{"review":null}','<html>timeout</html>'])
+  await assert.rejects(request(new Response(body),{method:'POST'}),/save response could not be confirmed/);
+});

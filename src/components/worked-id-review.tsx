@@ -22,6 +22,7 @@ import { WorkedIdImport } from "./worked-id-import";
 import { WorkedIdBulkPerformer } from "./worked-id-bulk-performer";
 import { workedIdSourceLabel, workedIdSourceKey, workedIdEmptySources } from '@/lib/worked-id-picker';
 import { keepIncludedAttendance } from '@/lib/worked-id-attendance-adjustments';
+import { workedIdPending as pending } from '@/lib/worked-id-history';
 type Location = {
   id: string;
   station_code: string;
@@ -45,10 +46,6 @@ const money = (n: number) =>
     currency: "INR",
     maximumFractionDigits: 2,
   }).format(n);
-const pending = (r: any) =>
-  (!r.resolvedByAllocation && ["pending", "reopened"].includes(r.decision)) ||
-  r.training?.status === "pending" ||
-  r.ownerAbsenceNeedsReview;
 const category = (r: any) =>
   !r.hasStationDeliveryData
     ? "report"
@@ -616,14 +613,22 @@ export function WorkedIdReview({
   return (
     <div className={`${styles.review} ${dailyUsage ? styles.daily : ""}`}>
       <PeopleOwnershipRefresh paused={importEditing || loading || saving || drafts.length > 0 || visibilityRows.length > 0} />
-      {!dailyUsage && <div className={styles.tabs} aria-label="Attendance and delivery checks">
-        {[["punch_without_delivery", "Punch · no deliveries"], ["delivery_without_punch", "Deliveries · no punch"], ["low_delivery", "Low deliveries · below 15"]].map(([key, label]) => (
+      {!dailyUsage && <section className={styles.flow}>
+      <div className={styles.tabs} aria-label="Recommended clearance order">
+        {[["punch_without_delivery", "1 · Punch · no deliveries"], ["delivery_without_punch", "2 · Deliveries · no punch"], ["low_delivery", "3 · Low deliveries · below 15"]].map(([key, label]) => (
           <button key={key} aria-pressed={gapView === key} disabled={saving||importEditing} onClick={() => {
             if (gapView === key) return;
-            setData(null); setLoading(true); setGapView(key); setCaseType("all"); setView("associate"); setNotice("");
+            setData(null); setLoading(true); setGapView(key); setCaseType("all"); setView("associate");
           }}>{label}</button>
         ))}
-      </div>}
+        <a href={`/payments/workforce-payouts?month=${month}`}>4 · Check payouts ↗</a>
+      </div>
+      <details className={styles.flowHelp}>
+        <summary>Suggested order · saved decisions clear related checks</summary>
+        <ol><li>Match punched associates to the IDs they actually used.</li><li>Confirm the mapped worker for remaining no-punch days, or assign the actual worker.</li><li>Review remaining 1–14 delivery days. Low volume alone is not absence.</li><li>Check Workforce Payouts for the same month before release.</li></ol>
+        <p>Any step can be opened first. One saved decision applies across checks. Partial allocations and training approvals stay pending. Final updates keeps the shared history; amendments remain subject to month and payment locks.</p>
+      </details>
+      </section>}
       <section className={`panel ${styles.filters}`}>
         <FleetMultiSelect
           alwaysSearch
@@ -726,7 +731,7 @@ export function WorkedIdReview({
             ))}
           </div>
           <small>{show === "pending" ? "Only days still needing a decision or approval."
-            : show === "reviewed" ? "Saved decisions used in live payout. Publication status is shown separately."
+            : show === "reviewed" ? "Shared history across all checks · selected month. Publication status is separate."
               : "Pending days and final updates for the selected month."}</small>
         </section>
       )}
@@ -1457,7 +1462,7 @@ export function WorkedIdReview({
                           )}
                         </select>
                       </label>
-                      {r.ownDeliveries>0 && d.decision==='confirmed_work' && <WorkedIdPerformer row={r} month={month} onBusy={setSaving} onEditing={open=>workerEditor(r.key,open)} disabled={!canEdit||saving||!evidenceReady||!!r.lockReason} onSaved={message=>{setNotice(message);close();void load();}}/>}
+                      {r.ownDeliveries>0 && d.decision==='confirmed_work' && <WorkedIdPerformer row={r} month={month} onBusy={setSaving} onEditing={open=>workerEditor(r.key,open)} disabled={!canEdit||saving||!evidenceReady||!!r.lockReason||!!r.reviewElsewhere} onSaved={message=>{setNotice(message);close();void load();}}/>}
                       {d.decision === "confirmed_work" && <p className={styles.scope}>Confirm {r.name} performed delivery work on {r.date}. Counts one attendance day; existing attendance is not added again. Own payment rules still apply.</p>}
                       {['not_worked','confirmed_work'].includes(d.decision) && (r.bulkPeriods || []).map((p:any) => <label key={p.id} className={styles.warning}>
                         Attendance total · {p.quantity} {p.attendance_basis} · uploaded {p.original_quantity ?? p.quantity} · {p.effective_from} – {p.effective_to}
@@ -1704,7 +1709,7 @@ export function WorkedIdReview({
                       {r.version > 0 && !r.training && (
                         <button
                           className="button secondary compact"
-                          disabled={!canEdit || saving || !evidenceReady || Boolean(r.lockReason)}
+                          disabled={!canEdit || saving || !evidenceReady || Boolean(r.lockReason) || Boolean(r.reviewElsewhere)}
                           onClick={() =>
                             patch(i, {
                               enabled: true,

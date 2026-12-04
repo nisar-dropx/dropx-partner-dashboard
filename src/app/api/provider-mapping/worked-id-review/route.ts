@@ -259,7 +259,7 @@ export async function POST(req: Request) {
         limit: 10,
       });
       if (
-        refreshed.failed ||
+        !refreshed.queueStatusChecked || refreshed.failed ||
         refreshed.remainingUnfinished ||
         refreshed.warnings.length
       )
@@ -274,7 +274,7 @@ export async function POST(req: Request) {
         review: result.data,
         message:
           warning ||
-          "Saved. Live calculations updated; existing published payouts refreshed.",
+          "Saved for live payout. Related checks use this decision. Check Final updates for publication status.",
       },
       { headers },
     );

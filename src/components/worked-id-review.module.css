@@ -2,6 +2,13 @@
   display: grid;
   gap: 16px;
 }
+.flow { display: grid; gap: 7px; }
+.flow .tabs { flex-wrap: wrap; }
+.flow .tabs > a { align-self: center; padding: 9px 12px; font-size: 13px; color: #1d4ed8; text-decoration: none; white-space: nowrap; }
+.flowHelp { color: #64748b; font-size: 12px; padding: 0 4px; }
+.flowHelp summary { cursor: pointer; }
+.flowHelp ol { padding-left: 20px; line-height: 1.7; }
+.flowHelp p { max-width: 850px; line-height: 1.5; }
 .finalSections {
   display: flex;
   flex-wrap: wrap;
