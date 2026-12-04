@@ -22,6 +22,7 @@ Node ≥ 22.13, no admin rights needed.
 cd D:\irt-alerter
 npm install
 copy .env.example .env        (then fill in .env; leave IRT_MODE empty for now)
+copy .env.local.example .env.local   (once; put PORTAL_URL and IRT_WORKER_SECRET here, see below)
 
 node irt-alerter.mjs --preview                  # render every card to out\*.png, sends nothing
 node irt-alerter.mjs --job recon --store TCD4 --group <test group jid>   # send ONE alert to a test group
@@ -35,10 +36,26 @@ Go live: set `IRT_MODE=live` in `.env`. Until then the scheduled task only rende
 Useful: `Get-Content irt.log -Tail 40`, `state\health.json` (last run), `state\sent-alerts.json` (what was sent),
 `state\freshness.jsonl` (how often IRT data changes).
 
+## Settings files
+
+- `.env` ships inside each deploy zip and is replaced on every update.
+- `.env.local` exists only on the VM and is never in the zip. Keep machine secrets here: `PORTAL_URL` and
+  `IRT_WORKER_SECRET` (same value as the portal's `IRT_WORKER_SECRET`). It overrides `.env`; a blank value in it is
+  ignored. Without these two the dashboard feed is skipped and the log says `portal snapshot skipped: ...`.
+- Real environment variables beat both files.
+
 ## Behaviour to know
 
 - A daily alert is marked done only after WhatsApp accepted it. A failed send is retried every 10 minutes (max 4 tries)
   while the 60-minute window after the scheduled time is open; a 06:00 report is never sent at 09:00.
+- Report Bot `504 ... did not confirm the message in the group` means the card was written to WhatsApp but the bot never
+  saw it confirmed, so it may already be in the group. The bot forgets the `client_ref` after that error, so a retry
+  can post the card again. Such a daily card therefore gets one more try (2 attempts), and the log line ends with
+  `[unconfirmed: it may already be in the group]`. Check the group before resending by hand. Stow cards are not retried
+  within the hour; the next hourly poll lists the still-pending shipments again anyway.
+- The whole fetch is capped at `SCRAPE_BUDGET_MS` (default 20 minutes; normal hours take 5-12). If the IRT gateway is
+  down, no new store is started once the cap is reached; those stores show `not fetched: run time budget reached`,
+  send nothing (never "all clean") and are tried at the next poll. `0` turns the cap off.
 - `--job` / `--group` / `--preview` runs never consume the real once-only slots.
 - Message policies (mute, quiet hours, cooldown) come from the portal's message policies for `irt_*`; if Supabase is
   unreachable the alert is sent (defaults: enabled, immediate).

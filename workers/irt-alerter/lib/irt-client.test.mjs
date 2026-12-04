@@ -102,6 +102,73 @@ test("stores are fetched one at a time, and a failed shipment list is retried be
   assert.equal(res.stores[1].shipmentsComplete, true);
 });
 
+function slowGatewayFetcher(calls) {
+  return {
+    kind: "live",
+    async getJson(path) {
+      if (path.includes("data-freshness")) return { data_until: "x" };
+      if (path.includes("store-stats")) return { stats: { last_refreshed_at: "y" } };
+      if (path.includes("transshipments")) {
+        calls.push(new URL("https://x" + path).searchParams.get("site_id"));
+        throw new Error("HTTP 504");
+      }
+      return {};
+    },
+  };
+}
+
+test("run time budget: stores not started carry an error, are never read as clean, and the extra pass is skipped", async () => {
+  const calls = [];
+  let t = 0;
+  const gaps = [];
+  const res = await scrapeAll({
+    fetcher: slowGatewayFetcher(calls),
+    stores: [{ code: "TCD4" }, { code: "TTA5" }, { code: "TTB3" }, { code: "TCC3" }],
+    nowMs: Date.parse("2026-12-04T10:50:00+05:30"),
+    parts: "stow",
+    shipmentDays: ["today"],
+    storeGapMs: 30_000,
+    sleep: async (ms) => {
+      gaps.push(ms);
+      t += ms;
+    },
+    // every store attempt "takes" 8 minutes of wall clock
+    clock: () => t + calls.length * 8 * 60_000,
+    budgetMs: 20 * 60_000,
+  });
+  // TCD4 (8m), TTA5 (16m) and TTB3 (started at ~16.5m) run; at >= 20 min TCC3 is skipped without any call
+  assert.deepEqual(calls, ["TCD4", "TTA5", "TTB3"]);
+  const skipped = res.stores.filter((s) => s.errors.shipments === "not fetched: run time budget reached");
+  assert.deepEqual(skipped.map((s) => s.store), ["TCC3"]);
+  for (const s of skipped) {
+    assert.equal(s.shipments, undefined);
+    assert.equal(s.shipmentsComplete, undefined);
+    assert.deepEqual(s.parts, []);
+  }
+  assert.match(res.errors.budget, /fetch stopped after/);
+  // no extra pass once the budget is spent
+  assert.equal(calls.filter((c) => c === "TCD4").length, 1);
+});
+
+test("run time budget: off by default, and the first store always runs even with a tiny budget", async () => {
+  const calls = [];
+  const common = {
+    stores: [{ code: "TCD4" }, { code: "TTA5" }],
+    nowMs: Date.parse("2026-12-04T10:50:00+05:30"),
+    parts: "stow",
+    shipmentDays: ["today"],
+  };
+  await scrapeAll({ ...common, fetcher: slowGatewayFetcher(calls), clock: () => calls.length * 3_600_000 });
+  // no budget: both stores plus the extra pass for both
+  assert.deepEqual(calls, ["TCD4", "TTA5", "TCD4", "TTA5"]);
+
+  calls.length = 0;
+  const res = await scrapeAll({ ...common, fetcher: slowGatewayFetcher(calls), budgetMs: 1, clock: () => calls.length * 1000 });
+  assert.deepEqual(calls, ["TCD4"]);
+  assert.equal(res.stores[1].errors.shipments, "not fetched: run time budget reached");
+  assert.equal(res.errors.budget !== undefined, true);
+});
+
 test("irtApi builds the endpoints seen in the HAR", async () => {
   const seen = [];
   const api = irtApi({ getJson: async (p) => (seen.push(p), {}) });

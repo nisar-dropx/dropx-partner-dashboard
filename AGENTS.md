@@ -47,6 +47,11 @@ Render. It reads the Amazon IRT with the Firefox session and sends PNG alerts th
   `src/lib/ops-pulse/irt-snapshot*.ts`, the IRT tab under `src/app/ops-pulse/operations/irt/` and the
   `irt_store_snapshots` migration (also seeds the four `irt_*` message types/policies). Apply the migration the way
   `docs/team-ops-payroll-workflows.md` describes. Change the payload shape on both sides together.
+- VM-only secrets (`PORTAL_URL`, `IRT_WORKER_SECRET`) live in `.env.local`, which the deploy zip must never contain, so an
+  update cannot blank them. `.env` ships with each zip and `.env.local` overrides it.
+- A Report Bot `504 ... did not confirm the message` means the card may already be in the group, and the bot forgets
+  the `client_ref` afterwards. Never retry such a send with the same ref in a loop; the runner allows one more try for
+  daily cards only. A whole fetch is capped by `SCRAPE_BUDGET_MS` so a gateway outage cannot run into the next poll.
 - Tests: `pnpm test:irt`.
 
 ## Data-dependent filters across DropX

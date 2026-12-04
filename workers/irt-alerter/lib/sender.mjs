@@ -29,6 +29,11 @@ export function resolveGroup(store, { testGroup = "", stationMap = {}, fallback 
   return { to: null, via: "none" };
 }
 
+/** True for the Report Bot 504s that mean "sent on the socket, delivery not confirmed" (not "never sent"). */
+export function isUnconfirmedDelivery(status, body) {
+  return Number(status) === 504 && /did not (confirm|acknowledge) the message/i.test(String(body ?? ""));
+}
+
 /**
  * @param png Buffer
  * @returns the worker's JSON response. Throws on any non-2xx so callers do NOT mark the alert as sent.
@@ -42,7 +47,13 @@ export async function sendImage({ baseUrl, token, to, clientRef, png, caption, t
     signal: AbortSignal.timeout(timeoutMs),
   });
   const body = await res.text();
-  if (!res.ok) throw new Error(`WhatsApp send failed (${res.status}): ${body.slice(0, 300)}`);
+  if (!res.ok) {
+    const err = new Error(`WhatsApp send failed (${res.status}): ${body.slice(0, 300)}`);
+    // The bot wrote the card to the socket but never saw WhatsApp confirm it. It may be in the group already, and
+    // the bot forgets the client_ref after this failure, so an immediate retry could post it twice.
+    err.unconfirmed = isUnconfirmedDelivery(res.status, body);
+    throw err;
+  }
   try {
     return JSON.parse(body || "{}");
   } catch {

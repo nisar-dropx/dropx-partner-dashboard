@@ -1,6 +1,41 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { GROUP_JID_RE, envNum, parseEnv } from "./env.mjs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { GROUP_JID_RE, envNum, loadEnv, parseEnv } from "./env.mjs";
+
+test("loadEnv: real env > .env.local > .env, and a blank .env.local value never hides a real one", () => {
+  const dir = mkdtempSync(join(tmpdir(), "irt-env-"));
+  try {
+    writeFileSync(join(dir, ".env"), "PORTAL_URL=\nIRT_WORKER_SECRET=\nFROM_ENV=base\nREAL=base\nBLANK_LOCAL=base\nSTOW_POLL_MINUTE=50\n");
+    writeFileSync(join(dir, ".env.local"), "PORTAL_URL=https://portal.example\nIRT_WORKER_SECRET=s3cret\nREAL=local\nBLANK_LOCAL=\n");
+    const env = { REAL: "process" };
+    loadEnv({ root: dir, env });
+    assert.equal(env.PORTAL_URL, "https://portal.example"); // a blank .env value did not shadow .env.local
+    assert.equal(env.IRT_WORKER_SECRET, "s3cret");
+    assert.equal(env.REAL, "process"); // real env wins
+    assert.equal(env.BLANK_LOCAL, "base"); // blank local ignored
+    assert.equal(env.FROM_ENV, "base");
+    assert.equal(env.STOW_POLL_MINUTE, "50");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("loadEnv: works with neither file or only .env", () => {
+  const dir = mkdtempSync(join(tmpdir(), "irt-env-"));
+  try {
+    const env = {};
+    loadEnv({ root: dir, env });
+    assert.deepEqual(env, {});
+    writeFileSync(join(dir, ".env"), "A=1\r\n");
+    loadEnv({ root: dir, env });
+    assert.equal(env.A, "1");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 test("parseEnv handles BOM, CRLF, quotes, comments and spaces", () => {
   const e = parseEnv('\uFEFF# c\r\nA=1\r\nB="two words"\r\n  C = 3  \r\nD=\r\n');

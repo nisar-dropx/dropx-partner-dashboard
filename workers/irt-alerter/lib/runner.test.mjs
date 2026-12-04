@@ -16,7 +16,7 @@ function harness({ snapFor, policy, sendError } = {}) {
     },
     render: async (card) => Buffer.from(`png:${card.kind}`),
     send: async (m) => {
-      if (sendError) throw new Error(sendError);
+      if (sendError) throw sendError instanceof Error ? sendError : new Error(sendError);
       calls.sent.push(m);
       return {};
     },
@@ -82,6 +82,45 @@ test("a failed send is not marked done and is retried only after the retry gap",
   const later = await runTick({ nowMs: t + 11 * 60_000, stores, state, deps: ok, opts: live, log: () => {} });
   assert.deepEqual(later.sent, ["recon/TCD4"]);
   assert.equal(calls.sent.length, 1);
+});
+
+test("an unconfirmed send is labelled and gets only one more try, so the card cannot be posted three more times", async () => {
+  const unconfirmed = Object.assign(new Error("WhatsApp send failed (504): did not confirm the message in the group"), { unconfirmed: true });
+  const { deps } = harness({ snapFor: clean, sendError: unconfirmed });
+  const state = emptyState();
+  const key = "2026-12-03|recon|TCD4";
+  const t = IST("2026-12-03T06:02:00");
+
+  const first = await runTick({ nowMs: t, stores, state, deps, opts: live, log: () => {} });
+  assert.match(first.failed[0], /unconfirmed: it may already be in the group/);
+  assert.deepEqual(state.jobAttempts[key], { n: 1, at: t, unconfirmed: true });
+
+  const second = await runTick({ nowMs: t + 11 * 60_000, stores, state, deps, opts: live, log: () => {} });
+  assert.equal(second.ran, true);
+  assert.equal(state.jobAttempts[key].n, 2);
+
+  // The cap is 2 (a plain failure would still have two tries left): nothing is due any more.
+  const third = await runTick({ nowMs: t + 22 * 60_000, stores, state, deps, opts: live, log: () => {} });
+  assert.equal(third.ran, false);
+  assert.equal(state.jobsDone[key], undefined);
+});
+
+test("a plain failure keeps the full retry allowance (4 tries)", async () => {
+  // No pending ACKs, so the 06:30 action job stays out of the way and only recon is retried.
+  const noAcks = () => snapshot({ shipments: [shipment({ receivedOn: "2026-12-02T10:00:00" })] });
+  const { deps } = harness({ snapFor: noAcks, sendError: "worker 503" });
+  const state = emptyState();
+  const key = "2026-12-03|recon|TCD4";
+  const t = IST("2026-12-03T06:02:00");
+  await runTick({ nowMs: t, stores, state, deps, opts: live, log: () => {} });
+  assert.equal(state.jobAttempts[key].unconfirmed, undefined);
+  for (const mins of [11, 22, 33]) {
+    const r = await runTick({ nowMs: t + mins * 60_000, stores, state, deps, opts: live, log: () => {} });
+    assert.equal(r.ran, true, `attempt at +${mins} min`);
+  }
+  assert.equal(state.jobAttempts[key].n, 4);
+  const fifth = await runTick({ nowMs: t + 44 * 60_000, stores, state, deps, opts: live, log: () => {} });
+  assert.equal(fifth.ran, false);
 });
 
 test("action job: skipped (and marked done) when there are no pending ACKs", async () => {

@@ -15,12 +15,24 @@ export function parseEnv(text) {
   return out;
 }
 
-/** Loads workers/irt-alerter/.env into process.env (does not override real env vars). */
-export function loadEnv() {
-  const envPath = join(ROOT, ".env");
-  if (!existsSync(envPath)) return;
-  for (const [k, v] of Object.entries(parseEnv(readFileSync(envPath, "utf8")))) {
-    if (process.env[k] === undefined) process.env[k] = v;
+function readEnvFile(path) {
+  return existsSync(path) ? parseEnv(readFileSync(path, "utf8")) : {};
+}
+
+/**
+ * Loads settings into `env` (process.env by default). Precedence, highest first:
+ *   1. real environment variables
+ *   2. .env.local - settings and secrets that exist only on this machine (PORTAL_URL, IRT_WORKER_SECRET).
+ *      The deploy zip never contains this file, so updating the worker cannot blank them. A blank value here
+ *      is ignored, so an empty line can never hide a real value.
+ *   3. .env - shipped with each deploy zip
+ */
+export function loadEnv({ root = ROOT, env = process.env } = {}) {
+  for (const [k, v] of Object.entries(readEnvFile(join(root, ".env.local")))) {
+    if (v !== "" && env[k] === undefined) env[k] = v;
+  }
+  for (const [k, v] of Object.entries(readEnvFile(join(root, ".env")))) {
+    if (env[k] === undefined) env[k] = v;
   }
 }
 

@@ -28,6 +28,17 @@ const ALL_PARTS = ["alerts", "summary", "shipments", "iol"];
 const MAX_STOW_MESSAGES = 3;
 const RETRY_GAP_MIN = 10;
 const MAX_ATTEMPTS = 4;
+// A send the Report Bot could not confirm may still be in the group, and a retry posts it again (the bot forgets the
+// client_ref after that failure). Allow one more try, not three.
+const MAX_UNCONFIRMED_ATTEMPTS = 2;
+const UNCONFIRMED_NOTE = " [unconfirmed: it may already be in the group]";
+
+/** Counts one failed try of a daily job. An earlier unconfirmed send keeps the lower attempt cap for good. */
+function bumpAttempt(state, key, nowMs, unconfirmed = false) {
+  const prev = state.jobAttempts?.[key];
+  const flag = unconfirmed || prev?.unconfirmed === true;
+  state.jobAttempts = { ...state.jobAttempts, [key]: { n: (prev?.n ?? 0) + 1, at: nowMs, ...(flag ? { unconfirmed: true } : {}) } };
+}
 
 export const DEFAULT_OPTS = Object.freeze({
   live: false,
@@ -91,7 +102,7 @@ export async function runTick({ nowMs, stores, state, deps, opts: o = {}, log = 
         ...d,
         stores: d.stores.filter((s) => {
           const a = state.jobAttempts?.[jobKey(today, d.job.id, s)];
-          return !a || (a.n < MAX_ATTEMPTS && nowMs - a.at >= RETRY_GAP_MIN * 60_000);
+          return !a || (a.n < (a.unconfirmed ? MAX_UNCONFIRMED_ATTEMPTS : MAX_ATTEMPTS) && nowMs - a.at >= RETRY_GAP_MIN * 60_000);
         }),
       }))
       .filter((d) => d.stores.length);
@@ -174,7 +185,8 @@ export async function runTick({ nowMs, stores, state, deps, opts: o = {}, log = 
       const ref = opts.testGroup ? `${clientRef}-t${Date.now().toString(36)}`.slice(0, 64) : clientRef;
       await deps.send({ to: group.to, clientRef: ref, png, caption: built.caption });
     } catch (err) {
-      return { outcome: "failed", reason: String(err?.message ?? err) };
+      const unconfirmed = err?.unconfirmed === true;
+      return { outcome: "failed", reason: String(err?.message ?? err) + (unconfirmed ? UNCONFIRMED_NOTE : ""), unconfirmed };
     }
     sentCount++;
     if (persistSent) {
@@ -195,7 +207,7 @@ export async function runTick({ nowMs, stores, state, deps, opts: o = {}, log = 
       }
       if (job.id !== "iol" && snap.shipmentsComplete === false) {
         log(`[irt] ${label}: will retry - shipment list incomplete (${snap.errors?.shipments ?? "fetch failed"})`);
-        if (persistSent) state.jobAttempts = { ...state.jobAttempts, [key]: { n: (state.jobAttempts?.[key]?.n ?? 0) + 1, at: nowMs } };
+        if (persistSent) bumpAttempt(state, key, nowMs);
         result.failed.push(`${label}: shipment list incomplete`);
         continue;
       }
@@ -216,7 +228,7 @@ export async function runTick({ nowMs, stores, state, deps, opts: o = {}, log = 
       }
       if (built.status === "retry") {
         log(`[irt] ${label}: will retry - ${built.reason}`);
-        if (persistSent) state.jobAttempts = { ...state.jobAttempts, [key]: { n: (state.jobAttempts?.[key]?.n ?? 0) + 1, at: nowMs } };
+        if (persistSent) bumpAttempt(state, key, nowMs);
         result.failed.push(`${label}: ${built.reason}`);
         continue;
       }
@@ -233,7 +245,7 @@ export async function runTick({ nowMs, stores, state, deps, opts: o = {}, log = 
         if (persistSent) markJobDone(state, key, nowMs, "policy");
       } else if (r.outcome === "failed") {
         result.failed.push(`${label}: ${r.reason}`);
-        if (persistSent) state.jobAttempts = { ...state.jobAttempts, [key]: { n: (state.jobAttempts?.[key]?.n ?? 0) + 1, at: nowMs } };
+        if (persistSent) bumpAttempt(state, key, nowMs, r.unconfirmed === true);
       } else {
         result.skipped.push(`${label}: ${r.outcome}`);
       }

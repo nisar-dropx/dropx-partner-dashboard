@@ -59,6 +59,24 @@ async function fetchShipmentDay(api, code, date) {
 
 const BOTH_DAYS = ["yesterday", "today"];
 
+export const BUDGET_SKIP_REASON = "not fetched: run time budget reached";
+
+/**
+ * A store that was not fetched at all. Every wanted part carries an error and no data, so no alert reads it as clean.
+ * `parts` is empty on purpose: the dashboard stamps "updated at" only for parts a run actually fetched.
+ */
+export function skippedStoreSnapshot(store, { nowMs, parts, reason }) {
+  const today = istDate(nowMs);
+  return {
+    store: store.code,
+    city: store.city ?? null,
+    istDate: today,
+    yesterday: addDays(today, -1),
+    parts: [],
+    errors: Object.fromEntries(parts.map((p) => [p, reason])),
+  };
+}
+
 export async function scrapeStore(api, store, { nowMs, parts, reconConfig, shipmentDays = BOTH_DAYS }) {
   const code = store.code;
   const today = istDate(nowMs);
@@ -208,7 +226,15 @@ export async function scrapeAll({
   shipmentDays = BOTH_DAYS,
   storeGapMs = 0,
   sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+  // Wall-clock cap for the whole fetch (0 = none). When the IRT gateway is down every call burns its timeout and
+  // retries, which stretched one run to ~40 minutes and would collide with the next hourly poll. Once the budget is
+  // spent no NEW store is started and the extra pass is skipped; those stores carry an explicit error, so every
+  // alert builder answers "retry" for them (never "all clean") and the next poll tries again.
+  budgetMs = 0,
+  clock = () => Date.now(),
 }) {
+  const startedAt = clock();
+  const overBudget = () => budgetMs > 0 && clock() - startedAt >= budgetMs;
   const api = irtApi(fetcher);
   const wantParts = resolveParts(Array.isArray(parts) ? parts.join(",") : parts);
   const runErrors = {};
@@ -225,17 +251,29 @@ export async function scrapeAll({
   // A store whose shipment list failed (usually HTTP 504) is fetched once more after the others.
   // Nothing is returned until that retry finishes; the runner sends only from this result.
   const snapshots = new Array(stores.length);
+  let budgetHit = false;
   for (let i = 0; i < stores.length; i++) {
+    // The first store always runs, so a tiny budget can never produce an empty run.
+    if (i > 0 && overBudget()) {
+      budgetHit = true;
+      snapshots[i] = skippedStoreSnapshot(stores[i], { nowMs, parts: wantParts, reason: BUDGET_SKIP_REASON });
+      continue;
+    }
     if (i > 0 && storeGapMs > 0) await sleep(storeGapMs);
     snapshots[i] = await scrapeStore(api, stores[i], { nowMs, parts: wantParts, reconConfig, shipmentDays });
   }
-  if (wantParts.includes("shipments")) {
+  if (wantParts.includes("shipments") && !budgetHit) {
     for (let i = 0; i < snapshots.length; i++) {
       if (!snapshots[i]?.errors?.shipments) continue;
+      if (overBudget()) {
+        budgetHit = true;
+        break;
+      }
       if (storeGapMs > 0) await sleep(storeGapMs);
       snapshots[i] = await scrapeStore(api, stores[i], { nowMs, parts: wantParts, reconConfig, shipmentDays });
     }
   }
+  if (budgetHit) runErrors.budget = `fetch stopped after ${Math.round((clock() - startedAt) / 1000)}s (limit ${Math.round(budgetMs / 1000)}s); stores not fetched will be retried at the next poll`;
 
   const iolLastRefresh = snapshots.map((s) => s.iol?.lastRefresh).find(Boolean) ?? null;
 

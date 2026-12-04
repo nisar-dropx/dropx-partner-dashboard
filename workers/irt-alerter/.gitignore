@@ -1,6 +1,10 @@
 *.har
 cookies.json
 .env
+.env.local
+# the root .gitignore ignores .env*; these two templates hold no secrets and must be tracked
+!.env.example
+!.env.local.example
 wa-session/
 state/
 node_modules/
