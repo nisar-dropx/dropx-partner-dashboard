@@ -45,7 +45,7 @@ export function snapshot(o = {}) {
     summary: o.summary ?? [],
     shipments,
     shipmentCounts: Object.fromEntries(days.map((d) => [d, summarizeShipments(shipments.filter((s) => s.receivedDate === d))])),
-    shipmentsComplete: true,
+    shipmentsComplete: o.shipmentsComplete ?? true,
     iol: o.iol === undefined ? iol() : o.iol,
   };
 }

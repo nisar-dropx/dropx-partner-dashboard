@@ -780,6 +780,9 @@ async function sendToGroup(body) {
       await session.sock.sendPresenceUpdate("paused", body.to).catch(() => {});
       const messageId = sent?.key?.id ?? null;
       if (!messageId) throw Object.assign(new Error("WhatsApp did not return a message id."), { status: 502 });
+      // Record this id before waiting for delivery. The group echo can arrive during that wait, and it must
+      // not be forwarded into report analysis.
+      botMessageIds.set(messageId, true);
       // Needed so Baileys can satisfy retry/resend queries (getMessage) for this outbound id.
       messageCache.set(messageId, sent);
       if (sent.status != null) noteMessageStatus(messageId, sent.status);
@@ -787,7 +790,6 @@ async function sendToGroup(body) {
       // groups wait for a real receipt/status (never a local fromMe upsert).
       if (isDirect) await waitForServerAck(messageId, sent.status ?? null);
       else await waitForGroupDelivery(messageId, body.to);
-      botMessageIds.set(messageId, true);
       const quotedEntry = quotedId ? chatLog.list(body.to).find((entry) => entry.id === quotedId) : null;
       chatLog.add(body.to, {
         id: messageId, from: null, name: null, from_me: true, bot: true, ts: Math.floor(Date.now() / 1000), type: messageType, text: messageText,
@@ -1078,7 +1080,10 @@ async function main() {
   sentRefs = new Lru(1000);
   for (const [key, value] of await readJson(SENT_FILE, [])) {
     // Ignore incomplete claims — only completed sends (with ids) are idempotent.
-    if (value && typeof value === "object" && value.id && !value.pending) sentRefs.set(key, value);
+    if (value && typeof value === "object" && value.id && !value.pending) {
+      sentRefs.set(key, value);
+      botMessageIds.set(value.id, true);
+    }
   }
   const server = http.createServer((req, res) => {
     handle(req, res).catch((error) => {

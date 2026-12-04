@@ -3,7 +3,7 @@ import "server-only";
 import Anthropic from "@anthropic-ai/sdk";
 import { analysisJsonSchema, extractJsonText, parseAnalysis, type Analysis } from "@/lib/report-bot/logic";
 import { extractReportImageText } from "@/lib/report-bot/image-ocr";
-import { analyseWithImageScraper, looksLikeAutomationFlash, scrapableCandidates } from "@/lib/report-bot/image-scraper";
+import { analyseWithImageScraper, automationFlashAnalysis, scrapableCandidates } from "@/lib/report-bot/image-scraper";
 import type { ReportBotSettings } from "@/lib/report-bot/settings";
 
 /** retryable: try again later. blocked: nothing will work until settings change. */
@@ -324,26 +324,16 @@ export async function analyseOperationalReport(settings: ReportBotSettings, inpu
     throw new AiError("Nothing to analyse.", false);
   }
 
+  // Bot cards (PPI, Site Summary, IRT, Datoms) are not station reports. Decide that from the
+  // caption before any OCR or model call, including groups whose report types are AI-only.
+  const flashText = [input.caption, input.text, ...(input.bundleTexts ?? [])].filter(Boolean).join("\n");
+  const flashed = automationFlashAnalysis(flashText);
+  if (flashed) return flashed;
+
   // Dark Store completion reports: local OCR + deterministic rules only.
   // Never fall through to Gemini/Groq for these — free-tier quotas are exhausted.
   const scrapable = scrapableCandidates(input.candidates);
   if (scrapable.length) {
-    const flashText = [input.caption, input.text, ...(input.bundleTexts ?? [])].filter(Boolean).join("\n");
-    // PPI / Site Summary cards are bot-owned — skip OCR entirely (quota burn + false matches).
-    if (looksLikeAutomationFlash(flashText)) {
-      return {
-        is_report: false,
-        matched_report_type_id: null,
-        verdict: "not_report",
-        confidence: 0.99,
-        checks: [],
-        extracted_summary: "Automated PPI or Site Summary flash — not a completion report.",
-        extracted_fields: [],
-        feedback: "",
-        open_actions: [],
-        source: "scraper"
-      };
-    }
 
     let ocrText = "";
     let ocrErrorMessage: string | null = null;
@@ -354,21 +344,9 @@ export async function analyseOperationalReport(settings: ReportBotSettings, inpu
         ocrErrorMessage = error instanceof Error ? error.message : "OCR failed";
       }
     }
-    // OCR of a PPI/SS card with a thin caption — still skip as not_report.
-    if (looksLikeAutomationFlash(ocrText)) {
-      return {
-        is_report: false,
-        matched_report_type_id: null,
-        verdict: "not_report",
-        confidence: 0.99,
-        checks: [],
-        extracted_summary: "Automated PPI or Site Summary flash — not a completion report.",
-        extracted_fields: [],
-        feedback: "",
-        open_actions: [],
-        source: "scraper"
-      };
-    }
+    // Card text with a thin caption — still Not a report, and do not call a model.
+    const flashedOcr = automationFlashAnalysis(ocrText);
+    if (flashedOcr) return flashedOcr;
     const scraped = analyseWithImageScraper({
       candidates: scrapable,
       businessDate: input.businessDate,

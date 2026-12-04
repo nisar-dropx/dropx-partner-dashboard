@@ -128,6 +128,17 @@ test("a store without a group is reported as a failure, not silently skipped", a
   assert.match(r.failed[0], /no WhatsApp group/);
 });
 
+test("an incomplete shipment fetch sends no stow card and does not move the watch", async () => {
+  const { deps, calls } = harness({
+    snapFor: () => ({ ...snapshot({ shipments: [stowRow(700)] }), shipmentsComplete: false, errors: { shipments: "HTTP 504" } }),
+  });
+  const state = emptyState();
+  const r = await runTick({ nowMs: IST("2026-12-03T10:05:00"), stores, state, deps, opts: live, log: () => {} });
+  assert.equal(calls.sent.length, 0);
+  assert.match(r.failed[0], /incomplete/);
+  assert.equal(state.stowWatch.TCD4, undefined);
+});
+
 test("stow pendency waits for an IRT refresh after the SLA, then lists it again every hour while pending", async () => {
   let rows = [stowRow(700)];
   const { deps, calls } = harness({ snapFor: () => snapshot({ shipments: rows }) });

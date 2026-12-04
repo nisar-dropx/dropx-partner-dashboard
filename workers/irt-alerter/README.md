@@ -43,6 +43,7 @@ Useful: `Get-Content irt.log -Tail 40`, `state\health.json` (last run), `state\s
 - Message policies (mute, quiet hours, cooldown) come from the portal's message policies for `irt_*`; if Supabase is
   unreachable the alert is sent (defaults: enabled, immediate).
 - If the Amazon login expires the run exits with code 2 and `state\health.json` shows it. Open IRT in Firefox and sign in.
+- Stores are fetched one at a time, 30 seconds apart (`STORE_GAP_MS`). Cards are sent only after every store has been fetched. A shipment call that returns HTTP 504 is retried after 30 seconds (`IRT_RETRY_GAP_MS`, up to `IRT_RETRIES` extra tries) and the store is fetched once more at the end. If it still fails, that store is skipped this hour and tried again next hour. No card is sent from a half-loaded shipment list.
 - Stow Pendency runs once an hour at :05 (IST, `STOW_POLL_MINUTE`). IRT refreshes its shipment numbers in batches
   with an unknown lag, so a breach is only alerted from numbers that were first seen after the shipment's SLA time
   (the previous poll was already past the SLA). Until then the log says `waiting for an IRT refresh`. Expect an alert

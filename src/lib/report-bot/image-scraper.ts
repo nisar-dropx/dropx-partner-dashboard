@@ -82,8 +82,8 @@ function combinedMessageText(input: ScraperInput) {
 }
 
 /**
- * Automated PPI / Site Summary WhatsApp flashes — never treat as completion
- * evidence and never burn OCR on them.
+ * Cards our own bots post (PPI, Site Summary, IRT, Datoms). Never a station completion
+ * report, and never worth an OCR or model call.
  */
 export function looksLikeAutomationFlash(text: string | null | undefined) {
   const value = String(text ?? "");
@@ -96,7 +96,30 @@ export function looksLikeAutomationFlash(text: string | null | undefined) {
     || /\border[s]?\s+pending acceptance\b/i.test(value)
     || /\bWorst\s+\d{1,2}:\d{2}\b/i.test(value)
     || /\bTotal Performance\b/i.test(value)
+    || /\bAcceptance time over\b/i.test(value)
+    || /\bpast SLA, total quantity\b/i.test(value)
+    || /\bIRT Recon Status\b/i.test(value)
+    || /\bIRT Action Needed\b/i.test(value)
+    || /\bIOL Ageing\b/i.test(value)
+    || (/\*\s*Asset:/i.test(value) && /\*\s*Room type:/i.test(value))
   );
+}
+
+/** Not-a-report result for a bot card. Null when the text is not one of ours. */
+export function automationFlashAnalysis(text: string | null | undefined): Analysis | null {
+  if (!looksLikeAutomationFlash(text)) return null;
+  return {
+    is_report: false,
+    matched_report_type_id: null,
+    verdict: "not_report",
+    confidence: 0.99,
+    checks: [],
+    extracted_summary: "Automated DropX alert — not a completion report.",
+    extracted_fields: [],
+    feedback: "",
+    open_actions: [],
+    source: "scraper"
+  };
 }
 
 function field(label: string, value: string | number | null | undefined): ExtractedField | null {

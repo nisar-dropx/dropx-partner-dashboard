@@ -6,6 +6,7 @@ import {
   analyseExpiryRemoved,
   analyseStowingPendency,
   analyseWithImageScraper,
+  automationFlashAnalysis,
   istWallClockMs,
   looksLikeAutomationFlash,
   matchScrapable,
@@ -283,6 +284,7 @@ describe("match + orchestrate", () => {
   test("PPI / Site Summary captions are never matched as completion reports", () => {
     assert.equal(looksLikeAutomationFlash("TCD4\n• PPI today as of 10:00 hrs: 62.25s"), true);
     assert.equal(looksLikeAutomationFlash("ssmon_TCD4 active orders"), true);
+    assert.equal(looksLikeAutomationFlash("TCD4\n* Acceptance time over 45s SLA (Worst 00:12)"), true);
     const matched = matchScrapable({
       candidates: [{ ...cycle, requestStatus: "pending" }, { ...expiry, requestStatus: "pending" }],
       businessDate: "2026-11-26",
@@ -291,6 +293,18 @@ describe("match + orchestrate", () => {
       ocrText: "DropX Dark Store | Total Performance"
     });
     assert.equal(matched, null);
+  });
+
+  test("IRT and Datoms bot cards are Not a report and a station stowing note is not one of them", () => {
+    assert.equal(looksLikeAutomationFlash("TTG9\nStowing pendency:\n- 3 shipments past SLA, total quantity: 3,137\n- Worst: HHY7_TTG9_c7059017"), true);
+    assert.equal(looksLikeAutomationFlash("TCD4 - IRT Recon Status (2026-12-03)"), true);
+    assert.equal(looksLikeAutomationFlash("TCD4 - IRT Action Needed: 2 pending ACKs"), true);
+    assert.equal(looksLikeAutomationFlash("TTA5 - IOL Ageing: 4 units > 14 days"), true);
+    assert.equal(looksLikeAutomationFlash("TCD4\n* L3\n* Asset: Door\n* Room type: Chiller\n* Alert: Door open"), true);
+    assert.equal(looksLikeAutomationFlash("Stowing done for today"), false);
+    const flashed = automationFlashAnalysis("TCD4 - IRT Recon Status (2026-12-03)");
+    assert.equal(flashed?.verdict, "not_report");
+    assert.equal(flashed?.is_report, false);
   });
 
   test("image without OCR does not steal a waiting cycle-count slot", () => {

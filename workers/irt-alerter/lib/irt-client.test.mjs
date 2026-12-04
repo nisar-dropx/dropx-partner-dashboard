@@ -63,6 +63,45 @@ test("shipmentDays=['today'] skips the slow previous-day call", { skip: !existsS
   assert.deepEqual(Object.keys(res.stores[0].shipmentCounts), ["2026-12-03"]);
 });
 
+test("stores are fetched one at a time, and a failed shipment list is retried before the result is returned", async () => {
+  const order = [];
+  let failTcd4 = true;
+  const fetcher = {
+    kind: "live",
+    async getJson(path) {
+      if (path.includes("data-freshness")) return { data_until: "x" };
+      if (path.includes("store-stats")) return { stats: { last_refreshed_at: "y" } };
+      if (path.includes("transshipments")) {
+        const site = new URL("https://x" + path).searchParams.get("site_id");
+        order.push(site);
+        if (site === "TCD4" && failTcd4) {
+          failTcd4 = false;
+          throw new Error("HTTP 504");
+        }
+        return { transshipments: [], pagination: { total_pages: 1 } };
+      }
+      if (path.includes("recon-ticket/config")) return { threshold: 99 };
+      if (path.includes("recon-ticket")) return { records: {} };
+      return {};
+    },
+  };
+  const gaps = [];
+  const res = await scrapeAll({
+    fetcher,
+    stores: [{ code: "TCD4" }, { code: "TTA5" }],
+    nowMs: Date.parse("2026-12-04T09:00:00+05:30"),
+    parts: "stow",
+    shipmentDays: ["today"],
+    storeGapMs: 30_000,
+    sleep: async (ms) => gaps.push(ms),
+  });
+  assert.deepEqual(order, ["TCD4", "TTA5", "TCD4"]);
+  assert.deepEqual(gaps, [30_000, 30_000]);
+  assert.equal(res.stores[0].shipmentsComplete, true);
+  assert.equal(res.stores[0].errors.shipments, undefined);
+  assert.equal(res.stores[1].shipmentsComplete, true);
+});
+
 test("irtApi builds the endpoints seen in the HAR", async () => {
   const seen = [];
   const api = irtApi({ getJson: async (p) => (seen.push(p), {}) });

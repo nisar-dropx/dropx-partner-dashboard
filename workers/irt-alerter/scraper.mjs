@@ -125,16 +125,16 @@ export async function scrapeStore(api, store, { nowMs, parts, reconConfig, shipm
     tasks.push(
       settle(errors, "shipments", async () => {
         // Each day is fetched independently so one slow/failed day does not discard the other.
-        const dayResults = await Promise.all(
-          shipmentDays.map((d) => (d === "today" ? today : yesterday)).map(async (date) => {
-            try {
-              return { date, rows: await fetchShipmentDay(api, code, date) };
-            } catch (err) {
-              if (err instanceof IrtSessionError) throw err;
-              return { date, error: String(err?.message ?? err) };
-            }
-          }),
-        );
+        // One day at a time. Two transshipments calls at once are what the IRT gateway cuts off at 60s.
+        const dayResults = [];
+        for (const date of shipmentDays.map((d) => (d === "today" ? today : yesterday))) {
+          try {
+            dayResults.push({ date, rows: await fetchShipmentDay(api, code, date) });
+          } catch (err) {
+            if (err instanceof IrtSessionError) throw err;
+            dayResults.push({ date, error: String(err?.message ?? err) });
+          }
+        }
         const failedDays = dayResults.filter((d) => d.error);
         const okDays = dayResults.filter((d) => !d.error);
         if (!okDays.length) throw new Error(failedDays.map((d) => `${d.date}: ${d.error}`).join(" | "));
@@ -200,7 +200,15 @@ export async function scrapeStore(api, store, { nowMs, parts, reconConfig, shipm
  * @param fetcher  liveFetcher() or harFetcher()
  * @returns {{scrapedAt: string, freshness: object, stores: object[]}}
  */
-export async function scrapeAll({ fetcher, stores, nowMs = Date.now(), parts = ALL_PARTS, shipmentDays = BOTH_DAYS, storeConcurrency = 2 }) {
+export async function scrapeAll({
+  fetcher,
+  stores,
+  nowMs = Date.now(),
+  parts = ALL_PARTS,
+  shipmentDays = BOTH_DAYS,
+  storeGapMs = 0,
+  sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+}) {
   const api = irtApi(fetcher);
   const wantParts = resolveParts(Array.isArray(parts) ? parts.join(",") : parts);
   const runErrors = {};
@@ -213,16 +221,21 @@ export async function scrapeAll({ fetcher, stores, nowMs = Date.now(), parts = A
   // The recon threshold is read per store inside scrapeStore (the config endpoint is per site).
   const reconConfig = { threshold: 99 };
 
-  // Stores run in a small pool (the fetcher additionally caps total concurrent HTTP calls).
+  // One store at a time, with a gap, so the shipment API is not hit by several stores at once.
+  // A store whose shipment list failed (usually HTTP 504) is fetched once more after the others.
+  // Nothing is returned until that retry finishes; the runner sends only from this result.
   const snapshots = new Array(stores.length);
-  let next = 0;
-  const worker = async () => {
-    while (next < stores.length) {
-      const i = next++;
+  for (let i = 0; i < stores.length; i++) {
+    if (i > 0 && storeGapMs > 0) await sleep(storeGapMs);
+    snapshots[i] = await scrapeStore(api, stores[i], { nowMs, parts: wantParts, reconConfig, shipmentDays });
+  }
+  if (wantParts.includes("shipments")) {
+    for (let i = 0; i < snapshots.length; i++) {
+      if (!snapshots[i]?.errors?.shipments) continue;
+      if (storeGapMs > 0) await sleep(storeGapMs);
       snapshots[i] = await scrapeStore(api, stores[i], { nowMs, parts: wantParts, reconConfig, shipmentDays });
     }
-  };
-  await Promise.all(Array.from({ length: Math.min(Math.max(1, storeConcurrency), stores.length) }, worker));
+  }
 
   const iolLastRefresh = snapshots.map((s) => s.iol?.lastRefresh).find(Boolean) ?? null;
 

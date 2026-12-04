@@ -193,6 +193,12 @@ export async function runTick({ nowMs, stores, state, deps, opts: o = {}, log = 
         result.failed.push(`${label}: no data`);
         continue;
       }
+      if (job.id !== "iol" && snap.shipmentsComplete === false) {
+        log(`[irt] ${label}: will retry - shipment list incomplete (${snap.errors?.shipments ?? "fetch failed"})`);
+        if (persistSent) state.jobAttempts = { ...state.jobAttempts, [key]: { n: (state.jobAttempts?.[key]?.n ?? 0) + 1, at: nowMs } };
+        result.failed.push(`${label}: shipment list incomplete`);
+        continue;
+      }
       let built;
       try {
         built = JOB_BUILDERS[job.id](snap, { nowMs });
@@ -241,6 +247,11 @@ export async function runTick({ nowMs, stores, state, deps, opts: o = {}, log = 
       const snap = snaps[store];
       const label = `stow/${store}`;
       if (!snap) continue;
+      if (snap.shipmentsComplete === false) {
+        log(`[irt] ${label}: skip - shipment list incomplete (${snap.errors?.shipments ?? "fetch failed"})`);
+        result.failed.push(`${label}: shipment list incomplete`);
+        continue;
+      }
       const cached = state.yesterdayCache[store];
       const extraShipments = cached?.date === yesterday ? cached.shipments : [];
       // Preview / --group runs read the saved watch but never move it, so they cannot fake a confirmation.

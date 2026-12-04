@@ -1,7 +1,7 @@
 # Run this ONCE on the WorkSpaces VM (no admin needed) to create the IRT alerter scheduled task.
 # The task runs every 5 minutes, hidden, as the current user (it needs your Firefox profile for the Amazon session).
-# Each run decides what is due (06:00 / 06:30 / 07:00 daily alerts, 30-minute stow pendency poll) and exits quickly
-# when nothing is due.
+# Each run decides what is due (06:00 / 06:30 / 07:00 daily alerts, hourly stow poll) and exits quickly
+# when nothing is due. A full fetch waits 30s between stores, so a busy hour can take longer than 15 minutes.
 #
 #   powershell -ExecutionPolicy Bypass -File .\schedule-windows.ps1            # create / update the task
 #   powershell -ExecutionPolicy Bypass -File .\schedule-windows.ps1 -Remove    # delete it
@@ -39,7 +39,7 @@ $principal = New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType Interac
 
 # IgnoreNew: if a run is still going (a slow scrape) the next trigger is skipped, never stacked.
 $settings = New-ScheduledTaskSettingsSet `
-  -ExecutionTimeLimit (New-TimeSpan -Minutes 15) `
+  -ExecutionTimeLimit (New-TimeSpan -Minutes 45) `
   -MultipleInstances IgnoreNew `
   -StartWhenAvailable `
   -AllowStartIfOnBatteries `

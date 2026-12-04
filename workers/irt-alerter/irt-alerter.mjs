@@ -65,7 +65,9 @@ function liveOpts() {
   return {
     timeoutMs: envNum("SCRAPE_TIMEOUT_MS", 120000, { min: 1000 }),
     retries: envNum("IRT_RETRIES", 2, { min: 0, max: 5 }),
-    maxConcurrent: envNum("IRT_MAX_CONCURRENT", 3, { min: 1, max: 10 }),
+    // A 504 comes back at 60s. Retrying after 2s hits the same gateway. Wait, then try again.
+    retryDelaysMs: [envNum("IRT_RETRY_GAP_MS", 30000, { min: 0 }), envNum("IRT_RETRY_GAP_MS", 30000, { min: 0 })],
+    maxConcurrent: envNum("IRT_MAX_CONCURRENT", 1, { min: 1, max: 10 }),
   };
 }
 
@@ -232,7 +234,14 @@ async function tickRun() {
       scrape: async ({ stores: s, parts, shipmentDays }) => {
         ({ fetcher, session } = await buildFetcher());
         reportSession(session);
-        const result = await scrapeAll({ fetcher, stores: s, nowMs, parts, shipmentDays });
+        const result = await scrapeAll({
+          fetcher,
+          stores: s,
+          nowMs,
+          parts,
+          shipmentDays,
+          storeGapMs: envNum("STORE_GAP_MS", 30000, { min: 0 }),
+        });
         logFreshness(result, session, fetcher);
         logHttp(fetcher);
         for (const [k, msg] of Object.entries(result.errors)) console.warn(`[irt] run-level error ${k}: ${msg}`);

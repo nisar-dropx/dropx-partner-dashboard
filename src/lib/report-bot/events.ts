@@ -2,7 +2,7 @@ import type { ReportBotWorkspace } from "./workspace";
 import "server-only";
 import { AI_TIMEOUT_MS, AiError, analyseOperationalReport, type CandidateReport } from "@/lib/report-bot/ai";
 import { OCR_BUDGET_MS } from "@/lib/report-bot/image-ocr";
-import { scrapableCandidates } from "@/lib/report-bot/image-scraper";
+import { looksLikeAutomationFlash, scrapableCandidates } from "@/lib/report-bot/image-scraper";
 import { fetchReportImage } from "@/lib/report-bot/image";
 import {
   canAutoSendToGroup,
@@ -295,9 +295,11 @@ export async function processInboundEvent(settings: ReportBotSettings, eventId: 
   const imageRow = (event.media_ref ? event : null)
     ?? [...activeBundle].reverse().find((row) => row.media_ref)
     ?? null;
+  const botCard = looksLikeAutomationFlash(bundleTexts.join("\n"));
   let image: Uint8Array | null = null;
   let mime: "image/jpeg" | "image/png" | "image/webp" | null = null;
-  if (imageRow?.media_ref) {
+  // The caption already says this is one of our bot cards. Do not download it for OCR or a model.
+  if (!botCard && imageRow?.media_ref) {
     try {
       image = await fetchReportImage(settings, imageRow.media_ref, imageRow.wa_message_record);
       mime = sniffImageType(image);
