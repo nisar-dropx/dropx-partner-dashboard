@@ -224,6 +224,8 @@ export async function scrapeAll({
   nowMs = Date.now(),
   parts = ALL_PARTS,
   shipmentDays = BOTH_DAYS,
+  // Optional per-store override: { TTG9: ["yesterday", "today"], TCD4: ["today"] }. Falls back to shipmentDays.
+  shipmentDaysByStore = {},
   storeGapMs = 0,
   sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
   // Wall-clock cap for the whole fetch (0 = none). When the IRT gateway is down every call burns its timeout and
@@ -235,6 +237,7 @@ export async function scrapeAll({
 }) {
   const startedAt = clock();
   const overBudget = () => budgetMs > 0 && clock() - startedAt >= budgetMs;
+  const daysFor = (store) => shipmentDaysByStore?.[store.code] ?? shipmentDays;
   const api = irtApi(fetcher);
   const wantParts = resolveParts(Array.isArray(parts) ? parts.join(",") : parts);
   const runErrors = {};
@@ -260,7 +263,7 @@ export async function scrapeAll({
       continue;
     }
     if (i > 0 && storeGapMs > 0) await sleep(storeGapMs);
-    snapshots[i] = await scrapeStore(api, stores[i], { nowMs, parts: wantParts, reconConfig, shipmentDays });
+    snapshots[i] = await scrapeStore(api, stores[i], { nowMs, parts: wantParts, reconConfig, shipmentDays: daysFor(stores[i]) });
   }
   if (wantParts.includes("shipments") && !budgetHit) {
     for (let i = 0; i < snapshots.length; i++) {
@@ -270,7 +273,7 @@ export async function scrapeAll({
         break;
       }
       if (storeGapMs > 0) await sleep(storeGapMs);
-      snapshots[i] = await scrapeStore(api, stores[i], { nowMs, parts: wantParts, reconConfig, shipmentDays });
+      snapshots[i] = await scrapeStore(api, stores[i], { nowMs, parts: wantParts, reconConfig, shipmentDays: daysFor(stores[i]) });
     }
   }
   if (budgetHit) runErrors.budget = `fetch stopped after ${Math.round((clock() - startedAt) / 1000)}s (limit ${Math.round(budgetMs / 1000)}s); stores not fetched will be retried at the next poll`;

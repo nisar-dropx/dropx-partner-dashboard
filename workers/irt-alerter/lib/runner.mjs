@@ -54,14 +54,10 @@ export const DEFAULT_OPTS = Object.freeze({
   catchUpMin: 60,
   maxLateMin: 0, // 0 = off; stow alerts are already gated on IRT data confirmed after each SLA
   minPending: 1,
-  yesterdayRefreshMin: 60,
-  yesterdayUntilHour: 12,
   sendGapMs: 2000,
 });
 
 const hash = (s) => createHash("sha1").update(s).digest("hex").slice(0, 12);
-const istHour = (ms) => Math.floor((((ms + 330 * 60_000) % 86_400_000) + 86_400_000) % 86_400_000 / 3_600_000);
-
 /**
  * @param ctx.stores  [{code, city}]
  * @param ctx.deps    { scrape, render, send, policy, recordSend, postPortal, saveState, writePreview, sleep }
@@ -118,44 +114,49 @@ export async function runTick({ nowMs, stores, state, deps, opts: o = {}, log = 
   // ---- scrape plan -------------------------------------------------------------------------------------------
   const parts = new Set();
   const wantStores = new Set();
-  let needYesterday = false;
+  // Stores whose yesterday shipments must be fetched this run. Yesterday's numbers keep moving while its shipments
+  // still have units to stow (a shipment received at 09:00 can still be stowing the next evening), so a store with
+  // open yesterday shipments is re-read on EVERY poll. Reusing the cached rows after a cut-off hour made the cards
+  // show stow numbers hours out of date. A store with nothing open (or not read yet today) costs no extra call.
+  state.yesterdayCache ??= {};
+  const yesterdayOpen = (code) => {
+    const cached = state.yesterdayCache[code];
+    return cached?.date !== yesterday || cached.shipments.length > 0;
+  };
+  const yesterdayStores = new Set();
   for (const d of dailyDue) {
     JOB_PARTS[d.job.id].forEach((p) => parts.add(p));
     d.stores.forEach((s) => wantStores.add(s));
-    if (d.job.id !== "iol") needYesterday = true;
+    if (d.job.id !== "iol") d.stores.forEach((s) => yesterdayStores.add(s));
   }
   if (runPoll) {
     ALL_PARTS.forEach((p) => parts.add(p));
     codes.forEach((s) => wantStores.add(s));
-    const lastY = state.yesterdayFetchedAt ?? 0;
-    const refreshDue =
-      state.yesterdayDate !== yesterday || (istHour(nowMs) < opts.yesterdayUntilHour && nowMs - lastY >= opts.yesterdayRefreshMin * 60_000);
-    if (refreshDue && (parts.has("shipments") || opts.preview)) needYesterday = true;
+    for (const code of codes) if (opts.preview || yesterdayOpen(code)) yesterdayStores.add(code);
   }
   const scrapeStores = stores.filter((s) => wantStores.has(s.code));
+  const needYesterday = scrapeStores.some((s) => yesterdayStores.has(s.code));
   log(
-    `[irt] due: ${dailyDue.map((d) => `${d.job.id}(${d.stores.join(",")})`).join(" ") || "-"}${runPoll ? " poll" : ""} | parts ${[...parts].join(",")} | yesterday ${needYesterday ? "yes" : "cached"}`,
+    `[irt] due: ${dailyDue.map((d) => `${d.job.id}(${d.stores.join(",")})`).join(" ") || "-"}${runPoll ? " poll" : ""} | parts ${[...parts].join(",")} | yesterday ${needYesterday ? scrapeStores.filter((s) => yesterdayStores.has(s.code)).map((s) => s.code).join(",") : "none open"}`,
   );
 
+  const BOTH = ["yesterday", "today"];
   const scrape = await deps.scrape({
     stores: scrapeStores,
     parts: [...parts],
-    shipmentDays: needYesterday ? ["yesterday", "today"] : ["today"],
+    shipmentDays: needYesterday ? BOTH : ["today"],
+    shipmentDaysByStore: Object.fromEntries(scrapeStores.map((s) => [s.code, yesterdayStores.has(s.code) ? BOTH : ["today"]])),
   });
   result.scraped = true;
   const snaps = Object.fromEntries(scrape.stores.map((s) => [s.store, s]));
 
-  // yesterday cache (only still-open shipments) so night-time SLA breaches of late arrivals are still seen
-  state.yesterdayCache ??= {};
-  if (needYesterday && parts.has("shipments")) {
+  // Yesterday cache: only still-open shipments, so a late-night arrival is still watched after midnight. It is
+  // replaced only from a complete read of yesterday; a failed or partial read keeps the old rows, and the stow step
+  // below refuses to alert from an incomplete list anyway.
+  if (parts.has("shipments")) {
     for (const s of scrape.stores) {
-      if (s.shipmentCounts?.[yesterday]) {
-        state.yesterdayCache[s.store] = { date: yesterday, shipments: (s.shipments ?? []).filter((x) => x.receivedDate === yesterday && x.pending > 0) };
-      }
-    }
-    if (scrape.stores.some((s) => s.shipmentCounts?.[yesterday])) {
-      state.yesterdayFetchedAt = nowMs;
-      state.yesterdayDate = yesterday;
+      if (!yesterdayStores.has(s.store) || !Array.isArray(s.shipments) || s.shipmentsComplete === false) continue;
+      state.yesterdayCache[s.store] = { date: yesterday, shipments: s.shipments.filter((x) => x.receivedDate === yesterday && x.pending > 0) };
     }
   }
 

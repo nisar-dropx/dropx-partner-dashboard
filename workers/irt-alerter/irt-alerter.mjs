@@ -231,7 +231,7 @@ async function tickRun() {
   try {
     // Build the fetcher lazily: a tick with nothing due must not touch Firefox or the network.
     const deps = {
-      scrape: async ({ stores: s, parts, shipmentDays }) => {
+      scrape: async ({ stores: s, parts, shipmentDays, shipmentDaysByStore }) => {
         ({ fetcher, session } = await buildFetcher());
         reportSession(session);
         const result = await scrapeAll({
@@ -240,6 +240,7 @@ async function tickRun() {
           nowMs,
           parts,
           shipmentDays,
+          shipmentDaysByStore,
           storeGapMs: envNum("STORE_GAP_MS", 30000, { min: 0 }),
           // Normal hours take 5-12 minutes. 0 turns the cap off.
           budgetMs: envNum("SCRAPE_BUDGET_MS", 20 * 60_000, { min: 0 }),

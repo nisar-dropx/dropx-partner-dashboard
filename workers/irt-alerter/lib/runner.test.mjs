@@ -270,21 +270,67 @@ test("preview shows stow cards from the saved watch, in pages, and never moves t
   assert.deepEqual(state.stowWatch.TCD4, savedWatch);
 });
 
-test("poll scrapes today only once yesterday is cached, and keeps watching yesterday's open shipments", async () => {
-  const night = shipment({ refId: "HCI2_TCD4_night000", received: 1000, stow: 900, receivedOn: "2026-12-02T23:30:00" }); // SLA 03:30
+test("yesterday's open shipments are re-read on every poll, so their numbers are never hours old", async () => {
+  // Received 12-02 23:30; SLA 03:30 on 12-03. Evening of 12-03 it is still partly stowed, then fully stowed.
+  let stowed = 900;
+  const night = () => shipment({ refId: "HCI2_TCD4_night000", received: 1000, stow: stowed, receivedOn: "2026-12-02T23:30:00" });
   const { deps, calls } = harness({
-    snapFor: (s) => snapshot({ store: s.code, shipments: calls.scrape.at(-1).shipmentDays.length === 2 ? [night] : [] }),
+    snapFor: (s) => {
+      const days = calls.scrape.at(-1).shipmentDaysByStore[s.code];
+      return snapshot({ store: s.code, shipments: days.includes("yesterday") ? [night()] : [] });
+    },
   });
   const state = emptyState();
   await runTick({ nowMs: IST("2026-12-03T00:05:00"), stores, state, deps, opts: live, log: () => {} });
   assert.deepEqual(calls.scrape[0].shipmentDays, ["yesterday", "today"]);
-  assert.equal(state.yesterdayCache.TCD4.shipments.length, 1);
+  assert.equal(state.yesterdayCache.TCD4.shipments[0].stow, 900);
 
-  // 03:45: yesterday is not refreshed yet (today only). The cached night shipment is still watched and is in the
-  // same fingerprint, so nothing looks like a new IRT batch -> no alert yet.
-  const r = await runTick({ nowMs: IST("2026-12-03T03:45:00"), stores, state: { ...state, yesterdayFetchedAt: IST("2026-12-03T03:20:00") }, deps, opts: live, log: () => {} });
+  // 15:05 is long after the old 12:00 cut-off: yesterday is still fetched, and the cache takes the NEW numbers.
+  stowed = 960;
+  await runTick({ nowMs: IST("2026-12-03T15:05:00"), stores, state, deps, opts: live, log: () => {} });
+  assert.deepEqual(calls.scrape.at(-1).shipmentDaysByStore, { TCD4: ["yesterday", "today"] });
+  assert.equal(state.yesterdayCache.TCD4.shipments[0].stow, 960);
+
+  // Fully stowed: it drops out of the cache and yesterday is no longer fetched for this store.
+  stowed = 1000;
+  await runTick({ nowMs: IST("2026-12-03T16:05:00"), stores, state, deps, opts: live, log: () => {} });
+  assert.equal(state.yesterdayCache.TCD4.shipments.length, 0);
+  await runTick({ nowMs: IST("2026-12-03T17:05:00"), stores, state, deps, opts: live, log: () => {} });
+  assert.deepEqual(calls.scrape.at(-1).shipmentDaysByStore, { TCD4: ["today"] });
   assert.deepEqual(calls.scrape.at(-1).shipmentDays, ["today"]);
-  assert.deepEqual(r.sent, []);
+});
+
+test("only stores with open yesterday shipments fetch yesterday; a failed read keeps the cache and the store is not alerted", async () => {
+  const two = [{ code: "TCD4", city: "Chennai" }, { code: "TTA5", city: "Chennai" }];
+  const open = shipment({ refId: "HCI2_TCD4_open0000", received: 1000, stow: 500, receivedOn: "2026-12-02T20:00:00" });
+  let failTcd4 = false;
+  const { deps, calls } = harness({
+    snapFor: (s) => {
+      const days = calls.scrape.at(-1).shipmentDaysByStore[s.code];
+      if (s.code === "TCD4" && days.includes("yesterday")) {
+        return failTcd4
+          ? snapshot({ store: "TCD4", shipments: [open], shipmentsComplete: false, errors: { shipments: "partial: 2026-12-02: HTTP 504" } })
+          : snapshot({ store: "TCD4", shipments: [open] });
+      }
+      return snapshot({ store: s.code, shipments: [] });
+    },
+  });
+  const state = emptyState();
+  await runTick({ nowMs: IST("2026-12-03T00:05:00"), stores: two, state, deps, opts: live, log: () => {} });
+  assert.equal(state.yesterdayCache.TCD4.shipments.length, 1);
+  assert.equal(state.yesterdayCache.TTA5.shipments.length, 0);
+
+  await runTick({ nowMs: IST("2026-12-03T14:05:00"), stores: two, state, deps, opts: live, log: () => {} });
+  assert.deepEqual(calls.scrape.at(-1).shipmentDaysByStore, { TCD4: ["yesterday", "today"], TTA5: ["today"] });
+  assert.deepEqual(calls.scrape.at(-1).shipmentDays, ["yesterday", "today"]);
+
+  // A failed yesterday read must not replace the cache, and that store sends no stow card from a half-loaded list.
+  failTcd4 = true;
+  const before = JSON.stringify(state.yesterdayCache.TCD4);
+  const r2 = await runTick({ nowMs: IST("2026-12-03T15:05:00"), stores: two, state, deps, opts: live, log: () => {} });
+  assert.equal(JSON.stringify(state.yesterdayCache.TCD4), before);
+  assert.ok(r2.failed.some((f) => f.startsWith("stow/TCD4: shipment list incomplete")));
+  assert.deepEqual(r2.sent.filter((x) => x.startsWith("stow/TCD4")), []);
 });
 
 test("a render failure on one store does not stop the others and the job stays retryable", async () => {

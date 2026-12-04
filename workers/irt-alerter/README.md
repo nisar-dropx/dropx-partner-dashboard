@@ -66,6 +66,10 @@ Useful: `Get-Content irt.log -Tail 40`, `state\health.json` (last run), `state\s
   with an unknown lag, so a breach is only alerted from numbers that were first seen after the shipment's SLA time
   (the previous poll was already past the SLA). Until then the log says `waiting for an IRT refresh`. Expect an alert
   one to two hours after a breach, depending on when IRT refreshes. The card states when the numbers changed.
+- Yesterday's shipments that still have units to stow are fetched again on every poll (per store; a store with nothing
+  open costs no extra call), so cards never show numbers from an earlier hour. Until 2026-12-04 they were only
+  refreshed before 12:00, which left evening cards with stale stow counts (TTG9 showed 4,623 pending while IRT had 2,520).
+  A failed yesterday read keeps the old cache and that store sends nothing that hour.
 - If IRT stops refreshing shipment numbers, stow alerts wait; check `state\freshness.jsonl` (the `shipmentsStowTotal`
   column must keep changing).
 
