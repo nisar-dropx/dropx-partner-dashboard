@@ -145,6 +145,11 @@ export function isHrHeadDesignation(designation: DesignationLabel | null | undef
     || code === "OPERATIONS_HRM"
     || code === "WORKFORCE_HRM"
     || code === "RECRUIT_HRM"
+    || code === "HRE"
+    || code === "HR_EXECUTIVE"
+    || code === "PEOPLE_HRE"
+    || code === "HR_MANAGER"
+    || code === "HR"
     || name === "hr head"
     || name.includes("hr head");
 }
