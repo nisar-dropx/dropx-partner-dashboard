@@ -613,7 +613,7 @@ export function WorkedIdReview({
       <PeopleOwnershipRefresh paused={importEditing || loading || saving || drafts.length > 0 || visibilityRows.length > 0} />
       {!dailyUsage && <section className={styles.flow}>
       <div className={styles.tabs} aria-label="Recommended clearance order">
-        {[["punch_without_delivery", "1 · Punch · no deliveries"], ["delivery_without_punch", "2 · Deliveries · no punch"], ["low_delivery", "3 · Low deliveries · below 15"]].map(([key, label]) => (
+        {[["punch_without_delivery", "1 · Punch · no deliveries"], ["delivery_without_punch", "2 · Deliveries · no punch"], ["low_delivery", "3 · Below 15 deliveries/day"]].map(([key, label]) => (
           <button key={key} aria-pressed={gapView === key} disabled={saving||importEditing} onClick={() => {
             if (gapView === key) return;
             setData(null); setLoading(true); setGapView(key); setCaseType("all"); setView("associate");
@@ -623,7 +623,7 @@ export function WorkedIdReview({
       </div>
       <details className={styles.flowHelp}>
         <summary>Suggested order · saved decisions clear related checks</summary>
-        <ol><li>Match punched associates to the IDs they actually used.</li><li>Confirm the mapped worker for remaining no-punch days, or assign the actual worker.</li><li>Review remaining 1–14 delivery days. Low volume alone is not absence.</li><li>Check Workforce Payouts for the same month before release.</li></ol>
+        <ol><li>Match punched associates to the IDs they actually used.</li><li>Confirm the mapped worker for remaining no-punch days, or assign the actual worker.</li><li>Review dates with 1–14 deliveries per associate. Low delivery count alone does not mean absent.</li><li>Check Workforce Payouts for the same month before release.</li></ol>
         <p>Any step can be opened first. One saved decision applies across checks. Partial allocations and training approvals stay pending. Final updates keeps the shared history; amendments remain subject to month and payment locks.</p>
       </details>
       </section>}
