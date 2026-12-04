@@ -465,17 +465,35 @@ export async function POST(request: NextRequest) {
       const { body } = await callVerificationProvider({
         ...auditContext,
         endpoint: "/srv2/validation/pan-aadhaar-link",
-        payload: { ...credentials, pan, aadhar, aadhaar: aadhar }
+        payload: { ...credentials, pan, aadhar, aadhaar: aadhar },
+        // Only cache a real LINK-001/LINK-002 answer for 24 hours.
+        // Auth errors and unrecognised responses come back as HTTP 200 from
+        // IDSPay, so without this guard they would be cached for 24 hours and
+        // every retry for the same PAN+Aadhaar would serve the stale error.
+        isSuccessfulResponse: (_res, b) => {
+          const r = b && typeof b === "object" ? b as Record<string, unknown> : {};
+          const d = r.data && typeof r.data === "object" ? r.data as Record<string, unknown> : {};
+          const res = r.result && typeof r.result === "object" ? r.result as Record<string, unknown> : {};
+          const code = text(d.code || res.code || r.code).toUpperCase();
+          return code === "LINK-001" || code === "LINK-002";
+        }
       });
       const resultCode = text(
         body?.data?.code || body?.result?.code || body?.code
       ).toUpperCase();
       const verified = resultCode === "LINK-001";
       const reviewRequired = resultCode === "LINK-002";
-      const providerMessage = text(body?.data?.message) ||
+      const rawMessage = text(body?.data?.message) ||
         text(body?.result?.message) ||
         text(body?.message) ||
         "PAN Aadhaar link verification failed.";
+      // IDSPay returns credential/account errors as a user-visible message.
+      // Replace them with a neutral service-unavailable message so the DA
+      // does not see a provider-internal phrase.
+      const isProviderAuthError = /not authorized|unauthorized|access.*denied|invalid.*api|api.*invalid|invalid.*token|token.*invalid/i.test(rawMessage);
+      const providerMessage = isProviderAuthError
+        ? "PAN-Aadhaar verification is unavailable right now. Please try again later."
+        : rawMessage;
       const result = {
         verified,
         // Only LINK-002 is eligible for review. Other provider failures must
