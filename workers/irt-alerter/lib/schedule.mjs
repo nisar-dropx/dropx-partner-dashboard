@@ -5,8 +5,8 @@
  *   recon   06:00  Alert 4 - Recon Status (always)
  *   action  06:30  Alert 1 - Action Needed (only when pending ACKs exist)
  *   iol     07:00  Alert 3 - IOL Ageing (always)
- *   poll    hourly at :50 (STOW_POLL_MINUTE), 24/7 - start pulling data before the hour so all stores finish
- *           and WhatsApp messages go out by :05 after the full fetch, then post dashboard
+ *   poll    hourly at :50 (STOW_POLL_MINUTE), 06:00–02:00 IST (quiet 02:00–06:00 IST) - start pulling data before
+ *           the hour so all stores finish and WhatsApp messages go out by :05 after the full fetch, then post dashboard
  *
  * A daily job runs on the first tick at/after its time and stays eligible for CATCH_UP_MIN minutes (so a VM
  * that was asleep at 06:00 still sends at 06:20, but never sends a 06:00 report at 09:00).
@@ -58,10 +58,24 @@ export function pollSlotMs(nowMs, minute = 50) {
 }
 
 /**
- * Stow poll: once an hour at `minute` past (IST, default :50 so the full 6-store fetch finishes and sends by :05).
- * Each slot is run by the first tick at or after it, so a tick that is 0-4 minutes late still polls once, and a VM
- * that slept through a slot catches up at its next tick.
+ * True when `nowMs` falls inside the IST quiet window [quietStartHour, quietEndHour).
+ * Default 02:00–06:00 IST (4 quiet hours; messages run 06:00 → midnight → 02:00).
+ * Set start === end to disable quiet hours.
  */
-export function stowPollDue({ nowMs, lastPollAtMs, minute = 50 }) {
+export function isQuietHour(nowMs, quietStartHour = 2, quietEndHour = 6) {
+  if (quietStartHour == null || quietEndHour == null || quietStartHour === quietEndHour) return false;
+  const h = Math.floor(istMinuteOfDay(nowMs) / 60);
+  if (quietStartHour < quietEndHour) return h >= quietStartHour && h < quietEndHour;
+  return h >= quietStartHour || h < quietEndHour;
+}
+
+/**
+ * Stow poll: once an hour at `minute` past (IST, default :50 so the full 6-store fetch finishes and sends by :05),
+ * skipped during quiet hours (default 02:00–06:00 IST).
+ * Each active slot is run by the first tick at or after it, so a tick that is 0-4 minutes late still polls once,
+ * and a VM that slept through an active slot catches up at its next active tick.
+ */
+export function stowPollDue({ nowMs, lastPollAtMs, minute = 50, quietStartHour = 2, quietEndHour = 6 }) {
+  if (isQuietHour(nowMs, quietStartHour, quietEndHour)) return false;
   return !lastPollAtMs || lastPollAtMs < pollSlotMs(nowMs, minute);
 }

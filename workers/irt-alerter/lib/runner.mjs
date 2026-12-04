@@ -9,7 +9,7 @@
  */
 import { createHash } from "node:crypto";
 import { addDays, istDate } from "./model.mjs";
-import { DAILY_JOBS, JOB_BY_ID, dueDailyJobs, jobKey, pollSlotMs, stowPollDue } from "./schedule.mjs";
+import { DAILY_JOBS, JOB_BY_ID, dueDailyJobs, isQuietHour, jobKey, pollSlotMs, stowPollDue } from "./schedule.mjs";
 import { resolveGroup } from "./sender.mjs";
 import { doneJobKeys, hasSent, markJobDone, markSent, peekStowWatch, pruneState, touchStowWatch } from "./state.mjs";
 import { buildReconStatus } from "../alerts/recon-status.mjs";
@@ -50,6 +50,8 @@ export const DEFAULT_OPTS = Object.freeze({
   stationMap: {},
   fallbackGroup: "",
   pollMinute: 50, // stow poll starts once an hour at :50 IST so all stores finish and send by :05
+  quietStartHour: 2, // quiet hours 02:00–06:00 IST (4h): no scheduled fetch or WhatsApp sends
+  quietEndHour: 6,
   repeatPending: true, // every poll lists all shipments still past SLA, even ones posted before
   catchUpMin: 60,
   maxLateMin: 0, // 0 = off; stow alerts are already gated on IRT data confirmed after each SLA
@@ -102,11 +104,22 @@ export async function runTick({ nowMs, stores, state, deps, opts: o = {}, log = 
         }),
       }))
       .filter((d) => d.stores.length);
-    runPoll = stowPollDue({ nowMs, lastPollAtMs: state.lastPollAt, minute: opts.pollMinute });
+    runPoll = stowPollDue({
+      nowMs,
+      lastPollAtMs: state.lastPollAt,
+      minute: opts.pollMinute,
+      quietStartHour: opts.quietStartHour,
+      quietEndHour: opts.quietEndHour,
+    });
   }
 
   if (!dailyDue.length && !runPoll) {
-    log("[irt] nothing due this tick (no data fetched)");
+    const quiet = !opts.job && !opts.preview && isQuietHour(nowMs, opts.quietStartHour, opts.quietEndHour);
+    log(
+      quiet
+        ? `[irt] quiet hours (${String(opts.quietStartHour).padStart(2, "0")}:00-${String(opts.quietEndHour).padStart(2, "0")}:00 IST) - nothing due this tick (no data fetched)`
+        : "[irt] nothing due this tick (no data fetched)",
+    );
     return result;
   }
   result.ran = true;
