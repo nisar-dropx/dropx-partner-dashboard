@@ -67,3 +67,15 @@ only within a single request. Test: `node scripts/test-worked-id-snapshot.mjs`.
 The common decision panel shows mapped provider IDs/names for confirmed work.
 Alternative ID and owner-worked inputs appear only for another-ID decisions;
 the alternative selection remains visible after choosing it.
+
+
+Punch review now offers Other - Mark Present with required remarks. It saves an
+audited attendance confirmation with the Other - Mark Present prefix, uses the
+associate's dated payment terms and retains the existing monthly attendance
+adjustment choice so an already included day is never added twice. It creates
+no punches or shipment counts. Alternative worked IDs include reports from all
+permitted locations; the report station is shown and forms part of the picker
+identity. Saves recheck access to every source location, date, source counts,
+dated owner, recipient terms and payment locks. Raw reports stay at their source
+station; only allocated production projects to the recipient station.
+Migration: 20261204102821_worked_id_cross_location_other_present.sql.

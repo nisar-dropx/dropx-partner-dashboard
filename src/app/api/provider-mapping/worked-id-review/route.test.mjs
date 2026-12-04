@@ -1,11 +1,13 @@
 import test from 'node:test';import assert from 'node:assert/strict';import {readFileSync} from 'node:fs';import ts from 'typescript';
 import {workedIdMonth,workedIdErrorMessage} from '../../../../lib/worked-id-review.ts';
 const station='11111111-1111-1111-1111-111111111111';
-function route({allowed=true,failure=false,db=null,readOnly=false,refresh}={}){
+function route({allowed=true,failure=false,db=null,readOnly=false,refresh,scopeIds}={}){
  const calls=[];const mocks={
-  '@/lib/authorization':{getAuthorization:async()=>({companyId:'company',userId:'viewer',readOnly,locationScopeIds:allowed?[station]:[]}),hasPermission:()=>true},
+  '@/lib/authorization':{getAuthorization:async()=>({companyId:'company',userId:'viewer',readOnly,locationScopeIds:allowed?(scopeIds||[station]):[]}),hasPermission:()=>true},
   '@/lib/provider-mapping-access':{currentProviderMappingPageCode:()=> 'ops_provider_mapping'},
   '@/lib/worked-id-review':{workedIdMonth,workedIdErrorMessage},
+  '@/lib/worked-id-read':{workedIdReadBatches:async(ids,size,fn)=>[await fn(ids)]},
+  '@/lib/supabase-pagination':{readAllRows:async q=>await q},
   '@/lib/worked-id-provider-activity':{loadWorkedIdProviderActivity:async(...args)=>{calls.push(args);if(failure)throw Error('Provider activity could not be loaded. Please retry.');return {rows:[]};}},
   '@/lib/worked-id-review-data':{loadWorkedIdReview:async(...args)=>{calls.push(args);return {rows:[]};}},
   '@/lib/supabase-admin':{supabaseAdmin:db},
@@ -78,4 +80,30 @@ test('punch Excel preview binds the punch transaction without accepting caller w
  const r=route({db});assert.equal((await r.POST(request('exceptions'))).status,200);
  assert.equal(calls[0].name,'save_worked_id_import_batch');assert.equal(calls[0].args.p_entries[0].workflow,'punch');
  assert.equal((await r.POST(request('daily'))).status,400);assert.equal(calls.length,1);
+});
+
+
+test('Other - Mark Present uses the normal audited batch and cannot override daily/import flows',async()=>{
+ const calls=[],db={rpc:async(name,args)=>{calls.push({name,args});return {data:{affected_workforce_ids:['w']},error:null}}};
+ const entries=[{stationId:station,workerId:station,date:'2026-11-20',decision:'other_present',version:0,reason:'Verified station duty',shares:[]}];
+ const request=scope=>new Request('https://ops.dropxlogistics.com/api/provider-mapping/worked-id-review',{method:'POST',headers:{origin:'https://ops.dropxlogistics.com'},body:JSON.stringify({scope,entries})});
+ assert.equal((await route({db}).POST(request('exceptions'))).status,200);
+ assert.equal(calls[0].name,'save_workforce_worked_id_batch');assert.equal(calls[0].args.p_entries[0].decision,'other_present');
+ assert.equal((await route({db}).POST(request('daily'))).status,400);assert.equal(calls.length,1);
+});
+
+
+test('alternative evidence includes every permitted location rather than the list station',async()=>{
+ const other='22222222-2222-2222-2222-222222222222';
+ const r=route({scopeIds:[station,other]});
+ assert.equal((await r.GET(get({provider:'',worker:station,mode:'evidence',scope:'exceptions'}))).status,200);
+ assert.deepEqual(r.calls[0][1],[station,other]);
+});
+
+test('cross-location shares reject source locations outside reviewer access before any save',async()=>{
+ const other='22222222-2222-2222-2222-222222222222',source='33333333-3333-3333-3333-333333333333';let writes=0;
+ const db={rpc:async()=>{writes++;return {data:{},error:null}},from:table=>{const q={select:()=>q,eq:()=>q,in:()=>q,then:resolve=>resolve({data:table==='stations'?[{id:other,station_code:'OTHER'}]:[{id:source,station_code:'OTHER',work_date:'2026-11-20'}],error:null})};return q;}};
+ const req=()=>new Request('https://ops.dropxlogistics.com/api/provider-mapping/worked-id-review',{method:'POST',headers:{origin:'https://ops.dropxlogistics.com'},body:JSON.stringify({scope:'exceptions',entries:[{stationId:station,workerId:station,date:'2026-11-20',decision:'worked',version:0,reason:'Cross location work verified',shares:[{source_shipment_id:source}]}]})});
+ const denied=await route({db}).POST(req());assert.equal(denied.status,400);assert.match((await denied.json()).error,/Location access denied/);assert.equal(writes,0);
+ assert.equal((await route({db,scopeIds:[station,other]}).POST(req())).status,200);assert.equal(writes,1);
 });

@@ -51,3 +51,11 @@ test('all three fresh queues require a dated positive fixed component; mixed pay
  assert.equal(workedIdRowVisible({hasFixedPay:true,ownDeliveries:15},false,false,true),false);
  assert.equal(workedIdRowVisible({hasFixedPay:true,ownDeliveries:3,punches:1},false,true),false);
 });
+
+
+test('identical provider IDs at different report stations stay separate choices',()=>{
+ const source={client:'AMAZON',provider_employee_id:'123',ownerId:'owner',stationId:'A'};
+ assert.notEqual(workedIdSourceKey(source),workedIdSourceKey({...source,stationId:'B'}));
+ const draft={enabled:true,decision:'other_present',row:{bulkPeriods:[{id:'a',attendance_basis:'days'}]}};
+ assert.equal(keepIncludedAttendance([draft],'other_present')[0].attendanceChoices.a,'0');
+});

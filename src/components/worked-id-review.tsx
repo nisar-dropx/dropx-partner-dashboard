@@ -65,7 +65,7 @@ const status = (r: any) =>
       ? "Needs review"
       : r.decision === "worked"
         ? "Worked using another ID"
-        : r.decision === "confirmed_work" ? "Work confirmed · attendance counted" : r.decision === "not_worked"
+        : r.decision === "confirmed_work" ? (r.reason?.startsWith("Other - Mark Present: ") ? "Other - Mark Present" : "Work confirmed · attendance counted") : r.decision === "not_worked"
           ? "Marked absent"
           : "Final update saved";
 const updatedLabel = (r: any) => r.updatedAt
@@ -308,7 +308,6 @@ export function WorkedIdReview({
   function daySources(r: any) {
     return evidence.filter(
       (s: any) =>
-        s.stationId === r.stationId &&
         s.work_date === r.date &&
         s.ownerId !== r.workerId &&
         !s.mappingIssue,
@@ -366,8 +365,8 @@ export function WorkedIdReview({
             ? `training_${r.training.status}`
             : pending(r)
               ? deliveryReview ? "confirmed_work" : "worked"
-              : r.decision,
-        reason: r.reason || "",
+              : r.reason?.startsWith("Other - Mark Present: ") ? "other_present" : r.decision,
+        reason: (r.reason || "").replace(/^Other - Mark Present: /, ""),
         shares: (r.shares || []).map((x: any) => ({
           ...x,
           owner_worked:
@@ -523,6 +522,7 @@ export function WorkedIdReview({
           "worked",
           "not_worked",
           "confirmed_work",
+          "other_present",
           "training",
           "approve_training",
           "reject_training",
@@ -536,7 +536,7 @@ export function WorkedIdReview({
         setError(`${d.row.date}: add a short reason.`);
         return;
       }
-      if (['not_worked', 'confirmed_work'].includes(d.decision)) {
+      if (['not_worked', 'confirmed_work', 'other_present'].includes(d.decision)) {
         for (const p of d.row.bulkPeriods || []) {
           if (p.attendance_basis !== 'days' || attendanceChoice(d, p) === '') {
             setError(`${d.row.date}: ${p.attendance_basis === 'days' ? 'choose how this day changes the uploaded attendance total.' : 'this bulk hours upload needs dated attendance before a day-level correction.'}`);
@@ -589,7 +589,7 @@ export function WorkedIdReview({
               reason: d.reason,
               shares: d.decision === "worked" ? d.shares : [],
               buddySourceId: d.buddySourceId,
-              attendanceAdjustments: ['not_worked', 'confirmed_work'].includes(d.decision) ? (d.row.bulkPeriods || []).map((p: any) => ({id:p.id,quantity:p.original_quantity ?? p.quantity,updatedAt:p.updated_at,delta:Number(attendanceChoice(d,p))})) : [],
+              attendanceAdjustments: ['not_worked', 'confirmed_work', 'other_present'].includes(d.decision) ? (d.row.bulkPeriods || []).map((p: any) => ({id:p.id,quantity:p.original_quantity ?? p.quantity,updatedAt:p.updated_at,delta:Number(attendanceChoice(d,p))})) : [],
             })),
           }),
         });
@@ -1055,6 +1055,7 @@ export function WorkedIdReview({
                         value={bulkDecision}
                         onChange={(e) => {setBulkDecision(e.target.value);setError("");}}
                       >
+                        {!dailyUsage && !deliveryReview && <option value="other_present">Other - Mark Present</option>}
                         {deliveryReview && <option value="confirmed_work">Mapped associate worked — count attendance</option>}
                         <option value="worked">Worked using another ID</option>
                         <option value="not_worked">
@@ -1157,11 +1158,11 @@ export function WorkedIdReview({
                 </section>
               )}
               {deliveryReview && bulkDecision==='confirmed_work' && drafts.filter(d=>d.enabled&&d.row.ownDeliveries>0).length>1 && <WorkedIdBulkPerformer key={drafts.filter(d=>d.enabled).map(d=>d.row.key).join(',')} rows={drafts.filter(d=>d.enabled&&d.row.ownDeliveries>0).map(d=>d.row)} month={month} onBusy={setSaving} onEditing={open=>workerEditor("bulk",open)} disabled={!canEdit||saving||!evidenceReady} onSaved={message=>{setNotice(message);close();void load();}}/>}
-              {drafts.length > 1 && drafts.some(d => d.enabled && ['confirmed_work','not_worked'].includes(d.decision) && d.row.bulkPeriods?.length) && <section className={styles.warning}>
+              {drafts.length > 1 && drafts.some(d => d.enabled && ['confirmed_work','other_present','not_worked'].includes(d.decision) && d.row.bulkPeriods?.length) && <section className={styles.warning}>
                 <strong>Uploaded attendance</strong>
                 <p>{Array.from(new Map(drafts.filter(d=>d.enabled).flatMap(d=>(d.row.bulkPeriods||[]).map((p:any)=>[p.id,p] as const))).values()).map((p:any)=>`${p.quantity} ${p.attendance_basis} · ${p.effective_from} – ${p.effective_to}`).join(' / ')}</p>
                 <p>Already counted in this upload? Apply once, then adjust only the missing or excluded dates below.</p>
-                {(['confirmed_work','not_worked'] as const).filter(decision=>drafts.some(d=>d.enabled&&d.decision===decision&&d.row.bulkPeriods?.some((p:any)=>p.attendance_basis==='days'))).map(decision=><button key={decision} className="button secondary compact" disabled={!canEdit||saving||!evidenceReady} onClick={()=>{setError('');setDrafts(ds=>keepIncludedAttendance(ds,decision));}}>{decision==='confirmed_work'?'Selected worked days already included':'Selected absent days already excluded'}</button>)}
+                {(['confirmed_work','other_present','not_worked'] as const).filter(decision=>drafts.some(d=>d.enabled&&d.decision===decision&&d.row.bulkPeriods?.some((p:any)=>p.attendance_basis==='days'))).map(decision=><button key={decision} className="button secondary compact" disabled={!canEdit||saving||!evidenceReady} onClick={()=>{setError('');setDrafts(ds=>keepIncludedAttendance(ds,decision));}}>{decision!=='not_worked'?'Selected worked days already included':'Selected absent days already excluded'}</button>)}
               </section>}
               {drafts.map((d, i) => {
                 const r = d.row,
@@ -1441,6 +1442,7 @@ export function WorkedIdReview({
                             patch(i, { decision: e.target.value })
                           }
                         >
+                          {!dailyUsage && !deliveryReview && <option value="other_present">Other - Mark Present</option>}
                           {r.ownDeliveries > 0 && <option value="confirmed_work">Mapped associate worked — count attendance</option>}
                           <option value="worked">
                             Worked using another ID
@@ -1453,7 +1455,7 @@ export function WorkedIdReview({
                               Buddy training — request CM/AOM approval
                             </option>
                           )}
-                          {!["worked", "not_worked", "confirmed_work", "training"].includes(
+                          {!["worked", "not_worked", "confirmed_work", "other_present", "training"].includes(
                             d.decision,
                           ) && (
                             <option value={d.decision} disabled>
@@ -1463,8 +1465,9 @@ export function WorkedIdReview({
                         </select>
                       </label>
                       {r.ownDeliveries>0 && d.decision==='confirmed_work' && <WorkedIdPerformer row={r} month={month} onBusy={setSaving} onEditing={open=>workerEditor(r.key,open)} disabled={!canEdit||saving||!evidenceReady||!!r.lockReason||!!r.reviewElsewhere} onSaved={message=>{setNotice(message);close();void load();}}/>}
+                      {d.decision === "other_present" && <p className={styles.scope}>Marks this date Present using this associate’s own payment terms. Remarks are required. Existing attendance is counted once.</p>}
                       {d.decision === "confirmed_work" && <p className={styles.scope}>Confirm {r.name} performed delivery work on {r.date}. Counts one attendance day; existing attendance is not added again. Own payment rules still apply.</p>}
-                      {['not_worked','confirmed_work'].includes(d.decision) && (r.bulkPeriods || []).map((p:any) => <label key={p.id} className={styles.warning}>
+                      {['not_worked','confirmed_work','other_present'].includes(d.decision) && (r.bulkPeriods || []).map((p:any) => <label key={p.id} className={styles.warning}>
                         Attendance total · {p.quantity} {p.attendance_basis} · uploaded {p.original_quantity ?? p.quantity} · {p.effective_from} – {p.effective_to}
                         {p.attendance_basis === 'days' ? <select aria-label={`${r.date} uploaded attendance adjustment`} value={attendanceChoice(d,p)} disabled={saving||!canEdit} onChange={e=>patch(i,{attendanceChoices:{...d.attendanceChoices,[p.id]:e.target.value}})}>
                           <option value="">Was this date included in the uploaded total?</option>

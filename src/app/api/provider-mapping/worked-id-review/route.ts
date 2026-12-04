@@ -5,6 +5,7 @@ import { loadWorkedIdReview } from "@/lib/worked-id-review-data";
 import { loadWorkedIdProviderActivity } from "@/lib/worked-id-provider-activity";
 import { loadWorkedIdPerformers } from "@/lib/worked-id-performer";
 import { workedIdReadBatches } from "@/lib/worked-id-read";
+import { readAllRows } from "@/lib/supabase-pagination";
 import { workedIdMonth, workedIdErrorMessage } from "@/lib/worked-id-review";
 import { refreshWorkforcePayoutPublicationJobs } from "@/lib/workforce-payout-publication-refresh";
 import { workedIdTrainingRouting } from "@/lib/worked-id-training-routing";
@@ -76,11 +77,18 @@ export async function GET(req: Request) {
         return Response.json(await loadWorkedIdPerformers(a.companyId!,stationIds[0],worker,date,a.userId,
           a.hasAllLocationAccess||a.isMasterOwner||a.roleCode==='OWNER'?null:a.locationScopeIds,dates),{headers});
       }
-      if (p.get("mode") === "evidence")
+      if (p.get("mode") === "evidence") {
+        let evidenceStations = a.locationScopeIds;
+        if (a.hasAllLocationAccess || a.isMasterOwner || a.roleCode === "OWNER") {
+          if (!supabaseAdmin) throw Error("Database unavailable.");
+          const stations = await readAllRows(supabaseAdmin.from("stations").select("id").eq("company_id", a.companyId!).order("id"));
+          if (stations.error) throw Error("Location evidence unavailable. Retry.");
+          evidenceStations = stations.data.map(s => s.id);
+        }
         return Response.json(
           await loadWorkedIdReview(
             a.companyId!,
-            stationIds,
+            [...new Set([...stationIds, ...evidenceStations])],
             period.from,
             period.to,
             a.userId,
@@ -91,6 +99,7 @@ export async function GET(req: Request) {
           ),
           { headers },
         );
+      }
       const calculated = await loadWorkforcePayoutRows(
         a.companyId!,
         { ...a, hasAllLocationAccess: false, locationScopeIds: stationIds },
@@ -202,6 +211,19 @@ export async function POST(req: Request) {
           );
       }
       clean.push(item);
+    }
+    if (clean.some(e => e.decision === "other_present") && (p.scope !== "exceptions" || importing || p.mode))
+      throw Error("Other - Mark Present is available in the punch review form.");
+    const shared = clean.flatMap(e => (e.decision === "worked" ? e.shares : []).map((s: any) => ({ id: s.source_shipment_id, date: e.date })));
+    if (shared.length) {
+      const ids = [...new Set(shared.map(s => s.id))];
+      const pages = await workedIdReadBatches(ids, 100, async batch => await supabaseAdmin!.from("cps_shipment_daily").select("id,station_code,work_date").eq("company_id", a.companyId!).in("id", batch));
+      const sources = pages.flatMap(page => page.data || []);
+      if (pages.some(page => page.error) || sources.length !== ids.length || shared.some(s => !sources.some(r => r.id === s.id && r.work_date === s.date))) throw Error("Source delivery evidence changed. Refresh before saving.");
+      const codes = [...new Set(sources.map(s => s.station_code))];
+      const stations = await supabaseAdmin.from("stations").select("id,station_code").eq("company_id", a.companyId!).in("station_code", codes);
+      if (stations.error || new Set(stations.data.map(s => s.station_code)).size !== codes.length) throw Error("Source station unavailable.");
+      for (const station of stations.data) await access(station.id, true, a);
     }
     let result;
     if(p.mode==='assign_performer_batch'||importing){
