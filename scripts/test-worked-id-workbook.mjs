@@ -14,3 +14,15 @@ await assert.rejects(readWorkedIdImportWorkbook(write(),'2026-12'),/another mont
 sheet.N2.f='1+1';await assert.rejects(readWorkedIdImportWorkbook(write(),'2026-11'),/formulas/);delete sheet.N2.f;
 sheet.C2.v='changed';await assert.rejects(readWorkedIdImportWorkbook(write(),'2026-11'),/reference identity/);
 console.log('Workbook roundtrip: literal IDs, dropdowns, per-day worker lists, frozen headers, hidden snapshots, blank skips, month/identity/formula rejection passed.');
+
+const punchRows=[{...row,scope:'exceptions',deliveries:0,punches:2,cReturn:18,mfn:42,candidates:[],alternativeSources:[]}];
+const punchBytes=await buildWorkedIdImportWorkbook(punchRows,'2026-11','exceptions');
+const punchBook=XLSX.read(punchBytes,{type:'array'}),punchSheet=punchBook.Sheets['Punch review'];
+assert.ok(punchBook.Sheets.README);assert.equal(punchSheet.O1.v,'Actual provider ID used (edit)');assert.equal(punchSheet.R2.v,18);assert.equal(punchSheet.S2.v,42);
+const punchZip=await JSZip.loadAsync(punchBytes);assert.match(await punchZip.file('xl/workbook.xml').async('string'),/\$A\$1:\$A\$1/,'Empty alternative options use a valid blank dropdown');
+punchSheet.N2={t:'s',v:'Mark absent'};punchSheet.Q2={t:'s',v:'Verified station evidence'};
+const writePunch=()=>XLSX.write(punchBook,{type:'array',bookType:'xlsx'});
+const [punchEdit]=await readWorkedIdImportWorkbook(writePunch(),'2026-11','exceptions');assert.equal(punchEdit.record.scope,'exceptions');assert.equal(punchEdit.record.punches,2);
+await assert.rejects(readWorkedIdImportWorkbook(writePunch(),'2026-11'),/review section/);
+await assert.rejects(readWorkedIdImportWorkbook(write(),'2026-11','exceptions'),/review section/);
+console.log('Punch workbook: README, distinct headers, empty/date-specific dropdowns, C-return/MFN, roundtrip and wrong-section rejection passed.');

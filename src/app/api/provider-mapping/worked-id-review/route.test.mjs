@@ -71,3 +71,11 @@ test('Excel bulk preview uses the atomic validator and readonly users cannot wri
  const r=route({db}),res=await r.POST(req());assert.equal(res.status,200);assert.equal((await res.json()).validated,true);assert.equal(calls[0].name,'save_worked_id_import_batch');assert.equal(calls[0].args.p_preview,true);
  const denied=await route({db,readOnly:true}).POST(req());assert.equal(denied.status,400);assert.equal(calls.length,1);
 });
+
+test('punch Excel preview binds the punch transaction without accepting caller workflow overrides',async()=>{
+ const calls=[],db={rpc:async(name,args)=>{calls.push({name,args});return {data:{affected_workforce_ids:['w']},error:null}}};
+ const request=scope=>new Request('https://ops.dropxlogistics.com/api/provider-mapping/worked-id-review',{method:'POST',headers:{origin:'https://ops.dropxlogistics.com'},body:JSON.stringify({mode:'import_batch',scope,preview:true,entries:[{stationId:station,workerId:station,date:'2026-11-20',decision:'not_worked',version:0,reason:'Verified absence',workflow:'forged'}]})});
+ const r=route({db});assert.equal((await r.POST(request('exceptions'))).status,200);
+ assert.equal(calls[0].name,'save_worked_id_import_batch');assert.equal(calls[0].args.p_entries[0].workflow,'punch');
+ assert.equal((await r.POST(request('daily'))).status,400);assert.equal(calls.length,1);
+});

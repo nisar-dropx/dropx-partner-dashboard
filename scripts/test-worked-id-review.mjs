@@ -317,4 +317,6 @@ const {testImportedAttendance}=await import('./test-worked-id-imported-attendanc
 await testImportedAttendance(db,{id,company,station,owner,actor,source});
 const {testManualExclusion}=await import('./test-worked-id-manual-exclusion.mjs');
 await testManualExclusion(db,{id,company,station,owner,actor,source});
+const {testPunchImport}=await import('./test-worked-id-punch-import.mjs');
+await testPunchImport(db,{id,company,station,owner,actor,source});
 await db.close();

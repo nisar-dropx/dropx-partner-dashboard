@@ -46,6 +46,12 @@ export function workedIdCounts(row: Record<string, unknown>) {
     workedIdMetrics.map((k) => [k, Number(row[k] ?? 0)]),
   ) as Record<WorkedMetric, number>;
 }
+/** Review rows carry whole-day totals; a transfer may expose the same day at two stations. */
+export function workedIdActivityTotals(rows:any[]) {
+  const days=new Map<string,any>();
+  for(const row of rows)days.set(`${row.workerId}|${row.date}`,row);
+  return [...days.values()].reduce((sum,r)=>({deliveries:sum.deliveries+Number(r.ownDeliveries||0),cReturn:sum.cReturn+Number(r.sourceCounts?.c_return||0),mfn:sum.mfn+Number(r.sourceCounts?.mfn||0)}),{deliveries:0,cReturn:0,mfn:0});
+}
 /** Allocate internal source counters proportionally when the combined work
  * changes. These are accounting shares, not shipment-level attribution. Work
  * already allocated to another review is excluded from `available` by callers.

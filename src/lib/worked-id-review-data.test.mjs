@@ -77,3 +77,13 @@ test('failed evidence reads cannot return a successful empty queue; publication 
  for(const failTable of ['workforce_payout_publications','workforce_payout_publication_refresh_jobs'])
   assert.equal((await setup({failTable}).load()).rows[0].payoutStatus.code,'unknown');
 });
+
+test('pickup-only work is visible with punch gaps; pickups do not change the below-15 threshold',async()=>{
+ const punches=[{id:'p',account_id:'w',location_id:'x',punch_date:date}];
+ for(const deliveries of [0,3,14,15]){
+  const {load}=setup({reviews:[],punches,shipments:[{...shipment('s','X',deliveries),c_return:31,mfn:47}]});
+  const {rows}=await load(deliveries===0?'punch':'low');
+  assert.equal(rows.length,deliveries<15?1:0);
+  if(rows.length){assert.equal(rows[0].sourceCounts.c_return,31);assert.equal(rows[0].sourceCounts.mfn,47);assert.equal(rows[0].ownDeliveries,deliveries);}
+ }
+});

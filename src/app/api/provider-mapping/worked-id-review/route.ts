@@ -140,6 +140,8 @@ export async function POST(req: Request) {
     const p = await req.json();
     const entries = Array.isArray(p.entries) ? p.entries : [p];
     const importing=p.mode==='import_batch';
+    const punchImport=importing&&p.scope==='exceptions';
+    if(importing&&p.scope&&!['exceptions','delivery_without_punch'].includes(p.scope))throw Error('Choose a supported bulk review section.');
     if (entries.length < 1 || entries.length > (importing?200:31))
       throw Error(importing?"Select 1–200 day updates.":"Select 1–31 days.");
     const selectedMonth = workedIdMonth(String(entries[0]?.date || "").slice(0, 7));
@@ -169,6 +171,7 @@ export async function POST(req: Request) {
         buddySourceId: e.buddySourceId,
         attendanceAdjustments: e.attendanceAdjustments,
         sources: p.mode === 'assign_performer_batch' || importing ? e.sources : undefined,
+        workflow: punchImport ? 'punch' : undefined,
       };
       if (e.decision === "training") {
         const route = routing(e.stationId, a.userId);
@@ -202,13 +205,15 @@ export async function POST(req: Request) {
     }
     let result;
     if(p.mode==='assign_performer_batch'||importing){
-      const sources=clean.flatMap(e=>e.sources||[]);
-      if(clean.some(e=>!(importing?['confirmed_work','not_worked','reopened','worked']:['confirmed_work','worked']).includes(e.decision)||(e.decision==='worked'&&(!Array.isArray(e.sources)||!e.sources.length||e.sources.length>10))))throw Error('Choose a worker and source IDs for each date.');
+      if(clean.some(e=>!Array.isArray(punchImport?e.shares:(e.sources||[]))))throw Error('Select the source IDs again before validating.');
+      const evidenceSources=(e:any)=>punchImport?(e.shares||[]).map((s:any)=>({id:s.source_shipment_id})):(e.sources||[]);
+      const sources=clean.flatMap(evidenceSources);
+      if(clean.some(e=>!(importing?['confirmed_work','not_worked','reopened','worked']:['confirmed_work','worked']).includes(e.decision)||(e.decision==='worked'&&(!evidenceSources(e).length||evidenceSources(e).length>10))))throw Error('Choose a worker and source IDs for each date.');
       if(sources.length){
         const ids=[...new Set(sources.map(s=>s.id))];
         const pages=await workedIdReadBatches(ids,100,async batch=>await supabaseAdmin!.from('cps_shipment_daily').select('id,station_code,work_date').eq('company_id',a.companyId!).in('id',batch));
         const evidence={error:pages.find(p=>p.error)?.error,data:pages.flatMap(p=>p.data||[])};
-        if(evidence.error||evidence.data.length!==ids.length||clean.some(e=>(e.sources||[]).some((s:any)=>!evidence.data.some(r=>r.id===s.id&&r.work_date===e.date))))throw Error('Source delivery evidence changed. Refresh before saving.');
+        if(evidence.error||evidence.data.length!==ids.length||clean.some(e=>evidenceSources(e).some((s:any)=>!evidence.data.some(r=>r.id===s.id&&r.work_date===e.date))))throw Error('Source delivery evidence changed. Refresh before saving.');
         const codes=[...new Set(evidence.data.map(s=>s.station_code))];
         const sourceStations=await supabaseAdmin.from('stations').select('id,station_code').eq('company_id',a.companyId!).in('station_code',codes);
         if(sourceStations.error||new Set(sourceStations.data.map(s=>s.station_code)).size!==codes.length)throw Error('Source station unavailable.');

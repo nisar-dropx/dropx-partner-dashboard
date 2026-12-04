@@ -454,6 +454,8 @@
   font: inherit;
 }
 
+.pickupEvidence { display:block; margin-top:5px; padding:5px 8px; border-radius:6px; background:#eef6ff; color:#245d89; font-size:12px; }
+
 .review label > select:focus,
 .review label > input:focus,
 .review textarea:focus,

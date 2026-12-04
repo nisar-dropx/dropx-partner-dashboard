@@ -3,12 +3,18 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import {
   workedIdCounts,
+  workedIdActivityTotals,
   workedIdShareError,
   workedIdMonth,
   hasWorkedIdFixedSalary,
   workedIdDeliveryRoles,
   workedIdErrorMessage,
 } from "./worked-id-review.ts";
+
+test('whole-day pickup and delivery totals count transferred station rows once',()=>{
+ const day={workerId:'w',date:'2026-11-01',ownDeliveries:3,sourceCounts:{c_return:21,mfn:44}};
+ assert.deepEqual(workedIdActivityTotals([{...day,stationId:'x'},{...day,stationId:'y'},{...day,date:'2026-11-02'}]),{deliveries:6,cReturn:42,mfn:88});
+});
 test("infrastructure failures give recovery guidance while business decisions remain specific", () => {
   for (const message of ['canceling statement due to statement timeout','ECONNRESET','ETIMEDOUT'])
     assert.match(workedIdErrorMessage(new Error(message),'Failed'),/temporarily unavailable/);

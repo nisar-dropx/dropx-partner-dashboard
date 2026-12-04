@@ -8,6 +8,7 @@ import { PeopleOwnershipRefresh } from "./people-ownership-refresh";
 import { WorkedIdBulkPeriods } from "./worked-id-bulk-periods";
 import {
   workedIdCounts,
+  workedIdActivityTotals,
   workedIdMetrics,
   workedIdPaymentMetrics,
   workedIdPaymentLabels,
@@ -116,6 +117,7 @@ export function WorkedIdReview({
   const [gapView, setGapView] = useState("punch_without_delivery");
   const visibilityOnly = false;
   const deliveryReview = !dailyUsage && gapView !== "punch_without_delivery";
+  const bulkEnabled = !dailyUsage && view !== "bulk" && ["punch_without_delivery","delivery_without_punch"].includes(gapView);
   const reviewScope = dailyUsage ? "daily" : gapView === "punch_without_delivery" ? "exceptions" : gapView;
   const [visibilityRows, setVisibilityRows] = useState<any[]>([]);
   const [drafts, setDrafts] = useState<Draft[]>([]),
@@ -845,7 +847,7 @@ export function WorkedIdReview({
             </div>
           )}
         </div>
-        {gapView === "delivery_without_punch" && !loading && !error && <WorkedIdImport key={month} rows={rows} selected={bulkKeys} onEditing={setImportEditing} month={month} disabled={saving} canEdit={canEdit} onBusy={setSaving} onSaved={message=>{setNotice(message);setBulkKeys([]);void load();}}/>}
+        {bulkEnabled && !loading && !error && <WorkedIdImport key={month+gapView} scope={reviewScope} rows={rows} selected={bulkKeys} onEditing={setImportEditing} month={month} disabled={saving} canEdit={canEdit} onBusy={setSaving} onSaved={message=>{setNotice(message);setBulkKeys([]);void load();}}/>}
         {loading ? (
           <p className="panel-body">Loading all permitted stations…</p>
         ) : error ? (
@@ -861,7 +863,7 @@ export function WorkedIdReview({
             <table>
               <thead>
                 <tr>
-                  {gapView === "delivery_without_punch" && <th><input aria-label="Select all visible dates" type="checkbox" disabled={saving} checked={rows.length>0&&rows.every((r:any)=>bulkKeys.includes(r.key))} onChange={e=>setBulkKeys(e.target.checked?rows.map((r:any)=>r.key):[])}/></th>}
+                  {bulkEnabled && <th><input aria-label="Select all visible dates" type="checkbox" disabled={saving} checked={rows.length>0&&rows.every((r:any)=>bulkKeys.includes(r.key))} onChange={e=>setBulkKeys(e.target.checked?rows.map((r:any)=>r.key):[])}/></th>}
                   <th>
                     {view === "associate"
                       ? "Associate / days"
@@ -869,7 +871,7 @@ export function WorkedIdReview({
                   </th>
                   <th>Station</th>
                   <th>Biometric attendance</th>
-                  <th>Own-ID deliveries</th>
+                  <th>Own-ID activity</th>
                   <th>Reason / status</th>
                   <th></th>
                 </tr>
@@ -878,7 +880,7 @@ export function WorkedIdReview({
                 {view === "associate"
                   ? groups.map((g) => (
                       <tr key={String(g.id)}>
-                        {gapView === "delivery_without_punch" && <td><input aria-label={`Select ${g.rows[0].name} dates`} type="checkbox" disabled={saving} checked={g.rows.every((r:any)=>bulkKeys.includes(r.key))} onChange={e=>setBulkKeys(keys=>e.target.checked?[...new Set([...keys,...g.rows.map((r:any)=>r.key)])]:keys.filter(k=>!g.rows.some((r:any)=>r.key===k)))}/></td>}
+                        {bulkEnabled && <td><input aria-label={`Select ${g.rows[0].name} dates`} type="checkbox" disabled={saving} checked={g.rows.every((r:any)=>bulkKeys.includes(r.key))} onChange={e=>setBulkKeys(keys=>e.target.checked?[...new Set([...keys,...g.rows.map((r:any)=>r.key)])]:keys.filter(k=>!g.rows.some((r:any)=>r.key===k)))}/></td>}
                         <td>
                           <strong>{g.rows[0].name}</strong>
                           <small className={styles.sub}>
@@ -899,11 +901,11 @@ export function WorkedIdReview({
                         <td>
                           <strong>
                             {g.rows.every((r: any) => r.hasStationDeliveryData)
-                              ? `${g.rows.reduce((sum: number, r: any) => sum + Number(r.ownDeliveries || 0), 0)} recorded`
+                              ? `${workedIdActivityTotals(g.rows).deliveries} deliveries`
                               : "Report gaps"}
                           </strong>
                           <small className={styles.sub}>
-                            On own mapped IDs
+                            {g.rows.every((r:any)=>r.hasStationDeliveryData)?`C-return ${workedIdActivityTotals(g.rows).cReturn} · MFN ${workedIdActivityTotals(g.rows).mfn}`:'Pickup report incomplete'}
                           </small>
                         </td>
                         <td>
@@ -936,7 +938,7 @@ export function WorkedIdReview({
                     ))
                   : rows.map((r: any) => (
                       <tr key={r.key}>
-                        {gapView === "delivery_without_punch" && <td><input aria-label={`Select ${r.name} ${r.date}`} type="checkbox" disabled={saving} checked={bulkKeys.includes(r.key)} onChange={e=>setBulkKeys(keys=>e.target.checked?[...keys,r.key]:keys.filter(k=>k!==r.key))}/></td>}
+                        {bulkEnabled && <td><input aria-label={`Select ${r.name} ${r.date}`} type="checkbox" disabled={saving} checked={bulkKeys.includes(r.key)} onChange={e=>setBulkKeys(keys=>e.target.checked?[...keys,r.key]:keys.filter(k=>k!==r.key))}/></td>}
                         <td>
                           {r.date}
                           <strong className={styles.sub}>{r.name}</strong>
@@ -956,6 +958,7 @@ export function WorkedIdReview({
                           </strong>
                           <small className={styles.sub}>
                             {r.providerIds.join(", ") || "No own ID mapped"}
+                            <span className={styles.pickupEvidence}>{r.hasStationDeliveryData?`C-return ${r.sourceCounts?.c_return??"—"} · MFN ${r.sourceCounts?.mfn??"—"}`:'Pickup report unavailable'}</span>
                           </small>
                         </td>
                         <td>
@@ -976,7 +979,7 @@ export function WorkedIdReview({
                     ))}
                 {!rows.length && (
                   <tr>
-                    <td colSpan={gapView === "delivery_without_punch" ? 7 : 6}>No cases match these filters.</td>
+                    <td colSpan={bulkEnabled ? 7 : 6}>No cases match these filters.</td>
                   </tr>
                 )}
               </tbody>
@@ -1314,6 +1317,7 @@ export function WorkedIdReview({
                           Verify the import before deciding absence.
                         </p>
                       )}
+                      {(r.sourceCounts?.c_return>0||r.sourceCounts?.mfn>0)&&<p className={styles.pickupEvidence}><strong>Pickup work recorded</strong> · {r.sourceCounts.c_return} C-return · {r.sourceCounts.mfn} MFN. Verify this work before deciding absence.</p>}
                       {d.decision === "not_worked" && <p className={styles.warning}>{r.decision==='not_worked'?'Saved absence':'After saving'} · {r.date}: this day’s earnings are excluded.{!!r.bulkPeriods?.length && ' Uploaded attendance uses the total adjustment selected below.'} Deliveries remain available for the actual worker.</p>}
                       <details className={styles.payDetails}>
                         <summary>
@@ -1486,7 +1490,7 @@ export function WorkedIdReview({
                                 .map((s: any) => ({
                                   value: s.id,
                                   label: workedIdSourceLabel(s),
-                                  helper: `${s.ownerName} · ${s.ownerDropxId} · ${s.counts.total_delivery} deliveries · Report ${s.station_code} · Mapped ${s.mappedStations || s.station_code} · ${s.payMethod}`,
+                                  helper: `${s.ownerName} · ${s.ownerDropxId} · ${s.counts.total_delivery} deliveries · ${s.counts.c_return} C-return · ${s.counts.mfn} MFN · Report ${s.station_code} · Mapped ${s.mappedStations || s.station_code} · ${s.payMethod}`,
                                 }))}
                               onValueChange={(id) => {
                                 const s = daySources(r).find(

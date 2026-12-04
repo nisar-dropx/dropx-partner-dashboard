@@ -220,6 +220,7 @@ export async function loadWorkedIdReview(
   const outside=outsideResult.data as {shipments:any[];punches:any[]};
   evidence.push(...outside.shipments);
   const ownDelivery = new Map<string, number>();
+  const ownCounts = new Map<string, ReturnType<typeof workedIdCounts>>();
   const periodDeliveryEvidence: {
     workerId: string;
     date: string;
@@ -247,6 +248,9 @@ export async function loadWorkedIdReview(
         a = { kind: "mapped", workforceId: owners[0], matches };
     }
     if (a.kind === "mapped") {
+      const key=workedIdKey(a.workforceId,s.work_date),counts=ownCounts.get(key)||workedIdCounts({});
+      for(const metric of Object.keys(counts) as (keyof typeof counts)[]) counts[metric]+=Number(s[metric]||0);
+      ownCounts.set(key,counts);
       periodDeliveryEvidence.push({
         workerId: a.workforceId,
         date: s.work_date,
@@ -397,6 +401,7 @@ export async function loadWorkedIdReview(
         punchTimes: [],
         registeredAt: w.created_at,
         ownDeliveries: ownDelivery.get(dayKey) || 0,
+        sourceCounts: ownCounts.get(dayKey) || workedIdCounts({}),
         hasStationDeliveryData: reportDays.has(
           `${location.station_code}|${p.punch_date}`,
         ),

@@ -1,5 +1,22 @@
 # Delivery and attendance review
 
+## Punch Excel and pickup evidence — 4 December 2026
+
+Punch · no deliveries now has the same selected-date and filtered Excel download,
+upload, editable preview and atomic confirmation as Deliveries · no punch. Its
+dated ID dropdown includes DropX ID, name and provider ID. Worked using another ID
+allocates all remaining work; partial shares, training and uploaded-total
+adjustments stay in individual review. The README explains these choices. Templates
+are bound to their month and review section, and stale versions/source allocations,
+invalid metadata, locks and duplicate dates fail with an actionable reason.
+
+Delivery, C-return and MFN counts are separate in the list, date evidence, picker
+and workbook. Pickup-only work is visible on punch-gap days. The below-15 threshold
+remains delivery-only; pickup counts never automatically change attendance. Whole-day
+totals are deduplicated when a transferred associate appears under two stations.
+The additive import function dispatches punch updates through the existing payroll
+validator, preserving saved history, raw evidence and all payment locks.
+
 ## Clearance and preservation — 4 December 2026
 
 Recommended order: punch without deliveries → deliveries without punches → remaining low-delivery days → Workforce Payouts for the same month. The compact numbered navigation permits any order. Each associate/date has one saved decision across the three checks; transfers cannot create a second pending decision. Final updates is the shared month-filtered history, including days whose punches, delivery imports or pay setup changed later. Amend at the original review station and retain existing payment/month locks.
