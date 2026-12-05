@@ -47,7 +47,7 @@ test("bank-file creation is company-scoped, privileged, transport-bounded and id
   assert.match(bankFileRoute, /MAX_REQUEST_BYTES = 4 \* 1024 \* 1024/);
   assert.match(bankFileRoute, /new TextEncoder\(\)\.encode\(raw\)\.byteLength > MAX_REQUEST_BYTES/);
   assert.match(bankFileRoute, /Select at least one unique Workforce payout row/);
-  assert.match(bankFileRoute, /validPayoutPublicationPeriod\(periodStart, periodEnd\)/);
+  assert.match(bankFileRoute, /validPayoutSelectionPeriod\(periodStart, periodEnd\)/);
   assert.match(bankFileRoute, /for \(const month of payoutPeriodMonths\(periodStart, periodEnd\)\)/);
   assert.match(bankFileRoute, /payoutRows\.map\(row => row\.stationId\), month, audience/);
   assert.match(bankFileRoute, /new Set\(keys\)\.size !== keys\.length/);

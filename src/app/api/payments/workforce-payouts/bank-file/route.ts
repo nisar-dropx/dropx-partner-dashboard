@@ -1,4 +1,4 @@
-import { validPayoutPublicationPeriod, payoutPeriodMonths } from "@/lib/payout-publication-period";
+import { validPayoutSelectionPeriod, PAYOUT_SELECTION_PERIOD_ERROR, payoutPeriodMonths } from "@/lib/payout-publication-period";
 import { createHash } from "node:crypto";
 import { assertPaymentRelease } from "@/lib/payment-release-access";
 
@@ -309,7 +309,7 @@ export async function POST(request: Request) {
     const valueDate = String(body.valueDate ?? "").trim();
     const payoutRows = uniquePayoutRows(body.payoutRows);
     if (!UUID.test(operationId) || !UUID.test(bankId)) return errorResponse("A valid operation and bank are required.", 400);
-    if (!validPayoutPublicationPeriod(periodStart, periodEnd)) return errorResponse("Choose a valid payout date range.", 400);
+    if (!validPayoutSelectionPeriod(periodStart, periodEnd)) return errorResponse(PAYOUT_SELECTION_PERIOD_ERROR, 400);
     if (!validDate(valueDate)) return errorResponse("Choose a valid bank value date.", 400);
     if (!payoutRows) return errorResponse(
       audience === "helpers"

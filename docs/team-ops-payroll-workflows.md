@@ -1485,3 +1485,11 @@ other exclusions are not silently removed. Apply
 `20261205083242_attendance_edits_during_processing.sql` individually. Regression:
 `verify-workforce-payout-bulk-import.mjs` runs the real importer before/after the
 processing exception and verifies exclusion provenance, retries and other guards.
+
+New Workforce and Helper worksheet date selections must stay within one calendar
+month and year, including daily and half-month cycles. The To picker is bounded
+by From and that month's final day. Invalid/tampered page ranges stop before
+loading payout data; publishing, new bank-file creation and manual/bulk import
+requests enforce the same server check. Existing multi-month bank evidence,
+history, re-download and finalization retain their original period validator so
+already-created instructions can still be resolved. No bank records are changed.

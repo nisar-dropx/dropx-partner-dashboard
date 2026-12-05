@@ -1,5 +1,5 @@
 import { disputeWindowDays } from "@/lib/payout-dispute-workflow-settings";
-import { validPayoutPublicationPeriod } from "@/lib/payout-publication-period";
+import { validPayoutSelectionPeriod, PAYOUT_SELECTION_PERIOD_ERROR } from "@/lib/payout-publication-period";
 import { payoutDisputeDeadline, payoutDisputeHours } from "@/lib/payout-dispute-window";
 import { waitUntil } from "@vercel/functions";
 
@@ -428,8 +428,8 @@ export async function POST(request: Request) {
     }
     const sendWhatsAppNotification = body?.sendWhatsAppNotification === true;
     const items: unknown[] = Array.isArray(body?.items) ? body.items : [];
-    if (!validPayoutPublicationPeriod(periodStart, periodEnd)) {
-      return responseError("Select a valid payout period.", 400);
+    if (!validPayoutSelectionPeriod(periodStart, periodEnd)) {
+      return responseError(PAYOUT_SELECTION_PERIOD_ERROR, 400);
     }
     if (!items.length) return responseError("Select at least one Workforce payout.", 400);
     if (items.length > 1000) return responseError("Submit at most 1000 payouts at a time.", 400);
@@ -474,8 +474,8 @@ export async function POST(request: Request) {
     }
 
     if (subjectTypes.has("helper")) {
-      if (!validPayoutPublicationPeriod(periodStart, periodEnd)) {
-        return responseError("Choose a valid payout date range with From on or before To.", 400);
+      if (!validPayoutSelectionPeriod(periodStart, periodEnd)) {
+        return responseError(PAYOUT_SELECTION_PERIOD_ERROR, 400);
       }
 
       const helperItems = normalized.map((item) => {
@@ -746,8 +746,8 @@ export async function POST(request: Request) {
       }, { headers: noStore });
     }
 
-    if (!validPayoutPublicationPeriod(periodStart, periodEnd)) {
-      return responseError("Choose a valid payout date range with From on or before To.", 400);
+    if (!validPayoutSelectionPeriod(periodStart, periodEnd)) {
+      return responseError(PAYOUT_SELECTION_PERIOD_ERROR, 400);
     }
 
     const verified = normalized.map((item) => {

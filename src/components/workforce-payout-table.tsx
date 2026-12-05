@@ -1,6 +1,6 @@
 "use client";
 import { facetRows } from "@/lib/dependent-filters";
-import { validPayoutPublicationPeriod, payoutPublicationPeriodLabel } from "@/lib/payout-publication-period";
+import { validPayoutPublicationPeriod, validPayoutSelectionPeriod, payoutPublicationPeriodLabel } from "@/lib/payout-publication-period";
 import { ReportTable } from "@/components/report-table";
 import { DEFAULT_PAYOUT_DISPUTE_HOURS, MAX_PAYOUT_DISPUTE_HOURS, PAYOUT_DISPUTE_HOUR_PRESETS, payoutDisputeHours } from "@/lib/payout-dispute-window";
 
@@ -503,7 +503,7 @@ export function WorkforcePayoutTable({ audience = "workforce", banks = [], canDe
     setPage(1);
   }, [locationFilterKey]);
   const canViewPaymentHistory = validPayoutPublicationPeriod(periodStart, periodEnd);
-  const canPublishPeriod = canEdit && validPayoutPublicationPeriod(periodStart, periodEnd);
+  const canPublishPeriod = canEdit && validPayoutSelectionPeriod(periodStart, periodEnd);
   const publicationPeriodLabel = payoutPublicationPeriodLabel(periodStart, periodEnd);
   const canPublish = canPublishPeriod && canPublishNotifications;
   const canManuallyEdit = canEdit;

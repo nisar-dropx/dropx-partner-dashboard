@@ -1,6 +1,6 @@
 import { loadPayoutProcessingInstructions, loadPayoutOverlappingProcessing } from "@/lib/payout-processing-instructions";
 import { withOverlappingProcessing } from "@/lib/payout-overlapping-processing";
-import { validPayoutPublicationPeriod } from "@/lib/payout-publication-period";
+import { validPayoutPublicationPeriod, validPayoutSelectionPeriod, PAYOUT_SELECTION_PERIOD_ERROR } from "@/lib/payout-publication-period";
 import Link from "next/link";
 import { AppShell } from "@/components/app-shell";
 import { PageHead } from "@/components/page-head";
@@ -65,7 +65,7 @@ function resolvePeriod(params: Record<string, string | string[] | undefined>): R
   const from = validDate(typeof params.from === "string" ? params.from : "") || `${month}-01`;
   const to = validDate(typeof params.to === "string" ? params.to : "") || today();
   if (mode === "daily") return { mode, month, day, from, to, fromDate: day, toDate: day, title: `Daily payout worksheet · ${day}` };
-  if (mode === "range") return { mode, month, day, from, to, fromDate: from <= to ? from : to, toDate: from <= to ? to : from, title: `Payout worksheet · ${from <= to ? from : to} to ${from <= to ? to : from}` };
+  if (mode === "range") return { mode, month, day, from, to, fromDate: from, toDate: to, title: `Payout worksheet · ${from} to ${to}` };
   const end = new Date(`${month}-01T00:00:00Z`); end.setUTCMonth(end.getUTCMonth() + 1); end.setUTCDate(0);
   return { mode, month, day, from, to, fromDate: `${month}-01`, toDate: end.toISOString().slice(0, 10), title: `Monthly payout worksheet · ${month}` };
 }
@@ -682,6 +682,11 @@ export default async function WorkforcePayoutsPage({ searchParams = {} }: { sear
   const pageCode = accessSurface === "ops" ? "ops_workforce_payouts" : "workforce_payouts";
   const authorization = await requirePagePermission(pageCode, "access");
   const companyId = requireCompanyId(authorization);
+  if (!validPayoutSelectionPeriod(period.fromDate, period.toDate)) return <AppShell active="Workforce Payouts" pageCode={pageCode}>
+    <PageHead title="Workforce & Helper Payments" />
+    <section className="panel"><WorkforcePayoutPeriodFilter audience={audience} mode={period.mode} month={period.month} day={period.day} from={period.from} to={period.to} title="Choose payout period" />
+      <div className="panel-body" role="alert">{PAYOUT_SELECTION_PERIOD_ERROR}</div></section>
+  </AppShell>;
   const canEdit = hasPermission(authorization, pageCode, "edit");
   // Ops has its own Workforce Payouts page permission and does not expose the
   // Finance-only Payment Process page. Keep that extra permission on the other

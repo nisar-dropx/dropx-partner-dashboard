@@ -2,6 +2,7 @@
 
 import { useState, useTransition, type FormEvent } from "react";
 import { usePathname, useRouter } from "next/navigation";
+import { validPayoutSelectionPeriod, payoutSelectionMonthEnd, PAYOUT_SELECTION_PERIOD_ERROR } from "@/lib/payout-publication-period";
 
 type PayoutPeriodMode = "monthly" | "daily" | "range";
 
@@ -23,11 +24,13 @@ export function WorkforcePayoutPeriodFilter({ title, audience = "workforce", mod
   const [selectedDay, setSelectedDay] = useState(day);
   const [selectedFrom, setSelectedFrom] = useState(from);
   const [selectedTo, setSelectedTo] = useState(to);
+  const invalidRange = mode === "range" && !validPayoutSelectionPeriod(selectedFrom, selectedTo);
 
   function applyPeriod(event:FormEvent<HTMLFormElement>) {
     event.preventDefault();if(pending)return;
     const query=new URLSearchParams();
     new FormData(event.currentTarget).forEach((value,key)=>query.set(key,String(value)));
+    if (mode === "range" && !validPayoutSelectionPeriod(query.get("from") ?? "", query.get("to") ?? "")) return;
     const target=`${pathname}?${query}`;
     startTransition(()=>{
       if(target===window.location.pathname+window.location.search)router.refresh();
@@ -58,19 +61,20 @@ export function WorkforcePayoutPeriodFilter({ title, audience = "workforce", mod
         {mode === "range" ? <>
           <label>
             From
-            <input className="field" type="date" name="from" value={selectedFrom} onChange={(event) => setSelectedFrom(event.target.value)} />
+            <input className="field" type="date" name="from" required value={selectedFrom} onChange={(event) => setSelectedFrom(event.target.value)} />
           </label>
           <label>
             To
-            <input className="field" type="date" name="to" value={selectedTo} onChange={(event) => setSelectedTo(event.target.value)} />
+            <input className="field" type="date" name="to" required min={selectedFrom || undefined} max={payoutSelectionMonthEnd(selectedFrom)} value={selectedTo} onChange={(event) => setSelectedTo(event.target.value)} />
           </label>
         </> : null}
         {mode !== "monthly" ? <input type="hidden" name="month" value={selectedMonth} /> : null}
         {mode !== "daily" ? <input type="hidden" name="day" value={selectedDay} /> : null}
         {mode !== "range" ? <><input type="hidden" name="from" value={selectedFrom} /><input type="hidden" name="to" value={selectedTo} /></> : null}
-        <button className="button secondary" type="submit" disabled={pending}>{pending?'Loading payout…':'Apply period'}</button>
+        <button className="button secondary" type="submit" disabled={pending || invalidRange}>{pending?'Loading payout…':'Apply period'}</button>
       </form>
     </div>
+    {invalidRange ? <p className="payout-inline-message error" role="alert">{PAYOUT_SELECTION_PERIOD_ERROR}</p> : null}
     {pending ? <div className="payout-inline-message payout-payment-status-loading">
       <span>Loading payout worksheet…</span>
       <progress aria-label="Loading payout worksheet" />

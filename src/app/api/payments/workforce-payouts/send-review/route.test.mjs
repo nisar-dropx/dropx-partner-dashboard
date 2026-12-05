@@ -73,15 +73,15 @@ test("publishing passes the chosen deadline to the atomic writer and both notifi
   }
 });
 
-test("publishes exact half-month, daily and cross-month periods without rounding dates",async()=>{
-  for(const [periodStart,periodEnd] of [["2026-11-01","2026-11-15"],["2026-11-16","2026-11-30"],["2026-10-16","2026-10-31"],["2026-11-04","2026-11-04"],["2026-10-28","2026-11-05"]]) {
+test("publishes exact same-month periods and rejects cross-month or cross-year requests",async()=>{
+  for(const [periodStart,periodEnd] of [["2026-11-01","2026-11-15"],["2026-11-16","2026-11-30"],["2026-10-16","2026-10-31"],["2026-11-04","2026-11-04"]]) {
     const f=fixture({periodStart,periodEnd});
     const response=await f.post();
     assert.equal(response.status,200,JSON.stringify(await response.json()));
     assert.equal(f.calls[0].p_period_start,periodStart);
     assert.equal(f.calls[0].p_period_end,periodEnd);
   }
-  for(const [periodStart,periodEnd] of [["2026-11-16","2026-11-15"],["2026-02-30","2026-03-01"]]) {
+  for(const [periodStart,periodEnd] of [["2026-11-16","2026-11-15"],["2026-02-30","2026-03-01"],["2026-10-28","2026-11-05"],["2026-12-31","2027-01-01"],["2025-11-01","2026-11-15"]]) {
     const f=fixture({periodStart,periodEnd});
     assert.equal((await f.post()).status,400);
     assert.equal(f.calls.length,0);
@@ -114,4 +114,12 @@ test("legacy callers keep company defaults; policy outages and permissions still
   const outage=fixture({policyError:true}); assert.equal((await outage.post({disputeWindowHours:24})).status,503); assert.equal(outage.calls.length,0);
   const denied=fixture({canEdit:false}); assert.equal((await denied.post({disputeWindowHours:24})).status,403); assert.equal(denied.reads.length,0);
   const origin=fixture(); assert.equal((await origin.post({},"https://other.example")).status,403); assert.equal(origin.reads.length,0);
+});
+
+test("both Workforce and Helper cross-month publication requests fail before a payment write",async()=>{
+ for(const subjectType of ["workforce","helper"]) {
+  const f=fixture({periodStart:"2026-11-01",periodEnd:"2026-12-15"});
+  const response=await f.post({items:f.body.items.map(item=>({...item,subjectType}))});
+  assert.equal(response.status,400);assert.match((await response.json()).error,/same month and year/);assert.equal(f.calls.length,0);
+ }
 });

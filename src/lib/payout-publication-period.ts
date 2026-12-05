@@ -1,9 +1,24 @@
-/** Publication periods are exact inclusive date ranges. */
+/** Validate stored inclusive periods, including legacy bank history spanning months. */
 export function validPayoutPublicationPeriod(start: string, end: string) {
   const valid = (value: string) => /^\d{4}-\d{2}-\d{2}$/.test(value)
     && !Number.isNaN(Date.parse(`${value}T00:00:00Z`))
     && new Date(`${value}T00:00:00Z`).toISOString().slice(0, 10) === value;
   return valid(start) && valid(end) && start <= end;
+}
+
+export const PAYOUT_SELECTION_PERIOD_ERROR = "From and To must be in the same month and year, with To on or after From.";
+
+/** New worksheet selections and new payment instructions must stay in one month.
+ * Keep legacy period validation above for existing bank evidence and finalization. */
+export function validPayoutSelectionPeriod(start: string, end: string) {
+  return validPayoutPublicationPeriod(start, end) && start.slice(0, 7) === end.slice(0, 7);
+}
+
+export function payoutSelectionMonthEnd(from: string) {
+  if (!validPayoutPublicationPeriod(from, from)) return undefined;
+  const end = new Date(`${from.slice(0, 7)}-01T00:00:00Z`);
+  end.setUTCMonth(end.getUTCMonth() + 1); end.setUTCDate(0);
+  return end.toISOString().slice(0, 10);
 }
 
 export function payoutPublicationPeriodLabel(start: string, end: string) {

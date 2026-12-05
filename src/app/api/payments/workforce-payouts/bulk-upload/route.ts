@@ -1,4 +1,5 @@
 import { currentAdminAccessSurface } from "@/lib/access-surface";
+import { validPayoutSelectionPeriod, PAYOUT_SELECTION_PERIOD_ERROR } from "@/lib/payout-publication-period";
 import { getAuthorization, hasPermission, isCompanyOwner } from "@/lib/authorization";
 import { requireCompanyId } from "@/lib/company-scope";
 import { readAllRows } from "@/lib/supabase-pagination";
@@ -529,6 +530,8 @@ export async function POST(request: Request) {
     if (!supabaseAdmin) return errorResponse("Database configuration is unavailable.", 503);
     const companyId = requireCompanyId(authorization);
     const form = await request.formData();
+    if (!validPayoutSelectionPeriod(String(form.get("effective_from") ?? ""), String(form.get("effective_to") ?? "")))
+      return errorResponse(PAYOUT_SELECTION_PERIOD_ERROR, 400);
     const audience = String(form.get("audience") ?? "workforce").trim().toLowerCase();
     if (audience === "helpers") {
       return processHelperPayoutImport({ authorization, companyId, form });
