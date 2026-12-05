@@ -106,6 +106,7 @@ export function WorkedIdReview({
     [stations, setStations] = useState<string[]>([]),
     [query, setQuery] = useState(""),
     [show, setShow] = useState(dailyUsage ? "all" : "pending"),
+    [includeMissingReports, setIncludeMissingReports] = useState(false),
     [caseType, setCaseType] = useState("all"),
     [view, setView] = useState("associate");
   const [importEditing,setImportEditing]=useState(false);
@@ -235,6 +236,7 @@ export function WorkedIdReview({
         },
       },
       (r) =>
+        (dailyUsage || view === "bulk" || includeMissingReports || r.hasStationDeliveryData === true) &&
         `${r.name} ${r.dropxId} ${(r.providerIds || []).join(" ")} ${(r.usages || []).map((u: any) => `${u.providerId} ${u.providerName} ${u.ownerName}`).join(" ")} ${r.stationCode} ${r.date || ""}`
           .toLowerCase()
           .includes(query.trim().toLowerCase()),
@@ -250,6 +252,7 @@ export function WorkedIdReview({
     show,
     query,
     visibilityOnly,
+    includeMissingReports,
   ]);
   const scope = new Set(
     locations
@@ -681,6 +684,18 @@ export function WorkedIdReview({
             onChange={(e) => setQuery(e.target.value)}
           />
         </label>
+        {!dailyUsage && view !== "bulk" && <div className={styles.dataFilter}>
+          <span>Data</span>
+          <label>
+            <input type="checkbox" checked={includeMissingReports} disabled={saving || importEditing}
+              onChange={e => {
+                setIncludeMissingReports(e.target.checked);
+                setBulkKeys([]);
+                if (!e.target.checked && caseType === "report") setCaseType("all");
+              }} />
+            Include missing station reports
+          </label>
+        </div>}
         {(dailyUsage || view === "bulk") && <label>
           Status
           <select value={show} onChange={(e) => setShow(e.target.value)}>
@@ -703,10 +718,12 @@ export function WorkedIdReview({
           {(regions.length > 0 ||
             clusters.length > 0 ||
             stations.length > 0 ||
+            includeMissingReports ||
             query ||
             show !== "all") && (
             <button
               className="button secondary compact"
+              disabled={saving || importEditing}
               onClick={() => {
                 setRegions([]);
                 setClusters([]);
@@ -714,6 +731,8 @@ export function WorkedIdReview({
                 setQuery("");
                 setShow("all");
                 setCaseType("all");
+                setIncludeMissingReports(false);
+                setBulkKeys([]);
               }}
             >
               Clear filters
@@ -742,7 +761,7 @@ export function WorkedIdReview({
             associate’s own mapped IDs, only for DA, DCD, ODCD and Wish Master
             with positive fixed salary/MG for that date. Fixed salary plus fuel,
             kilometres or variable components is included. A missing station
-            report is shown separately. This is a mismatch to investigate, not
+            report is hidden unless “Include missing station reports” is selected. This is a mismatch to investigate, not
             proof of absence.
           </p>
           <p>
@@ -776,7 +795,7 @@ export function WorkedIdReview({
             ["unmapped", "No own ID"],
             ["report", "Report missing"],
             ["training", "Training approval"],
-          ].map(([key, label]) => (
+          ].filter(([key]) => key !== "report" || includeMissingReports).map(([key, label]) => (
             <button
               key={key}
               aria-pressed={caseType === key}

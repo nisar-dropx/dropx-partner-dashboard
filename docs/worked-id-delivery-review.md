@@ -1,5 +1,17 @@
 # Delivery and attendance review
 
+## Missing-report visibility — 5 December 2026
+
+All three review queues start with **Data → Include missing station reports**
+unchecked. Missing-report dates are omitted before deriving filter options,
+associate/day counts, reason counts, selections and Excel rows. Confirmed zero
+delivery dates stay visible. Checking the option restores the missing-report
+dates; Punch review then offers **Report missing** for an isolated check.
+The choice carries between review tabs; Clear filters and a fresh page turn it
+off. Toggling clears bulk selection and is disabled during an import preview or
+save. Daily ID usage, bulk attendance periods, saved decisions and payroll
+calculations are unchanged; this is a display filter over existing evidence.
+
 ## Punch Excel and pickup evidence — 4 December 2026
 
 Punch · no deliveries now has the same selected-date and filtered Excel download,
