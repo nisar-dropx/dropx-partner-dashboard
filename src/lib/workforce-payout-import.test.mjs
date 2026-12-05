@@ -430,3 +430,12 @@ test("monthly additional payments allow mid-month employment but reject months b
   });
   assert.ok(nextMonth.issues.some(issue => /joining date/.test(issue.message)));
 });
+
+
+test("new action labels parse with legacy UPSERT compatibility",()=>{
+ const rows=["REPLACE","ADDITION","REDUCTION","UPSERT"].map((action,index)=>payoutRow({action,dropxId:"DX"+index,inputType:"ATTENDANCE",fieldCode:"WORK_DAYS",value:1}));
+ const wb=XLSX.utils.book_new();XLSX.utils.book_append_sheet(wb,XLSX.utils.aoa_to_sheet([headers,...rows]),"Upload");
+ const parsed=parseWorkforcePayoutWorkbook(new Uint8Array(XLSX.write(wb,{type:"buffer",bookType:"xlsx"})),{batchFrom:"2026-09-01",batchTo:"2026-09-30"});
+ assert.deepEqual(parsed.rows.map(r=>r.action),["UPSERT","ADDITION","REDUCTION","UPSERT"]);
+ assert.deepEqual(parsed.issues,[]);
+});

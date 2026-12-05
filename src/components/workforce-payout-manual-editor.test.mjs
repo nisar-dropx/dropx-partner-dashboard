@@ -17,9 +17,10 @@ test("manual editor receives selected payouts and supports several independently
   assert.match(source, /Value for line/);
 });
 
-test("manual editor exposes Set, Clear and apply-to-all actions", () => {
-  assert.match(source, /<option value="UPSERT">Set value<\/option>/);
-  assert.match(source, /<option value="CLEAR">Clear stored value<\/option>/);
+test("manual editor exposes Replace, Addition, Reduction and apply-to-all actions", () => {
+  assert.match(source, /<option value="UPSERT">Replace<\/option>/);
+  assert.match(source, /<option value="ADDITION">Addition<\/option>/);
+  assert.match(source, /<option value="REDUCTION">Reduction<\/option>/);
   assert.match(source, /applyWorkforcePayoutManualLineToAll\(current, lineId, selectedRows\)/);
   assert.match(source, />\s*Apply to all\s*</);
   assert.match(source, /action === "CLEAR" \? "" : line\.value/);

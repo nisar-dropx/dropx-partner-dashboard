@@ -14,7 +14,9 @@ type PreviewIssue = {
 
 type PreviewRow = {
   rowNumber: number;
-  action: "UPSERT" | "CLEAR";
+  action: "UPSERT" | "ADDITION" | "REDUCTION" | "CLEAR";
+  previousValue?: number;
+  enteredValue?: number;
   dropxId: string;
   fullName: string;
   inputType: string;
@@ -26,6 +28,7 @@ type PreviewRow = {
 };
 
 type PreviewResponse = {
+  inputActionSnapshot?: string;
   error?: string;
   message?: string;
   importId?: string;
@@ -103,6 +106,7 @@ export function WorkforcePayoutBulkUpload({
     try {
       const body = new FormData();
       body.set("mode", mode);
+      if (mode === "commit" && preview?.inputActionSnapshot) body.set("input_action_snapshot", preview.inputActionSnapshot);
       body.set("effective_from", fromDate);
       body.set("effective_to", toDate);
       body.set("audience", audience);
@@ -218,10 +222,10 @@ export function WorkforcePayoutBulkUpload({
                         <td>{row.fullName}</td>
                         <td>{row.inputType.replaceAll("_", " ")}</td>
                         <td>{row.fieldCode || "—"}</td>
-                        <td>{row.value ?? (row.action === "CLEAR" ? "Clear" : "—")}</td>
+                        <td>{row.previousValue !== undefined ? `${row.previousValue} ${row.action === "REDUCTION" ? "−" : "+"} ${row.enteredValue} = ${row.value}` : row.value ?? (row.action === "CLEAR" ? "Clear" : "—")}</td>
                         <td>{row.effectiveDate}</td>
                         <td>{row.effectiveTo}</td>
-                        <td><span className={`status-pill ${row.action === "CLEAR" ? "warn" : "good"}`}>{row.action.toLowerCase()}</span></td>
+                        <td><span className={`status-pill ${row.action === "CLEAR" ? "warn" : "good"}`}>{row.action === "UPSERT" ? "replace" : row.action.toLowerCase()}</span></td>
                       </tr>
                     ))}</tbody>
                   </ReportTable>

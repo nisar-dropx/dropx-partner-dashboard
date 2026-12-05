@@ -7,7 +7,7 @@ export const WORKFORCE_PAYOUT_MANUAL_INPUT_TYPES = [
 ] as const;
 
 export type WorkforcePayoutManualInputType = typeof WORKFORCE_PAYOUT_MANUAL_INPUT_TYPES[number];
-export type WorkforcePayoutManualAction = "UPSERT" | "CLEAR";
+export type WorkforcePayoutManualAction = "UPSERT" | "ADDITION" | "REDUCTION" | "CLEAR";
 
 export type WorkforcePayoutManualSelection = {
   id: string;
@@ -257,7 +257,7 @@ export function validateWorkforcePayoutManualLines(
       && (line.effectiveDate !== periodStart || line.effectiveTo !== periodEnd)) {
       issues.push({ lineId: line.id, message: "Additions and deductions must use the complete payout period." });
     }
-    if (line.action === "UPSERT") {
+    if (line.action !== "CLEAR") {
       const numericValue = Number(line.value);
       if (!line.value.trim() || !Number.isFinite(numericValue)) {
         issues.push({ lineId: line.id, message: "Enter a valid numeric value." });

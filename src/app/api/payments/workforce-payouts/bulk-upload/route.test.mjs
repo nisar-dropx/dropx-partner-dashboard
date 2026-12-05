@@ -244,7 +244,7 @@ test("monthly aggregate attendance rejects a payment-policy change inside its ra
 test("the bulk route validates attendance ranges and preserves FIELD_CODE/VALUE payloads", () => {
   const source = readFileSync(new URL("./route.ts", import.meta.url), "utf8");
   assert.match(source, /payment_fields\(field_type,pay_schedule,calculation_type,calculation_source\)/);
-  assert.match(source, /validateAttendanceImportBases\(resolved\.rows, references\.attendanceAllocations\)/);
+  assert.match(source, /validateAttendanceImportBases\(actionRows, references\.attendanceAllocations\)/);
   assert.match(source, /validateAttendanceImportStability/);
   assert.match(source, /value: row\.numericValue \?\? row\.textValue/);
   assert.match(source, /effectiveDate: row\.effectiveDate \|\| row\.effectiveFrom/);

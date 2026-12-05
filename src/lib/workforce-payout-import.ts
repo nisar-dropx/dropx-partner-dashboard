@@ -9,7 +9,7 @@ export const workforcePayoutInputTypes = [
 ] as const;
 
 export type WorkforcePayoutInputType = (typeof workforcePayoutInputTypes)[number];
-export type WorkforcePayoutImportAction = "UPSERT" | "CLEAR";
+export type WorkforcePayoutImportAction = "UPSERT" | "ADDITION" | "REDUCTION" | "CLEAR";
 export type WorkforcePayoutAttendanceStatus = "P" | "HD" | "A";
 export type WorkforcePayoutAttendanceBasis = "hours" | "days";
 
@@ -228,7 +228,8 @@ function normalizeInputType(value: unknown): WorkforcePayoutInputType | "" {
 
 function normalizeAction(value: unknown): WorkforcePayoutImportAction | "" {
   const normalized = normalizeWorkforcePayoutCode(value);
-  if (!normalized || normalized === "UPSERT") return "UPSERT";
+  if (!normalized || normalized === "UPSERT" || normalized === "REPLACE") return "UPSERT";
+  if (normalized === "ADDITION" || normalized === "REDUCTION") return normalized;
   return normalized === "CLEAR" ? "CLEAR" : "";
 }
 
@@ -373,7 +374,7 @@ export function parseWorkforcePayoutWorkbook(
     const rawRate = source[columns.rate];
     const rateValue = String(rawRate ?? "").trim() ? finiteNumber(rawRate) : null;
     if (String(rawRate ?? "").trim() && (rateValue === null || rateValue < 0 || rateValue > 999999999 || Math.abs(rateValue * 10000 - Math.round(rateValue * 10000)) > 0.000001 || inputType !== "ADDITIONAL_PAYMENT" || action === "CLEAR")) {
-      issues.push({ rowNumber, dropxId: dropxId || null, message: "RATE must be a non-negative number with up to four decimals on an additional payment UPSERT row." });
+      issues.push({ rowNumber, dropxId: dropxId || null, message: "RATE must be a non-negative number with up to four decimals on an additional payment value row." });
     }
     const remark = columns.remark >= 0 ? String(formatted[columns.remark] ?? "").trim().slice(0, 500) : "";
     let numericValue: number | null = null;
@@ -384,7 +385,7 @@ export function parseWorkforcePayoutWorkbook(
     let workMinutes: number | null = null;
 
     if (!dropxId) issues.push({ rowNumber, dropxId: null, message: "DropX ID is required." });
-    if (!action) issues.push({ rowNumber, dropxId: dropxId || null, message: "ACTION must be UPSERT or CLEAR." });
+    if (!action) issues.push({ rowNumber, dropxId: dropxId || null, message: "ACTION must be REPLACE, ADDITION or REDUCTION (legacy UPSERT/CLEAR also accepted)." });
     if (!inputType) issues.push({ rowNumber, dropxId: dropxId || null, message: "INPUT_TYPE is not supported." });
     if (!effectiveDate) {
       issues.push({ rowNumber, dropxId: dropxId || null, message: "EFFECTIVE_DATE must be a real date written as DD-MM-YYYY or DD/MM/YYYY." });
@@ -605,7 +606,7 @@ export function resolveWorkforcePayoutImportRows(
       } else {
         additionalPaymentFieldId = field.id;
         additionalCalculationType = field.calculationType;
-        if (field.calculationType === "units_x_rate" && row.rateValue == null && field.defaultRateValue === null) {
+        if (field.calculationType === "units_x_rate" && row.action === "UPSERT" && row.rateValue == null && field.defaultRateValue === null) {
           issues.push({ rowNumber: row.rowNumber, dropxId: row.dropxId, message: `${field.code} requires RATE in the upload or a configured default rate.` });
         }
       }
@@ -613,7 +614,7 @@ export function resolveWorkforcePayoutImportRows(
       const head = deductionHeadsByCode.get(row.fieldCode);
       if (!head) {
         issues.push({ rowNumber: row.rowNumber, dropxId: row.dropxId, message: `Deduction head ${row.fieldCode || "(blank)"} does not exist in this company.` });
-      } else if (row.action === "UPSERT" && (!head.isActive || head.isSystem || head.calculationType !== "manual")) {
+      } else if (row.action !== "CLEAR" && (!head.isActive || head.isSystem || head.calculationType !== "manual")) {
         issues.push({ rowNumber: row.rowNumber, dropxId: row.dropxId, message: `Deduction head ${row.fieldCode || "(blank)"} is not an active manual deduction for this company.` });
       } else {
         deductionHeadId = head.id;
@@ -763,8 +764,8 @@ export function buildWorkforcePayoutImportTemplate(
   const instructionRows: string[][] = [
     [`${subjectLabel.toUpperCase()} PAYOUT BULK UPLOAD`],
     [dateHint],
-    ["Replacement scope", `Each UPSERT or CLEAR row changes only the matching stored input: the same ${subjectLabel} person, input type or field, date or period, and location where applicable. Inputs not represented by an uploaded row remain unchanged.`],
-    ["ACTION", "Use UPSERT to create or replace the matching input. Use CLEAR with a blank VALUE to remove only that matching input."],
+    ["Replacement scope", `Each action row changes only the matching stored input: the same ${subjectLabel} person, input type or field, date or period, and location where applicable. Inputs not represented by an uploaded row remain unchanged.`],
+    ["ACTION", subjectLabel === "Helper" ? "REPLACE sets VALUE. Legacy UPSERT and CLEAR files remain supported." : "REPLACE sets VALUE. ADDITION adds VALUE to the current calculated value, starting from zero if the field is empty. REDUCTION subtracts VALUE; a negative result is rejected. Preview shows before and after. Legacy UPSERT and CLEAR files remain supported."],
     ["EFFECTIVE_DATE / EFFECTIVE_TO", "Both dates are compulsory. EFFECTIVE_DATE is the start date and EFFECTIVE_TO is the end date. Enter each as DD-MM-YYYY or DD/MM/YYYY. EFFECTIVE_TO cannot be earlier than EFFECTIVE_DATE, and both dates must be inside the selected payout period."],
   ];
   if (supportedInputTypes.has("ATTENDANCE")) instructionRows.push([
@@ -800,24 +801,24 @@ export function buildWorkforcePayoutImportTemplate(
   const exampleRows: Array<Array<string | number>> = [
     ["EXAMPLES ONLY - copy a row to Upload, then replace the sample ID, dates, location, field code and value. Do not upload this sheet."],
     headers,
-    ["UPSERT", "REPLACE_WITH_DROPX_ID", exampleLocation, "ATTENDANCE", "WORK_HOURS", exampleDate, exampleTo, 30, "Thirty attendance hours for the effective range"],
-    ["UPSERT", "REPLACE_WITH_DROPX_ID", exampleLocation, "ATTENDANCE", "WORK_DAYS", exampleDate, exampleTo, 5, "Five attendance days for the effective range"]
+    ["REPLACE", "REPLACE_WITH_DROPX_ID", exampleLocation, "ATTENDANCE", "WORK_HOURS", exampleDate, exampleTo, 30, "Thirty attendance hours for the effective range"],
+    ["REPLACE", "REPLACE_WITH_DROPX_ID", exampleLocation, "ATTENDANCE", "WORK_DAYS", exampleDate, exampleTo, 5, "Five attendance days for the effective range"]
   ];
   const productionField = fields.find((field) => field.inputType === "PRODUCTION_UNITS");
   if (productionField) {
-    exampleRows.push(["UPSERT", "REPLACE_WITH_DROPX_ID", exampleLocation, "PRODUCTION_UNITS", productionField.code, exampleDate, exampleDate, 10, `${productionField.label} units for one work date`]);
+    exampleRows.push(["REPLACE", "REPLACE_WITH_DROPX_ID", exampleLocation, "PRODUCTION_UNITS", productionField.code, exampleDate, exampleDate, 10, `${productionField.label} units for one work date`]);
   }
   const paymentField = fields.find((field) => field.inputType === "PAYMENT_FIELD_VALUE");
   if (paymentField) {
-    exampleRows.push(["UPSERT", "REPLACE_WITH_DROPX_ID", exampleLocation, "PAYMENT_FIELD_VALUE", paymentField.code, exampleDate, exampleTo, 100, `${paymentField.label} configured input override`]);
+    exampleRows.push(["REPLACE", "REPLACE_WITH_DROPX_ID", exampleLocation, "PAYMENT_FIELD_VALUE", paymentField.code, exampleDate, exampleTo, 100, `${paymentField.label} configured input override`]);
   }
   const additionalField = fields.find((field) => field.inputType === "ADDITIONAL_PAYMENT");
   if (additionalField) {
-    exampleRows.push(["UPSERT", "REPLACE_WITH_DROPX_ID", exampleLocation, "ADDITIONAL_PAYMENT", additionalField.code, exampleDate, exampleTo, 500, `${additionalField.label} for the effective range`]);
+    exampleRows.push(["REPLACE", "REPLACE_WITH_DROPX_ID", exampleLocation, "ADDITIONAL_PAYMENT", additionalField.code, exampleDate, exampleTo, 500, `${additionalField.label} for the effective range`]);
   }
   const deductionField = fields.find((field) => field.inputType === "DEDUCTION");
   if (deductionField) {
-    exampleRows.push(["UPSERT", "REPLACE_WITH_DROPX_ID", exampleLocation, "DEDUCTION", deductionField.code, exampleDate, exampleTo, 250, `${deductionField.label} for the effective range`]);
+    exampleRows.push(["REPLACE", "REPLACE_WITH_DROPX_ID", exampleLocation, "DEDUCTION", deductionField.code, exampleDate, exampleTo, 250, `${deductionField.label} for the effective range`]);
   }
 
   const examples = XLSX.utils.aoa_to_sheet(exampleRows);

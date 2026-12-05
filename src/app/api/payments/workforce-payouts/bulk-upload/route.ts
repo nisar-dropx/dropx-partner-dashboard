@@ -29,6 +29,9 @@ import {
 import { refreshWorkforcePayoutPublicationJobs } from "@/lib/workforce-payout-publication-refresh";
 import { workforcePayoutImportFingerprint } from "@/lib/workforce-payout-import-fingerprint";
 import { processHelperPayoutImport } from "@/lib/helper-payout-import-server";
+import { loadWorkforcePayoutRows } from "@/lib/workforce-payout-loader";
+import { workforcePayoutDependencyHash } from "@/lib/workforce-payout-dependency";
+import { resolvePayoutRelativeActions, type RelativePayoutInput } from "@/lib/workforce-payout-relative-actions";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -488,10 +491,13 @@ async function appendDatabaseIssues(
   }
 }
 
-function rpcRows(rows: ResolvedWorkforcePayoutImportRow[]) {
+function rpcRows(rows: RelativePayoutInput[]) {
   return rows.map((row) => ({
     row_number: row.rowNumber,
     action: row.action,
+    requested_action: row.requestedAction,
+    previous_value: row.previousValue,
+    entered_value: row.enteredValue,
     dropx_id: row.dropxId,
     input_type: row.inputType,
     field_code: row.fieldCode || null,
@@ -593,16 +599,53 @@ export async function POST(request: Request) {
       : new Set(authorization.locationScopeIds);
     const resolved = resolveWorkforcePayoutImportRows(parsed, { ...references, allowedLocationIds });
     const issues = [...resolved.issues];
-    issues.push(...validateAttendanceImportBases(resolved.rows, references.attendanceAllocations));
+    let inputActionSnapshot: string | undefined;
+    let actionRows: RelativePayoutInput[] = resolved.rows;
+    const hasRelativeActions = resolved.rows.some(row => row.action === "ADDITION" || row.action === "REDUCTION");
+    if (hasRelativeActions && !issues.length) {
+      const before = await workforcePayoutDependencyHash(companyId, batchFrom, batchTo);
+      if (before.error || !before.hash) throw Error(before.error || "Payout version is unavailable.");
+      if (mode === "commit" && form.get("input_action_snapshot") !== before.hash)
+        return errorResponse("Payout inputs changed after validation. Preview again before applying Addition or Reduction.", 409);
+      const calculated = await loadWorkforcePayoutRows(companyId, authorization, batchFrom, batchTo, {
+        workforceIds: [...new Set(resolved.rows.map(row => row.workforceId))], includeLossRecoveries: false
+      });
+      if (calculated.error) throw Error(calculated.error);
+      const relative = resolvePayoutRelativeActions(resolved.rows, calculated.rows);
+      actionRows = relative.rows;
+      issues.push(...relative.issues);
+      const attendancePolicy = new Map<string, boolean>();
+      for (const row of actionRows.filter(row => row.requestedAction)) {
+        if (row.inputType === "ATTENDANCE") {
+          const month = row.effectiveFrom.slice(0, 7);
+          if (!attendancePolicy.has(month)) {
+            const allowed = await supabaseAdmin.rpc("workforce_manual_attendance_allowed", { p_company: companyId, p_date: row.effectiveFrom });
+            if (allowed.error) throw Error(allowed.error.message);
+            attendancePolicy.set(month, Boolean(allowed.data));
+          }
+          if (!attendancePolicy.get(month)) issues.push({ rowNumber: row.rowNumber, dropxId: row.dropxId, message: "Manual attendance is excluded for this period by the company policy. Addition or Reduction would not affect the payout." });
+        }
+        const field = references.additionalFields.find(field => field.id === row.additionalPaymentFieldId);
+        if (row.inputType === "ADDITIONAL_PAYMENT" && field?.calculationType === "units_x_rate" && row.rateValue == null) {
+          row.rateValue = field.defaultRateValue;
+          if (row.rateValue == null) issues.push({ rowNumber: row.rowNumber, dropxId: row.dropxId, message: "Supply RATE: no current or default rate exists for this additional payment." });
+        }
+      }
+      const after = await workforcePayoutDependencyHash(companyId, batchFrom, batchTo);
+      if (after.error || after.hash !== before.hash) return errorResponse("Payout inputs changed while calculating the preview. Validate again.", 409);
+      inputActionSnapshot = before.hash;
+    }
+    issues.push(...validateAttendanceImportBases(actionRows, references.attendanceAllocations));
     issues.push(...validateAttendanceImportStability(
-      resolved.rows,
+      actionRows,
       references.attendanceAllocations,
       references.paymentFieldOverrides,
       references.paymentSettings
     ));
-    await appendDatabaseIssues(companyId, batchFrom, batchTo, fileSha256, resolved.rows, issues);
+    await appendDatabaseIssues(companyId, batchFrom, batchTo, fileSha256, actionRows, issues);
 
     const preview = {
+      inputActionSnapshot,
       fileName: file.name,
       fileSha256,
       effectiveFrom: batchFrom,
@@ -613,9 +656,11 @@ export async function POST(request: Request) {
       issues,
       counts: Object.fromEntries(["ATTENDANCE", "PRODUCTION_UNITS", "PAYMENT_FIELD_VALUE", "ADDITIONAL_PAYMENT", "DEDUCTION"]
         .map((type) => [type, parsed.rows.filter((row) => row.inputType === type).length])),
-      rows: resolved.rows.slice(0, 50).map((row) => ({
+      rows: actionRows.slice(0, 50).map((row) => ({
         rowNumber: row.rowNumber,
-        action: row.action,
+        action: row.requestedAction ?? row.action,
+        previousValue: row.previousValue,
+        enteredValue: row.enteredValue,
         dropxId: row.dropxId,
         fullName: row.fullName,
         inputType: row.inputType,
@@ -638,13 +683,14 @@ export async function POST(request: Request) {
       );
     }
 
-    const applied = await supabaseAdmin.rpc("workforce_apply_payout_import_with_review_reopen", {
+    const applied = await supabaseAdmin.rpc(hasRelativeActions ? "workforce_apply_relative_payout_import" : "workforce_apply_payout_import_with_review_reopen", {
       p_company_id: companyId,
       p_effective_from: batchFrom,
       p_effective_to: batchTo,
       p_file_name: file.name.slice(0, 240),
       p_file_sha256: fileSha256,
-      p_rows: rpcRows(resolved.rows),
+      p_rows: rpcRows(actionRows),
+      ...(hasRelativeActions ? { p_expected_hash: inputActionSnapshot } : {}),
       p_actor_user_id: authorization.userId,
       p_allowed_location_ids: allowedLocationIds ? [...allowedLocationIds] : null
     });

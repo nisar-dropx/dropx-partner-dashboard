@@ -789,4 +789,6 @@ assert.equal(Number((
 ).rows[0].final_amount), 1400,
 "the trusted bulk importer may revise a paid legacy payroll period");
 
+const {testRelativePayoutImport}=await import("./test-payout-relative-input-actions.mjs");
+await testRelativePayoutImport(db,{company,station,user,rows});
 console.log("Workforce payout bulk-import migration verification passed.");

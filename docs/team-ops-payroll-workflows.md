@@ -1,3 +1,21 @@
+## Relative payout inputs — 5 December 2026
+
+Workforce bulk templates and manual editing offer Replace, Addition and Reduction.
+Legacy UPSERT and CLEAR files still work. Relative actions read the live calculated
+worksheet for the exact person, location, field and date range; an absent field
+starts at zero. Attendance adjusts shown days/hours, production uses reported units
+before thresholds, payment fields adjust their rate, additional payments adjust
+input units/amount and manual deductions adjust their amount. Changing dated rates
+requires separate ranges. Existing additional-payment rates remain unless supplied.
+Preview shows before/change/after. Commit recomputes and compares the dependency
+hash under the allocation lock, then uses the original importer and its scope,
+policy, overlap, payment-lock and idempotency checks. An immutable service-only
+action audit retains original action and values; canonical input audits retain
+absolute normalized values. Relative manual edits use one atomic batch (up to
+10,000 lines), avoiding cross-chunk stale snapshots. November exclusion policy is
+unchanged. Helper inputs retain replacement/clear only. Migration:
+`20261205053025_payout_relative_input_actions.sql`.
+
 ## Worked ID review: dated pickers and imported attendance — 3 December 2026
 
 The user's later November instruction overrides imported attendance for DropX

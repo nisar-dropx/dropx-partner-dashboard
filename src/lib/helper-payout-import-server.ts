@@ -359,6 +359,9 @@ export async function processHelperPayoutImport(input: {
     : new Set(authorization.locationScopeIds);
   const resolved = resolveWorkforcePayoutImportRows(supportedParsed, { ...references, allowedLocationIds });
   const issues = resolved.issues.map(helperIssue);
+  for (const row of resolved.rows) if (row.action === "ADDITION" || row.action === "REDUCTION") {
+    issues.push({ rowNumber: row.rowNumber, dropxId: row.dropxId, message: "Addition and Reduction are Workforce payout actions. Use REPLACE for Helper inputs." });
+  }
   issues.push(...validateAttendanceImportBases(resolved.rows, references.attendanceAllocations).map(helperIssue));
   issues.push(...validateAttendanceImportStability(
     resolved.rows,

@@ -31,7 +31,9 @@ type PreviewIssue = {
 
 type PreviewRow = {
   rowNumber: number;
-  action: "UPSERT" | "CLEAR";
+  action: "UPSERT" | "ADDITION" | "REDUCTION" | "CLEAR";
+  previousValue?: number;
+  enteredValue?: number;
   dropxId: string;
   fullName: string;
   inputType: string;
@@ -43,6 +45,7 @@ type PreviewRow = {
 };
 
 type PreviewResponse = {
+  inputActionSnapshot?: string;
   error?: string;
   message?: string;
   importId?: string;
@@ -99,6 +102,7 @@ export function WorkforcePayoutManualEditor({
   const router = useRouter();
   const nextLineNumber = useRef(1);
   const operationIdsRef = useRef<string[]>([]);
+  const actionSnapshotsRef = useRef<string[]>([]);
   const launcherRef = useRef<HTMLButtonElement>(null);
   const dialogRef = useRef<HTMLElement>(null);
   const confirmationRef = useRef<HTMLElement>(null);
@@ -293,7 +297,9 @@ export function WorkforcePayoutManualEditor({
     setError(null);
     let completedCommitChunks = 0;
     try {
-      const chunks = chunkWorkforcePayoutManualLines(lines, MANUAL_INPUT_REQUEST_CHUNK_SIZE);
+      const relativeActions = lines.some(line => line.action === "ADDITION" || line.action === "REDUCTION");
+      if (relativeActions && lines.length > 10000) throw new Error("Use at most 10,000 relative input lines in one update.");
+      const chunks = relativeActions ? [lines] : chunkWorkforcePayoutManualLines(lines, MANUAL_INPUT_REQUEST_CHUNK_SIZE);
       if (mode === "preview" || operationIdsRef.current.length !== chunks.length) {
         operationIdsRef.current = chunks.map(() => crypto.randomUUID());
       }
@@ -311,6 +317,7 @@ export function WorkforcePayoutManualEditor({
         const csv = buildWorkforcePayoutManualCsv(chunk);
         const body = new FormData();
         body.set("mode", mode);
+        if (mode === "commit" && actionSnapshotsRef.current[chunkIndex]) body.set("input_action_snapshot", actionSnapshotsRef.current[chunkIndex]);
         body.set("effective_from", fromDate);
         body.set("effective_to", toDate);
         body.set("audience", audience);
@@ -319,6 +326,7 @@ export function WorkforcePayoutManualEditor({
         body.set("file", new File([csv], `manual-payout-inputs-${fromDate}-to-${toDate}-${chunkIndex + 1}.csv`, { type: "text/csv" }));
         const response = await fetch("/api/payments/workforce-payouts/bulk-upload", { method: "POST", body });
         const result = await readJson<PreviewResponse>(response);
+        if (mode === "preview") actionSnapshotsRef.current[chunkIndex] = result.inputActionSnapshot ?? "";
         aggregate.totalRows = Number(aggregate.totalRows ?? 0) + Number(result.totalRows ?? chunk.length);
         aggregate.matchedRows = Number(aggregate.matchedRows ?? 0) + Number(result.matchedRows ?? 0);
         aggregate.canCommit = Boolean(aggregate.canCommit && result.canCommit);
@@ -492,8 +500,8 @@ export function WorkforcePayoutManualEditor({
                               onChange={(event) => changeAction(line.id, event.target.value as WorkforcePayoutManualAction)}
                               value={line.action}
                             >
-                              <option value="UPSERT">Set value</option>
-                              <option value="CLEAR">Clear stored value</option>
+                              <option value="UPSERT">Replace</option>
+                              {audience === "workforce" ? <><option value="ADDITION">Addition</option><option value="REDUCTION">Reduction</option></> : <option value="CLEAR">Clear stored value</option>}
                             </select>
                           </td>
                           <td>
@@ -635,6 +643,7 @@ export function WorkforcePayoutManualEditor({
                 <div className={`workforce-payout-manual-preview ${preview.canCommit ? "success" : "error"}`}>
                   <div>
                     <strong>{preview.canCommit ? "Ready to apply" : "Preview needs attention"}</strong>
+                    {(preview.rows ?? []).filter(row => row.previousValue !== undefined).map(row => <p key={row.rowNumber}>{row.dropxId} · {row.fieldCode}: {row.previousValue} {row.action === "REDUCTION" ? "−" : "+"} {row.enteredValue} = <strong>{row.value}</strong></p>)}
                     <span>{preview.matchedRows ?? 0} of {preview.totalRows ?? lines.length} lines matched server records.</span>
                   </div>
                   {preview.canCommit ? (
@@ -667,7 +676,7 @@ export function WorkforcePayoutManualEditor({
             <div className="panel-head">
               <div>
                 <h2 id="manual-payout-confirmation-title">Apply matching payout changes?</h2>
-                <p className="subtle">Only the input identities shown in this preview are replaced or cleared.</p>
+                <p className="subtle">Only the input identities shown in this preview are changed.</p>
               </div>
             </div>
             <div className="confirmation-body">

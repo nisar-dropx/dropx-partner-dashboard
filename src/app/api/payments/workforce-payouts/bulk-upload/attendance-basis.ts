@@ -157,7 +157,7 @@ export function validateAttendanceImportBases(
 ): AttendanceBasisIssue[] {
   const issues: AttendanceBasisIssue[] = [];
   for (const row of rows) {
-    if (row.inputType !== "ATTENDANCE" || row.action !== "UPSERT") continue;
+    if (row.inputType !== "ATTENDANCE" || row.action === "CLEAR") continue;
     const suppliedBasis = basisFromFieldCode(row.fieldCode) ?? row.attendanceBasis;
     if (suppliedBasis === null) continue;
     const effectiveFrom = row.effectiveFrom || row.effectiveDate || "";
@@ -255,7 +255,7 @@ export function validateAttendanceImportStability(
 ): AttendanceBasisIssue[] {
   const issues: AttendanceBasisIssue[] = [];
   for (const row of rows) {
-    if (row.inputType !== "ATTENDANCE" || row.action !== "UPSERT") continue;
+    if (row.inputType !== "ATTENDANCE" || row.action === "CLEAR") continue;
     const suppliedBasis = basisFromFieldCode(row.fieldCode) ?? row.attendanceBasis;
     if (!suppliedBasis || !row.effectiveFrom || !row.effectiveTo) continue;
     const covering = allocations.filter((allocation) => allocationMatchesRow(allocation, row)
