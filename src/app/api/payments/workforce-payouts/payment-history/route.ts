@@ -84,7 +84,7 @@ export async function GET(request: Request) {
       ? supabaseAdmin.from("helper_payout_payment_hold_events")
       : supabaseAdmin.from("workforce_payout_payment_hold_events");
 
-    const itemFields = "id,batch_id,reference_no,payment_version,instruction_amount,settled_amount,status,bank_response_status,bank_account_no_snapshot,ifsc_snapshot,response_debit_account_no,response_value_date,response_credit_account_no,response_ifsc,location_id_snapshot,location_code_snapshot,utr_cin,bank_processing_remarks,finalization_remarks,response_import_id,created_at,finalized_at";
+    const itemFields = "id,batch_id,reference_no,payment_version,instruction_amount,settled_amount,status,bank_response_status,bank_account_no_snapshot,ifsc_snapshot,response_debit_account_no,response_value_date,response_credit_account_no,response_ifsc,location_id_snapshot,location_code_snapshot,utr_cin,bank_processing_remarks,finalization_remarks,response_import_id,created_at,finalized_at,period_start,period_end";
     // Parse each projection independently: a union select string is rejected by PostgREST's type parser.
     const selectedItemsQuery = audience === "workforce"
       ? itemQuery.select(`${itemFields},reversed_amount,reversed_at,reversal_reason` as const)
@@ -93,8 +93,8 @@ export async function GET(request: Request) {
         .eq("company_id", companyId)
         .eq(subjectColumn, workforceId)
         .eq("location_id_snapshot", stationId)
-        .eq("period_start", periodStart)
-        .eq("period_end", periodEnd)
+        .lte("period_start", periodEnd)
+        .gte("period_end", periodStart)
         .order("payment_version", { ascending: false })
         .limit(100);
     const scopedPhysicalItemsQuery = audience === "workforce"
@@ -130,12 +130,12 @@ export async function GET(request: Request) {
       audience === "workforce"
         ? supabaseAdmin
           .from("workforce_payout_effective_paid_allocations")
-          .select("payment_allocation_id,payment_item_id,batch_id,original_workforce_id,credited_workforce_id,station_id,instruction_amount_snapshot,settled_amount_snapshot,status,reference_no,utr_cin,bank_account_no_snapshot,ifsc_snapshot,response_debit_account_no,response_value_date,response_credit_account_no,response_ifsc,location_code_snapshot,bank_processing_remarks,finalization_remarks,payment_version,created_at,finalized_at,was_transferred")
+          .select("payment_allocation_id,payment_item_id,batch_id,original_workforce_id,credited_workforce_id,station_id,instruction_amount_snapshot,settled_amount_snapshot,status,reference_no,utr_cin,bank_account_no_snapshot,ifsc_snapshot,response_debit_account_no,response_value_date,response_credit_account_no,response_ifsc,location_code_snapshot,bank_processing_remarks,finalization_remarks,payment_version,created_at,finalized_at,was_transferred,period_start,period_end")
           .eq("company_id", companyId)
           .eq("credited_workforce_id", workforceId)
           .eq("station_id", stationId)
-          .eq("period_start", periodStart)
-          .eq("period_end", periodEnd)
+          .lte("period_start", periodEnd)
+          .gte("period_end", periodStart)
           .order("payment_version", { ascending: false })
           .limit(500)
         : Promise.resolve({ data: [], error: null }),
@@ -146,8 +146,8 @@ export async function GET(request: Request) {
           .eq("company_id", companyId)
           .eq("source_workforce_id", workforceId)
           .eq("station_id", stationId)
-          .eq("period_start", periodStart)
-          .eq("period_end", periodEnd)
+          .lte("period_start", periodEnd)
+          .gte("period_end", periodStart)
           .order("created_at", { ascending: false })
           .limit(500)
         : Promise.resolve({ data: [], error: null }),
@@ -158,8 +158,8 @@ export async function GET(request: Request) {
           .eq("company_id", companyId)
           .eq("destination_workforce_id", workforceId)
           .eq("station_id", stationId)
-          .eq("period_start", periodStart)
-          .eq("period_end", periodEnd)
+          .lte("period_start", periodEnd)
+          .gte("period_end", periodStart)
           .order("created_at", { ascending: false })
           .limit(500)
         : Promise.resolve({ data: [], error: null })
@@ -171,6 +171,7 @@ export async function GET(request: Request) {
     if (transferOutResult.error) return errorResponse(transferOutResult.error.message, 400);
     if (transferInResult.error) return errorResponse(transferInResult.error.message, 400);
     const physicalItems = itemsResult.data ?? [];
+    const paidPeriods = new Map((effectivePaidResult.data ?? []).map(item => [String(item.payment_item_id), { periodStart: String(item.period_start), periodEnd: String(item.period_end) }]));
     const effectivePaidItems = aggregateEffectivePaidHistory((effectivePaidResult.data ?? []) as EffectivePaidAllocationRow[]);
     const transferOutMarkers = aggregatePaymentCreditTransferMarkers((transferOutResult.data ?? []) as PaymentCreditTransferRow[]);
     const transferInMarkers = aggregatePaymentCreditTransferMarkers((transferInResult.data ?? []) as PaymentCreditTransferRow[]);
@@ -260,6 +261,8 @@ export async function GET(request: Request) {
         const creditIfsc = text(item.response_ifsc) || text(item.ifsc_snapshot);
         return {
           id: String(item.id),
+          periodStart: String(item.period_start),
+          periodEnd: String(item.period_end),
           batchId: String(item.batch_id),
           referenceNo: String(item.reference_no),
           version: Number(item.payment_version),
@@ -296,6 +299,7 @@ export async function GET(request: Request) {
         const incomingTransfer = incomingTransferByItem.get(item.id);
         return {
           id: item.id,
+          ...paidPeriods.get(item.id),
           batchId: item.batchId,
           referenceNo: item.referenceNo,
           version: item.version,

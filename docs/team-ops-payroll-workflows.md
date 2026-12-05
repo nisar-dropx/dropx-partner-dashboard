@@ -1460,3 +1460,13 @@ from their linked immutable import row. No historical input is counted again.
 Apply `20261205064653_helper_relative_input_actions.sql` individually before the
 app release. Regression: `node scripts/test-helper-relative-input-actions.mjs`
 and the Helper input/publication suites. No existing payout values are rewritten.
+
+Bank payment history uses inclusive date overlap and displays each instruction's
+actual period, retaining company/location and effective paid-credit ownership
+scope. A processing instruction for a different overlapping range blocks the
+worksheet's bank eligibility on initial and incremental reads, without treating
+its amount as paid against the selected range. Exact-period action selection and
+bank-creation database checks are unchanged. Resolve a broader instruction from
+its history entry; refreshing the worksheet does not change its saved period.
+Regression: `payout-overlapping-processing.test.mjs` and the payment-history/bank
+flow tests. This is a read/display change; no existing bank instruction is edited.

@@ -1,6 +1,27 @@
 import { chunkedValues, mapWithConcurrency } from "@/lib/bounded-concurrency";
 import type { supabaseAdmin } from "@/lib/supabase-admin";
 import { readAllRows } from "@/lib/supabase-pagination";
+import { overlappingProcessingByRow } from "@/lib/payout-overlapping-processing";
+
+/** Overlapping instructions block a new file; their full amounts are never
+ * prorated into this period's paid balance or exposed as exact-period actions. */
+export async function loadPayoutOverlappingProcessing(
+  admin: NonNullable<typeof supabaseAdmin>, companyId: string, audience: "workforce" | "helpers",
+  fromDate: string, toDate: string, rows: readonly { workforce_id: string; station_id: string }[]
+) {
+  const column = audience === "helpers" ? "helper_id" : "workforce_id";
+  const results = await mapWithConcurrency(chunkedValues([...new Set(rows.map(row => row.workforce_id))], 100), 3, async ids => {
+    const result = await readAllRows(admin.from(audience === "helpers" ? "helper_payout_payment_items" : "workforce_payout_payment_items")
+      .select(`id,${column},location_id_snapshot,instruction_amount,period_start,period_end`)
+      .eq("company_id", companyId).eq("status", "processing")
+      .in(column, ids).in("location_id_snapshot", [...new Set(rows.map(row => row.station_id))])
+      .lte("period_start", toDate).gte("period_end", fromDate).order("id"));
+    if (result.error) throw Error(result.error.message);
+    return (result.data ?? []).map((raw: any) => ({ subjectId: String(raw[column]), stationId: String(raw.location_id_snapshot),
+      amount: Number(raw.instruction_amount), from: String(raw.period_start), to: String(raw.period_end) }));
+  });
+  return overlappingProcessingByRow(results.flat(), rows, fromDate, toDate);
+}
 
 export async function loadPayoutProcessingInstructions(
   admin: NonNullable<typeof supabaseAdmin>,

@@ -1,4 +1,5 @@
-import { loadPayoutProcessingInstructions } from "@/lib/payout-processing-instructions";
+import { loadPayoutProcessingInstructions, loadPayoutOverlappingProcessing } from "@/lib/payout-processing-instructions";
+import { withOverlappingProcessing } from "@/lib/payout-overlapping-processing";
 import { validPayoutPublicationPeriod } from "@/lib/payout-publication-period";
 import Link from "next/link";
 import { AppShell } from "@/components/app-shell";
@@ -488,7 +489,7 @@ async function withPayoutPaymentSummaries(
     eligibility_code: string;
     eligibility_message: string;
   };
-  const [previewResult, processingItemByPayoutRow] = await Promise.all([
+  const [previewResult, processingItemByPayoutRow, overlappingProcessing] = await Promise.all([
     loadPayoutPaymentPreviews<Record<string, unknown>, PaymentPreview, { code?: string; message: string; details?: string; hint?: string }>({
       rows: payoutRows,
       loadBatch: async (payoutChunk) => admin.rpc(audience === "helpers"
@@ -502,10 +503,12 @@ async function withPayoutPaymentSummaries(
     }),
     includeProcessingActionDetails
       ? loadPayoutProcessingInstructions(admin, companyId, audience, fromDate, toDate, payoutRows)
-      : Promise.resolve(new Map<string, { id: string; instructionAmount: number }>())
+      : Promise.resolve(new Map<string, { id: string; instructionAmount: number }>()),
+    loadPayoutOverlappingProcessing(admin, companyId, audience, fromDate, toDate, payoutRows)
   ]);
   if (previewResult.error) return { rows, error: previewResult.error.message };
-  const previews = previewResult.data;
+  const previews = previewResult.data.map(preview => withOverlappingProcessing(preview,
+    overlappingProcessing.get(`${String(preview.workforce_id).toLowerCase()}|${String(preview.station_id).toLowerCase()}`)));
   const previewByPayoutRow = new Map(previews.map((preview) => [
     `${String(preview.workforce_id).toLowerCase()}|${String(preview.station_id).toLowerCase()}`,
     preview

@@ -26,6 +26,8 @@ type PaymentHistoryEntry = {
   id: string;
   batchId: string;
   referenceNo: string;
+  periodStart?: string;
+  periodEnd?: string;
   version: number;
   amount: number;
   instructionAmount?: number;
@@ -431,7 +433,7 @@ export function WorkforcePayoutPaymentHistoryButton({
           {!loading && !error && entries.length ? <div className="table-wrap"><ReportTable>
             <thead><tr><th>Reference</th><th>Location</th><th>Amount</th><th>Status</th><th>Debit A/c</th><th>Credit A/c</th><th>Credit IFSC</th><th>UTR/CIN</th><th>Value Date</th><th>Bank remarks</th><th>Generated on</th><th>Finalized on</th><th>Remarks</th>{canManageStatus ? <th>Action</th> : null}</tr></thead>
             <tbody>{entries.map((entry) => <tr key={entry.id}>
-              <td><strong>{entry.referenceNo}</strong>{entry.creditTransfer ? <><small><strong>Paid credit transferred in</strong>{entry.creditTransfer.transferredAt ? ` · ${dateTime(entry.creditTransfer.transferredAt)}` : ""}</small><small>Originally paid to {profileLabel(entry.creditTransfer.original)}. The original reference and UTR are unchanged.</small></> : null}{canManageStatus && entry.redownloadable ? <a className="inline-link" href={`/api/payments/workforce-payouts/bank-file?audience=${encodeURIComponent(audience)}&batch_id=${encodeURIComponent(entry.batchId)}`}>Download again</a> : null}</td>
+              <td><strong>{entry.referenceNo}</strong>{entry.periodStart && entry.periodEnd ? <small>Payment period: {dateOnly(entry.periodStart)} – {dateOnly(entry.periodEnd)}</small> : null}{entry.creditTransfer ? <><small><strong>Paid credit transferred in</strong>{entry.creditTransfer.transferredAt ? ` · ${dateTime(entry.creditTransfer.transferredAt)}` : ""}</small><small>Originally paid to {profileLabel(entry.creditTransfer.original)}. The original reference and UTR are unchanged.</small></> : null}{canManageStatus && entry.redownloadable ? <a className="inline-link" href={`/api/payments/workforce-payouts/bank-file?audience=${encodeURIComponent(audience)}&batch_id=${encodeURIComponent(entry.batchId)}`}>Download again</a> : null}</td>
               <td>{entry.locationCode || "—"}</td>
               <td>{money(entry.amount)}</td>
               <td><span className={`status-pill ${statusTone(entry.status)}`}>{titleStatus(entry.status)}</span></td>

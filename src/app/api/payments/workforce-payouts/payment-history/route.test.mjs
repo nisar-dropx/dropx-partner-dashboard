@@ -6,6 +6,12 @@ const route = await readFile(new URL("./route.ts", import.meta.url), "utf8");
 const modal = await readFile(new URL("../../../../../components/workforce-payout-payment-history-button.tsx", import.meta.url), "utf8");
 const styles = await readFile(new URL("../../../../../app/globals.css", import.meta.url), "utf8");
 
+test("history shows overlapping bank periods with their actual dates and preserves tenant station and credit ownership scope",()=>{
+ assert.match(route,/physicalItemsQuery = selectedItemsQuery[\s\S]*?\.eq\("company_id", companyId\)[\s\S]*?\.eq\(subjectColumn, workforceId\)[\s\S]*?\.eq\("location_id_snapshot", stationId\)[\s\S]*?\.lte\("period_start", periodEnd\)[\s\S]*?\.gte\("period_end", periodStart\)/);
+ assert.match(route,/\.eq\("credited_workforce_id", workforceId\)[\s\S]*?\.lte\("period_start", periodEnd\)[\s\S]*?\.gte\("period_end", periodStart\)/);
+ assert.match(modal,/Payment period: \{dateOnly\(entry.periodStart\)\}/);
+});
+
 test("Workforce paid history follows effective credit ownership while Helper history stays physical", () => {
   assert.match(route, /audience === "workforce"[\s\S]*?physicalItemsQuery\.neq\("status", "paid"\)/);
   assert.match(route, /from\("workforce_payout_effective_paid_allocations"\)/);

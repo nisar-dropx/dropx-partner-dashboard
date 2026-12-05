@@ -1,5 +1,6 @@
 import { validPayoutPublicationPeriod } from "@/lib/payout-publication-period";
-import { loadPayoutProcessingInstructions } from "@/lib/payout-processing-instructions";
+import { loadPayoutProcessingInstructions, loadPayoutOverlappingProcessing } from "@/lib/payout-processing-instructions";
+import { withOverlappingProcessing } from "@/lib/payout-overlapping-processing";
 import { currentAdminAccessSurface } from "@/lib/access-surface";
 import { getAuthorization, hasPermission } from "@/lib/authorization";
 import { requireCompanyId } from "@/lib/company-scope";
@@ -52,11 +53,13 @@ export async function POST(request: Request) {
       })
     });
     if (result.error) return Response.json({ error: "Payment status could not load. Please retry." }, { status: 503, headers });
-    const processingRows = result.data.filter((row) => row.payment_status === "Payment Processing");
-    if (!canProcessPayments || !processingRows.length) return Response.json({ rows: result.data }, { headers });
+    const overlapping = await loadPayoutOverlappingProcessing(admin, companyId, "workforce", periodStart, periodEnd, rows);
+    const previews = result.data.map(row => withOverlappingProcessing(row, overlapping.get(`${row.workforce_id.toLowerCase()}|${row.station_id.toLowerCase()}`)));
+    const processingRows = previews.filter((row) => row.payment_status === "Payment Processing");
+    if (!canProcessPayments || !processingRows.length) return Response.json({ rows: previews }, { headers });
 
     const instructions = await loadPayoutProcessingInstructions(admin, companyId, "workforce", periodStart, periodEnd, processingRows);
-    return Response.json({ rows: result.data.map((row) => {
+    return Response.json({ rows: previews.map((row) => {
       const instruction = instructions.get(`${row.workforce_id.toLowerCase()}|${row.station_id.toLowerCase()}`);
       return instruction ? { ...row, processingPaymentItemId: instruction.id, processingInstructionAmount: instruction.instructionAmount } : row;
     }) }, { headers });
