@@ -9,7 +9,17 @@
  */
 import { createHash } from "node:crypto";
 import { addDays, istDate } from "./model.mjs";
-import { DAILY_JOBS, JOB_BY_ID, dueDailyJobs, jobKey, pollSlotMs, stowPollDue } from "./schedule.mjs";
+import {
+  DAILY_JOBS,
+  JOB_BY_ID,
+  ONCE_DAILY_AT,
+  activeDailySlot,
+  dueDailyJobs,
+  formatSlotMin,
+  jobKey,
+  pollSlotMs,
+  stowPollDue,
+} from "./schedule.mjs";
 import { resolveGroup } from "./sender.mjs";
 import { doneJobKeys, hasSent, markJobDone, markSent, peekStowWatch, pruneState, touchStowWatch } from "./state.mjs";
 import { buildReconStatus } from "../alerts/recon-status.mjs";
@@ -102,6 +112,10 @@ export const DEFAULT_OPTS = Object.freeze({
   pollMinute: 50, // stow poll starts once an hour at :50 IST so all stores finish and send by :05
   repeatPending: true, // every poll lists all shipments still past SLA, even ones posted before
   catchUpMin: 60,
+  // Recon / action / iol: every N minutes from dailyFirstMin through last slot <= dailyRepeatUntilMin (0 = once/day).
+  dailyRepeatIntervalMin: 120,
+  dailyRepeatUntilMin: 23 * 60,
+  dailyFirstMin: 6 * 60,
   maxLateMin: 0, // 0 = off; stow alerts are already gated on IRT data confirmed after each SLA
   minPending: 1,
   sendGapMs: 2000,
@@ -135,23 +149,46 @@ export async function runTick({ nowMs, stores, state, deps, opts: o = {}, log = 
   pruneState(state, nowMs);
 
   // ---- what is due -------------------------------------------------------------------------------------------
+  const repeatInterval = Math.floor(Number(opts.dailyRepeatIntervalMin) || 0);
+  const resolveSlotMin = (jobId) => {
+    if (repeatInterval <= 0) return ONCE_DAILY_AT[jobId] ?? JOB_BY_ID[jobId]?.at ?? opts.dailyFirstMin;
+    return (
+      activeDailySlot({
+        nowMs,
+        firstMin: opts.dailyFirstMin,
+        intervalMin: repeatInterval,
+        untilMin: opts.dailyRepeatUntilMin,
+        catchUpMin: opts.catchUpMin,
+      }) ?? opts.dailyFirstMin
+    );
+  };
+
   let dailyDue = [];
   let runPoll = false;
   if (opts.job) {
     if (opts.job === "stow") runPoll = true;
-    else if (JOB_BY_ID[opts.job]) dailyDue = [{ job: JOB_BY_ID[opts.job], stores: codes }];
+    else if (JOB_BY_ID[opts.job]) dailyDue = [{ job: JOB_BY_ID[opts.job], stores: codes, slotMin: resolveSlotMin(opts.job) }];
     else throw new Error(`unknown --job ${opts.job} (use recon, action, iol or stow)`);
   } else if (opts.preview) {
-    dailyDue = DAILY_JOBS.map((job) => ({ job, stores: codes }));
+    const slotMin = resolveSlotMin("recon");
+    dailyDue = DAILY_JOBS.map((job) => ({ job, stores: codes, slotMin }));
     runPoll = true;
   } else {
-    dailyDue = dueDailyJobs({ nowMs, stores: codes, jobsDone: persistSent ? doneJobKeys(state) : new Set(), catchUpMin: opts.catchUpMin });
-    // Retry gating: a failed/unavailable job is retried every RETRY_GAP_MIN, at most MAX_ATTEMPTS times.
+    dailyDue = dueDailyJobs({
+      nowMs,
+      stores: codes,
+      jobsDone: persistSent ? doneJobKeys(state) : new Set(),
+      catchUpMin: opts.catchUpMin,
+      intervalMin: repeatInterval,
+      untilMin: opts.dailyRepeatUntilMin,
+      firstMin: opts.dailyFirstMin,
+    });
+    // Retry gating: a failed/unavailable job is retried every RETRY_GAP_MIN, at most MAX_ATTEMPTS times (per slot).
     dailyDue = dailyDue
       .map((d) => ({
         ...d,
         stores: d.stores.filter((s) => {
-          const a = state.jobAttempts?.[jobKey(today, d.job.id, s)];
+          const a = state.jobAttempts?.[jobKey(today, d.job.id, s, d.slotMin)];
           return !a || (a.n < (a.unconfirmed ? MAX_UNCONFIRMED_ATTEMPTS : MAX_ATTEMPTS) && nowMs - a.at >= RETRY_GAP_MIN * 60_000);
         }),
       }))
@@ -192,7 +229,7 @@ export async function runTick({ nowMs, stores, state, deps, opts: o = {}, log = 
   const wantParts = [...parts];
   const needYesterday = scrapeStores.some((s) => yesterdayStores.has(s.code));
   log(
-    `[irt] due: ${dailyDue.map((d) => `${d.job.id}(${d.stores.join(",")})`).join(" ") || "-"}${runPoll ? " poll" : ""} | parts ${wantParts.join(",")} | yesterday ${needYesterday ? scrapeStores.filter((s) => yesterdayStores.has(s.code)).map((s) => s.code).join(",") : "none open"}`,
+    `[irt] due: ${dailyDue.map((d) => `${d.job.id}@${formatSlotMin(d.slotMin ?? opts.dailyFirstMin)}(${d.stores.join(",")})`).join(" ") || "-"}${runPoll ? " poll" : ""} | parts ${wantParts.join(",")} | yesterday ${needYesterday ? scrapeStores.filter((s) => yesterdayStores.has(s.code)).map((s) => s.code).join(",") : "none open"}`,
   );
 
   const BOTH = ["yesterday", "today"];
@@ -366,10 +403,12 @@ export async function runTick({ nowMs, stores, state, deps, opts: o = {}, log = 
   }
 
   // ---- daily jobs ---------------------------------------------------------------------------------------------
-  for (const { job, stores: jobStores } of dailyDue) {
+  for (const { job, stores: jobStores, slotMin } of dailyDue) {
+    const slot = slotMin ?? resolveSlotMin(job.id);
+    const slotTag = formatSlotMin(slot);
     for (const store of jobStores) {
       const snap = snaps[store];
-      const key = jobKey(today, job.id, store);
+      const key = jobKey(today, job.id, store, slot);
       const label = `${job.id}/${store}`;
       if (!snap) {
         result.failed.push(`${label}: no data`);
@@ -402,7 +441,8 @@ export async function runTick({ nowMs, stores, state, deps, opts: o = {}, log = 
         result.failed.push(`${label}: ${built.reason}`);
         continue;
       }
-      const clientRef = `irt-${job.id}-${store}-${today}`;
+      // Slot tag keeps each 2h window a distinct Report Bot client_ref (morning send must not block 08:00).
+      const clientRef = `irt-${job.id}-${store}-${today}-${slotTag}`;
       const r = await deliver({ built, store, dedupeKey: key, clientRef });
       log(`[irt] ${label}: ${r.outcome}${r.reason ? ` - ${r.reason}` : ""}${r.via ? ` (${r.via})` : ""}`);
       if (r.outcome === "sent") {

@@ -1,33 +1,69 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { dueDailyJobs, jobKey, pollSlotMs, stowPollDue } from "./schedule.mjs";
+import { activeDailySlot, dailySlots, dueDailyJobs, formatSlotMin, jobKey, pollSlotMs, stowPollDue } from "./schedule.mjs";
 import { IST } from "./fixtures.mjs";
 
 const stores = ["TCD4", "TTA5"];
 const ids = (r) => r.map((d) => d.job.id);
+const every2h = { intervalMin: 120, untilMin: 23 * 60, firstMin: 6 * 60, catchUpMin: 60 };
+
+test("formatSlotMin and dailySlots cover 06:00 through 22:00 before 23:00", () => {
+  assert.equal(formatSlotMin(360), "0600");
+  assert.equal(formatSlotMin(1320), "2200");
+  assert.deepEqual(dailySlots(every2h), [360, 480, 600, 720, 840, 960, 1080, 1200, 1320]);
+  assert.deepEqual(dailySlots({ firstMin: 360, intervalMin: 0, untilMin: 1380 }), [360]);
+});
 
 test("nothing due before 06:00", () => {
-  assert.deepEqual(dueDailyJobs({ nowMs: IST("2026-12-03T05:59:00"), stores, jobsDone: [] }), []);
+  assert.deepEqual(dueDailyJobs({ nowMs: IST("2026-12-03T05:59:00"), stores, jobsDone: [], ...every2h }), []);
 });
 
-test("recon due from 06:00 for 60 minutes; action from 06:30; iol from 07:00", () => {
-  assert.deepEqual(ids(dueDailyJobs({ nowMs: IST("2026-12-03T06:00:00"), stores, jobsDone: [] })), ["recon"]);
-  assert.deepEqual(ids(dueDailyJobs({ nowMs: IST("2026-12-03T06:35:00"), stores, jobsDone: [] })), ["recon", "action"]);
-  assert.deepEqual(ids(dueDailyJobs({ nowMs: IST("2026-12-03T07:05:00"), stores, jobsDone: [] })), ["action", "iol"]);
-  assert.deepEqual(ids(dueDailyJobs({ nowMs: IST("2026-12-03T09:00:00"), stores, jobsDone: [] })), []);
+test("at 06:00 all three jobs share the slot; catch-up ends before the next slot", () => {
+  const at0600 = dueDailyJobs({ nowMs: IST("2026-12-03T06:00:00"), stores, jobsDone: [], ...every2h });
+  assert.deepEqual(ids(at0600), ["recon", "action", "iol"]);
+  assert.equal(at0600[0].slotMin, 360);
+  assert.deepEqual(ids(dueDailyJobs({ nowMs: IST("2026-12-03T06:59:00"), stores, jobsDone: [], ...every2h })), ["recon", "action", "iol"]);
+  assert.deepEqual(dueDailyJobs({ nowMs: IST("2026-12-03T07:00:00"), stores, jobsDone: [], ...every2h }), []);
+  assert.deepEqual(ids(dueDailyJobs({ nowMs: IST("2026-12-03T08:05:00"), stores, jobsDone: [], ...every2h })), ["recon", "action", "iol"]);
+  assert.equal(dueDailyJobs({ nowMs: IST("2026-12-03T08:05:00"), stores, jobsDone: [], ...every2h })[0].slotMin, 480);
 });
 
-test("done stores are removed; fully done jobs disappear", () => {
-  const done = new Set([jobKey("2026-12-03", "recon", "TCD4")]);
-  const r = dueDailyJobs({ nowMs: IST("2026-12-03T06:10:00"), stores, jobsDone: done });
-  assert.deepEqual(r[0].stores, ["TTA5"]);
-  done.add(jobKey("2026-12-03", "recon", "TTA5"));
-  assert.deepEqual(dueDailyJobs({ nowMs: IST("2026-12-03T06:10:00"), stores, jobsDone: done }), []);
+test("done stores are removed per slot; the next slot is a new send", () => {
+  const done = new Set([jobKey("2026-12-03", "recon", "TCD4", 360)]);
+  const r = dueDailyJobs({ nowMs: IST("2026-12-03T06:10:00"), stores, jobsDone: done, ...every2h });
+  const recon = r.find((d) => d.job.id === "recon");
+  assert.deepEqual(recon.stores, ["TTA5"]);
+  done.add(jobKey("2026-12-03", "recon", "TTA5", 360));
+  done.add(jobKey("2026-12-03", "action", "TCD4", 360));
+  done.add(jobKey("2026-12-03", "action", "TTA5", 360));
+  done.add(jobKey("2026-12-03", "iol", "TCD4", 360));
+  done.add(jobKey("2026-12-03", "iol", "TTA5", 360));
+  assert.deepEqual(dueDailyJobs({ nowMs: IST("2026-12-03T06:10:00"), stores, jobsDone: done, ...every2h }), []);
+  // 08:00 slot is independent of the 06:00 done keys.
+  assert.deepEqual(ids(dueDailyJobs({ nowMs: IST("2026-12-03T08:02:00"), stores, jobsDone: done, ...every2h })), ["recon", "action", "iol"]);
+});
+
+test("interval 0 restores once-daily staggered windows", () => {
+  const once = { intervalMin: 0, catchUpMin: 60 };
+  assert.deepEqual(ids(dueDailyJobs({ nowMs: IST("2026-12-03T06:00:00"), stores, jobsDone: [], ...once })), ["recon"]);
+  assert.deepEqual(ids(dueDailyJobs({ nowMs: IST("2026-12-03T06:35:00"), stores, jobsDone: [], ...once })), ["recon", "action"]);
+  assert.deepEqual(ids(dueDailyJobs({ nowMs: IST("2026-12-03T07:05:00"), stores, jobsDone: [], ...once })), ["action", "iol"]);
+  assert.deepEqual(dueDailyJobs({ nowMs: IST("2026-12-03T09:00:00"), stores, jobsDone: [], ...once }), []);
 });
 
 test("a new day starts fresh", () => {
-  const done = new Set([jobKey("2026-12-03", "recon", "TCD4"), jobKey("2026-12-03", "recon", "TTA5")]);
-  assert.deepEqual(ids(dueDailyJobs({ nowMs: IST("2026-12-04T06:01:00"), stores, jobsDone: done })), ["recon"]);
+  const done = new Set([
+    jobKey("2026-12-03", "recon", "TCD4", 360),
+    jobKey("2026-12-03", "recon", "TTA5", 360),
+  ]);
+  assert.deepEqual(ids(dueDailyJobs({ nowMs: IST("2026-12-04T06:01:00"), stores, jobsDone: done, ...every2h })), ["recon", "action", "iol"]);
+});
+
+test("activeDailySlot picks the latest window when catch-up could overlap", () => {
+  assert.equal(activeDailySlot({ nowMs: IST("2026-12-03T06:30:00"), ...every2h }), 360);
+  assert.equal(activeDailySlot({ nowMs: IST("2026-12-03T07:30:00"), ...every2h }), null);
+  assert.equal(activeDailySlot({ nowMs: IST("2026-12-03T22:30:00"), ...every2h }), 1320);
+  assert.equal(activeDailySlot({ nowMs: IST("2026-12-03T23:00:00"), ...every2h }), null);
 });
 
 test("stow poll starts once an hour at :50 IST (default)", () => {

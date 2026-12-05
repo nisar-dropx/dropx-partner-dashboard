@@ -6,10 +6,12 @@ dashboard (Dark Store → IRT).
 
 | Alert | When (IST) | Sent when |
 |---|---|---|
-| Recon Status | 06:00 daily | always |
-| Action Needed | 06:30 daily | only if high-value pending ACKs exist |
-| IOL Ageing | 07:00 daily | always |
+| Recon Status | every 2h from 06:00 through 22:00 (until 23:00) | always (each slot) |
+| Action Needed | same slots as Recon | only if high-value pending ACKs exist |
+| IOL Ageing | same slots as Recon | always (each slot) |
 | Stow Pendency | poll hourly at :50 (sent by :05), 24/7 | every hour after the full 6-store fetch finishes, lists all shipments past SLA with units still pending, including ones already posted (STOW_REPEAT=0 = once per shipment) |
+
+Set `DAILY_REPEAT_INTERVAL_MIN=0` to restore once-per-day (Recon 06:00 / Action 06:30 / IOL 07:00).
 
 SLA: Frozen (FC `HCI3*`) 60 min. Everything else is treated as Dry Grocery: 4 h up to 1,500 units, +1 h per extra 650
 units, pro-rata. FNV cannot be identified from IRT data and is skipped. The clock starts at the shipment's `received_on`.
@@ -46,14 +48,17 @@ Useful: `Get-Content irt.log -Tail 40`, `state\health.json` (last run), `state\s
 
 ## Behaviour to know
 
+- Recon / Action / IOL share 2-hour slots (`DAILY_REPEAT_INTERVAL_MIN`, default 120) from `DAILY_FIRST_MIN` (06:00)
+  through the last slot at or before `DAILY_REPEAT_UNTIL_MIN` (23:00 → last send 22:00). Each slot has its own dedupe
+  key and `client_ref` (`…-0600`, `…-0800`, …). Action Needed still skips when there are no high-value ACKs.
 - After the first full data pull, any store whose shipment list (or other wanted part) failed waits 30 seconds
   (`PULL_RETRY_GAP_MS`) and is pulled again (up to `PULL_MAX_ATTEMPTS`, default 3 total tries including the first).
   Only then are cards built/sent. Incomplete stores still skip send for this tick; the next hourly / catch-up poll
   tries the pull again.
-- A daily alert is marked done only after WhatsApp accepted it. A plain WhatsApp send failure gets one in-tick retry
-  (`SEND_MAX_ATTEMPTS=2`, `SEND_RETRY_GAP_MS`); unconfirmed 504s are not retried in-tick. Failed daily sends are also
-  retried every 10 minutes (max 4 tries) while the 60-minute catch-up window is open; a 06:00 report is never sent at
-  09:00. Stow failures wait for the next hourly poll.
+- A daily alert is marked done only after WhatsApp accepted it (per slot). A plain WhatsApp send failure gets one
+  in-tick retry (`SEND_MAX_ATTEMPTS=2`, `SEND_RETRY_GAP_MS`); unconfirmed 504s are not retried in-tick. Failed daily
+  sends are also retried every 10 minutes (max 4 tries) while that slot’s 60-minute catch-up window is open. Stow
+  failures wait for the next hourly poll.
 
 - Report Bot `504 ... did not confirm the message in the group` means the card was written to WhatsApp but the bot never
   saw it confirmed, so it may already be in the group. The bot forgets the `client_ref` after that error, so a retry

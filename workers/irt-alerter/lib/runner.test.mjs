@@ -63,7 +63,9 @@ const clean = () =>
     shipments: [shipment({ receivedOn: "2026-12-02T10:00:00" })],
     alerts: { dMinus1: null, pendingAcks: { dmg: 0, short: 2, iog: 0, total: 2 }, items: [] },
   });
-const live = { live: true, stationMap, sendGapMs: 0 };
+// Most unit tests isolate one morning job; production default is every 2h (see live2h).
+const live = { live: true, stationMap, sendGapMs: 0, dailyRepeatIntervalMin: 0 };
+const live2h = { live: true, stationMap, sendGapMs: 0, dailyRepeatIntervalMin: 120 };
 
 // Stow rows for TCD4: an 800-unit Dry shipment that arrived 04:30, so its SLA is reached at 08:30.
 const stowRow = (stow, refId = "HCI2_TCD4_aaaa1111") => shipment({ refId, received: 800, stow, receivedOn: "2026-12-03T04:30:00" });
@@ -76,8 +78,8 @@ test("06:00 tick sends the recon alert once and marks it done", async () => {
   const r = await runTick({ nowMs: t, stores, state, deps, opts: live, log: () => {} });
   assert.deepEqual(r.sent, ["recon/TCD4"]);
   assert.equal(calls.sent[0].to, "grp-tcd4@g.us");
-  assert.equal(calls.sent[0].clientRef, "irt-recon-TCD4-2026-12-03");
-  assert.ok(state.jobsDone["2026-12-03|recon|TCD4"]);
+  assert.equal(calls.sent[0].clientRef, "irt-recon-TCD4-2026-12-03-0600");
+  assert.ok(state.jobsDone["2026-12-03|recon|TCD4|0600"]);
   assert.equal(calls.recorded[0].messageType, "irt_recon_status");
   assert.equal(calls.recorded[0].policyVersion, 3);
   assert.equal(calls.portal, 1);
@@ -86,6 +88,23 @@ test("06:00 tick sends the recon alert once and marks it done", async () => {
   const r2 = await runTick({ nowMs: t + 2 * 60_000, stores, state, deps, opts: live, log: () => {} });
   assert.equal(r2.ran, false);
   assert.equal(calls.scrape.length, 1);
+});
+
+test("2h repeat: 08:00 slot can send again after 06:00 is done", async () => {
+  const { deps, calls } = harness({ snapFor: clean });
+  const state = emptyState();
+  const r1 = await runTick({ nowMs: IST("2026-12-03T06:02:00"), stores, state, deps, opts: live2h, log: () => {} });
+  assert.ok(r1.sent.includes("recon/TCD4"));
+  assert.ok(r1.sent.includes("action/TCD4"));
+  assert.ok(r1.sent.includes("iol/TCD4"));
+  assert.ok(state.jobsDone["2026-12-03|recon|TCD4|0600"]);
+  assert.equal(calls.sent.find((m) => m.clientRef.includes("recon")).clientRef, "irt-recon-TCD4-2026-12-03-0600");
+
+  const r2 = await runTick({ nowMs: IST("2026-12-03T08:02:00"), stores, state, deps, opts: live2h, log: () => {} });
+  assert.ok(r2.sent.includes("recon/TCD4"));
+  assert.ok(state.jobsDone["2026-12-03|recon|TCD4|0800"]);
+  const reconRefs = calls.sent.filter((m) => m.clientRef.includes("recon")).map((m) => m.clientRef);
+  assert.deepEqual(reconRefs, ["irt-recon-TCD4-2026-12-03-0600", "irt-recon-TCD4-2026-12-03-0800"]);
 });
 
 test("storeNeedsPullRetry / mergeScrapeResult cover incomplete lists and store replacement", () => {
@@ -115,7 +134,7 @@ test("an incomplete pull is retried twice in-tick (30s gaps) then left for the n
   assert.equal(calls.scrape[1].stores.map((s) => s.code).join(","), "TCD4");
   assert.deepEqual(calls.sleeps.filter((ms) => ms === 30_000), [30_000, 30_000]);
   assert.ok(logs.some((m) => m.includes("giving up pull retries")));
-  assert.equal(state.jobsDone["2026-12-03|recon|TCD4"], undefined);
+  assert.equal(state.jobsDone["2026-12-03|recon|TCD4|0600"], undefined);
 });
 
 test("a pull that fails once then completes on retry sends the card and logs correctly", async () => {
@@ -138,8 +157,8 @@ test("a failed WhatsApp send gets one in-tick retry then is left for the next ca
   const r = await runTick({ nowMs: t, stores, state, deps, opts: live, log: (m) => logs.push(m) });
   assert.equal(r.sent.length, 0);
   assert.equal(r.failed.length, 1);
-  assert.equal(state.jobsDone["2026-12-03|recon|TCD4"], undefined);
-  assert.equal(state.jobAttempts["2026-12-03|recon|TCD4"].n, 1);
+  assert.equal(state.jobsDone["2026-12-03|recon|TCD4|0600"], undefined);
+  assert.equal(state.jobAttempts["2026-12-03|recon|TCD4|0600"].n, 1);
   assert.equal(calls.sendTries, 2); // first send + one retry
   assert.deepEqual(calls.sleeps.filter((ms) => ms === 30_000), [30_000]);
   assert.ok(logs.some((m) => m.includes("giving up after 2 send attempt(s)")));
@@ -160,7 +179,7 @@ test("a send that fails once then succeeds on the single in-tick retry is marked
   const r = await runTick({ nowMs: IST("2026-12-03T06:02:00"), stores, state, deps, opts: live, log: (m) => logs.push(m) });
   assert.deepEqual(r.sent, ["recon/TCD4"]);
   assert.equal(r.failed.length, 0);
-  assert.ok(state.jobsDone["2026-12-03|recon|TCD4"]);
+  assert.ok(state.jobsDone["2026-12-03|recon|TCD4|0600"]);
   assert.equal(calls.sendTries, 2);
   assert.deepEqual(calls.sleeps.filter((ms) => ms === 30_000), [30_000]);
   assert.ok(logs.some((m) => m.includes("retry 2/2")));
@@ -171,7 +190,7 @@ test("an unconfirmed send is labelled and gets only one more try, so the card ca
   const unconfirmed = Object.assign(new Error("WhatsApp send failed (504): did not confirm the message in the group"), { unconfirmed: true });
   const { deps } = harness({ snapFor: clean, sendError: unconfirmed });
   const state = emptyState();
-  const key = "2026-12-03|recon|TCD4";
+  const key = "2026-12-03|recon|TCD4|0600";
   const t = IST("2026-12-03T06:02:00");
 
   const first = await runTick({ nowMs: t, stores, state, deps, opts: live, log: () => {} });
@@ -193,7 +212,7 @@ test("a plain failure keeps the full retry allowance (4 tries)", async () => {
   const noAcks = () => snapshot({ shipments: [shipment({ receivedOn: "2026-12-02T10:00:00" })] });
   const { deps } = harness({ snapFor: noAcks, sendError: "worker 503" });
   const state = emptyState();
-  const key = "2026-12-03|recon|TCD4";
+  const key = "2026-12-03|recon|TCD4|0600";
   const t = IST("2026-12-03T06:02:00");
   await runTick({ nowMs: t, stores, state, deps, opts: live, log: () => {} });
   assert.equal(state.jobAttempts[key].unconfirmed, undefined);
@@ -212,7 +231,7 @@ test("action job: skipped (and marked done) when there are no pending ACKs", asy
   const r = await runTick({ nowMs: IST("2026-12-03T06:31:00"), stores, state, deps, opts: { ...live, job: "action" }, log: () => {} });
   assert.equal(calls.sent.length, 0);
   assert.equal(r.skipped.length, 1);
-  assert.equal(state.jobsDone["2026-12-03|action|TCD4"].outcome, "skipped");
+  assert.equal(state.jobsDone["2026-12-03|action|TCD4|0630"].outcome, "skipped");
 });
 
 test("muted by policy: nothing is sent and the job is closed", async () => {
@@ -220,13 +239,13 @@ test("muted by policy: nothing is sent and the job is closed", async () => {
   const state = emptyState();
   await runTick({ nowMs: IST("2026-12-03T06:02:00"), stores, state, deps, opts: live, log: () => {} });
   assert.equal(calls.sent.length, 0);
-  assert.equal(state.jobsDone["2026-12-03|recon|TCD4"].outcome, "policy");
+  assert.equal(state.jobsDone["2026-12-03|recon|TCD4|0600"].outcome, "policy");
 });
 
 test("safe mode (not live): renders previews, sends nothing, writes no dedupe state", async () => {
   const { deps, calls } = harness({ snapFor: clean });
   const state = emptyState();
-  await runTick({ nowMs: IST("2026-12-03T06:02:00"), stores, state, deps, opts: { live: false, stationMap }, log: () => {} });
+  await runTick({ nowMs: IST("2026-12-03T06:02:00"), stores, state, deps, opts: { live: false, stationMap, dailyRepeatIntervalMin: 0 }, log: () => {} });
   assert.equal(calls.sent.length, 0);
   assert.deepEqual(calls.previews, ["TCD4-recon.png"]);
   assert.deepEqual(state.jobsDone, {});
@@ -428,7 +447,7 @@ test("a render failure on one store does not stop the others and the job stays r
   const r = await runTick({ nowMs: IST("2026-12-03T06:02:00"), stores: two, state, deps, opts: { ...live, stationMap: { TCD4: "a@g.us", TTA5: "b@g.us" } }, log: () => {} });
   assert.equal(calls.sent.length, 1);
   assert.equal(r.failed.length, 1);
-  assert.equal(state.jobsDone["2026-12-03|recon|TCD4"], undefined);
+  assert.equal(state.jobsDone["2026-12-03|recon|TCD4|0600"], undefined);
 });
 
 test("TESTING_GROUP_JID routes every store to the testing group but still writes dedupe state", async () => {
@@ -437,7 +456,7 @@ test("TESTING_GROUP_JID routes every store to the testing group but still writes
   const r = await runTick({ nowMs: IST("2026-12-03T06:02:00"), stores, state, deps, opts: { ...live, stationMap: {}, routeOverride: "120363429732355530@g.us" }, log: () => {} });
   assert.deepEqual(r.sent, ["recon/TCD4"]);
   assert.equal(calls.sent[0].to, "120363429732355530@g.us");
-  assert.ok(state.jobsDone["2026-12-03|recon|TCD4"]);
+  assert.ok(state.jobsDone["2026-12-03|recon|TCD4|0600"]);
 });
 
 test("--group test sends use a fresh client_ref each time (the bot ignores repeated refs); live sends keep a stable one", async () => {
@@ -451,7 +470,7 @@ test("--group test sends use a fresh client_ref each time (the bot ignores repea
   assert.match(calls.sent[0].clientRef, /^[A-Za-z0-9_-]{8,64}$/);
   const real = harness({ snapFor: clean });
   await runTick({ nowMs: IST("2026-12-03T06:02:00"), stores, state: emptyState(), deps: real.deps, opts: live, log: () => {} });
-  assert.equal(real.calls.sent[0].clientRef, "irt-recon-TCD4-2026-12-03");
+  assert.equal(real.calls.sent[0].clientRef, "irt-recon-TCD4-2026-12-03-0600");
 });
 
 test("catch-up stow poll at :02 and next scheduled poll at :50 use distinct client_refs", async () => {
