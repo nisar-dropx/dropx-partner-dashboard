@@ -138,7 +138,8 @@ export function buildWorkforcePayoutPublicationSnapshot(
       production_breakdown: row.productionBreakdown,
       incentive_breakdown: row.incentiveBreakdown ?? [],
       additional_payment_breakdown: row.additionalPaymentBreakdown ?? [],
-      deduction_breakdown: row.deductionBreakdown,
+      // Remarks and display details must not change a financial snapshot/hash.
+      deduction_breakdown: row.deductionBreakdown.map(({ details: _details, ...line }) => line),
       daily_breakdown: row.dailyBreakdown,
       pan_aadhaar_status: row.panAadhaarStatus
     }

@@ -1790,7 +1790,7 @@ export async function loadWorkforcePayoutRows(
       .order("id");
     let deductionQuery = supabaseAdmin
       .from("workforce_payout_deduction_values")
-      .select("id,deduction_head_id,workforce_id,station_id,head_code_snapshot,head_name_snapshot,amount")
+      .select("id,deduction_head_id,workforce_id,station_id,head_code_snapshot,head_name_snapshot,amount,effective_from,effective_to,import_metadata")
       .eq("company_id", companyId)
       .eq("effective_from", fromDate)
       .eq("effective_to", toDate)

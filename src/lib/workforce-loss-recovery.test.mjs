@@ -136,3 +136,12 @@ test("display combines advances and loss TIDs while preserving individual eviden
  assert.equal(display.lossTotal,30);assert.equal(display.losses.length,2);
  assert.deepEqual(display.other.map(x=>x.code),["TDS"]);assert.equal(JSON.stringify(lines),before);
 });
+
+
+test("other deductions group by head with separate expandable amounts and remarks",async()=>{
+ const {groupWorkforceDeductionDisplay}=await import("./workforce-loss-recovery.ts");
+ const lines=[{code:"OTHER",label:"Other Deduction",amount:100,details:[{id:"1",label:"Entry one",amount:100,remark:"First upload"}]},{code:"OTHER",label:"Other Deduction",amount:200,details:[{id:"2",label:"Entry two",amount:200,remark:"Second upload"}]},{code:"TDS",label:"TDS Deduction",amount:3}];
+ const before=JSON.stringify(lines),groups=groupWorkforceDeductionDisplay(lines).otherGroups;
+ assert.equal(groups.length,2);assert.equal(groups[0].amount,300);assert.deepEqual(groups[0].details.map(d=>d.remark),["First upload","Second upload"]);
+ assert.deepEqual(groups[1].details,[{label:"TDS Deduction",amount:3}]);assert.equal(JSON.stringify(lines),before);
+});

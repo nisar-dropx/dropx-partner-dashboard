@@ -141,3 +141,11 @@ test("adjustment-only payouts keep their canonical fallback deduction context", 
     fallback
   );
 });
+
+
+test("manual deduction exposes its saved remark and date range without changing the amount",()=>{
+ const value={id:"saved",deduction_head_id:"damage-id",workforce_id:"w",station_id:"s",head_code_snapshot:"DAMAGE",head_name_snapshot:"Other Deduction",amount:250,effective_from:"2026-11-01",effective_to:"2026-11-30",import_metadata:{remark:"Lost parcel recovery\nConfirmed by station"}};
+ const before=JSON.stringify(value),lines=workforcePayoutDeductionLines(0,[],{},[value],{includeAutomaticDeductions:false});
+ assert.equal(lines[0].amount,250);assert.equal(lines[0].details[0].remark,value.import_metadata.remark);
+ assert.equal(lines[0].details[0].effectiveFrom,"2026-11-01");assert.equal(lines[0].details[0].effectiveTo,"2026-11-30");assert.equal(JSON.stringify(value),before);
+});

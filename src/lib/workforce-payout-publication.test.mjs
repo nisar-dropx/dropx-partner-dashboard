@@ -296,3 +296,11 @@ test("automatic deduction inputs are ordered before they enter the signed row sn
     "An unchanged payout must not fail row-fingerprint validation because Postgres returned deduction heads in a different order."
   );
 });
+
+
+test("deduction remarks and expansion metadata do not change financial publication hashes",()=>{
+ const line={code:"OTHER",label:"Other Deduction",amount:250};
+ const base=row({deductions:250,deductionBreakdown:[line],netAmount:-250});
+ const detailed={...base,deductionBreakdown:[{...line,details:[{id:"input",label:"Other Deduction",amount:250,remark:"User upload remark",effectiveFrom:"2026-11-01",effectiveTo:"2026-11-30"}]}]};
+ assert.deepEqual(buildClientSnapshot(base,"2026-11-01","2026-11-30","hash"),buildClientSnapshot(detailed,"2026-11-01","2026-11-30","hash"));
+});

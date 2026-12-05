@@ -8,6 +8,7 @@
  * stays due for a later eligible month.
  */
 
+import type { WorkforceDeductionDetail } from "./workforce-deductions.ts";
 export const LOSS_RECOVERY_CODE = "LOSS_RECOVERY";
 
 export type WorkforceLossRecoveryLine = {
@@ -103,11 +104,20 @@ export function workforceDeductionDisplayHead(item: { code: string; label: strin
   return { code: item.code, label: item.label };
 }
 
-export function groupWorkforceDeductionDisplay<T extends { code: string; label: string; amount: number; recoveryKey?: string }>(items: T[]) {
+export function groupWorkforceDeductionDisplay<T extends { code: string; label: string; amount: number; recoveryKey?: string; details?: WorkforceDeductionDetail[] }>(items: T[]) {
   const losses = items.filter(item => workforceDeductionDisplayHead(item).code === "SHIPMENT_LOSS" && item.amount !== 0);
   const advances = items.filter(item => workforceDeductionDisplayHead(item).code === "ADVANCE" && item.amount !== 0);
+  const other = items.filter(item => !["SHIPMENT_LOSS", "ADVANCE"].includes(workforceDeductionDisplayHead(item).code) && item.amount !== 0);
+  const grouped = new Map<string, { code: string; label: string; amount: number; details: WorkforceDeductionDetail[] }>();
+  for (const item of other) {
+    const group = grouped.get(item.code) ?? { code: item.code, label: item.label, amount: 0, details: [] };
+    group.amount = rounded(group.amount + item.amount);
+    group.details.push(...(item.details?.length ? item.details : [{ label: item.label, amount: item.amount }]));
+    grouped.set(item.code, group);
+  }
   return {
-    other: items.filter(item => !["SHIPMENT_LOSS", "ADVANCE"].includes(workforceDeductionDisplayHead(item).code) && item.amount !== 0),
+    other,
+    otherGroups: [...grouped.values()],
     advances,
     advanceTotal: rounded(advances.reduce((total, item) => total + item.amount, 0)),
     losses,

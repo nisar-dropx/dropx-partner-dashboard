@@ -17,7 +17,8 @@ export type DeductionWorkerContext = {
 };
 
 /** recoveryKey marks an Ops loss recovery line (month|case|ref), so a published payout proves it was deducted. */
-export type AutomaticDeductionLine = { code: string; label: string; amount: number; recoveryKey?: string };
+export type WorkforceDeductionDetail = { id?: string; label: string; amount: number; effectiveFrom?: string; effectiveTo?: string; remark?: string };
+export type AutomaticDeductionLine = { code: string; label: string; amount: number; recoveryKey?: string; details?: WorkforceDeductionDetail[] };
 
 function roundCurrency(value: number) {
   return Math.round((value + Number.EPSILON) * 100) / 100;

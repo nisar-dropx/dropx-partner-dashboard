@@ -1440,3 +1440,11 @@ and `20261203155939_vehicle_only_split_review_guard.sql` (the additional source-
 check inside the split-work save).
 `verify:adhoc-da` checks both operation orders, retry, unchanged historical rows,
 restricted function access and the existing payout calculations.
+
+
+Deduction breakup disclosures group the current saved inputs by head, including
+Other Deduction, with each input amount, effective dates and its saved import
+remark. Missing remarks remain explicitly unavailable. Historical replacements
+are not counted as extra deductions. Presentation details are excluded from the
+financial publication snapshot/hash; existing money, recovery keys and export
+columns are unchanged.

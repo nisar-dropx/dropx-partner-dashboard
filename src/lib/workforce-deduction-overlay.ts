@@ -13,6 +13,9 @@ export type WorkforcePayoutDeductionValue = {
   head_code_snapshot: string;
   head_name_snapshot: string;
   amount: number | string;
+  effective_from?: string;
+  effective_to?: string;
+  import_metadata?: { remark?: string | null } | null;
 };
 
 export type WorkforcePayoutDeductionOptions = {
@@ -61,7 +64,15 @@ export function workforcePayoutDeductionLines(
     return {
       code: String(value.head_code_snapshot || head?.code || "DEDUCTION"),
       label: String(value.head_name_snapshot || head?.name || value.head_code_snapshot || "Deduction"),
-      amount: rounded(Math.max(0, Number(value.amount) || 0))
+      amount: rounded(Math.max(0, Number(value.amount) || 0)),
+      ...(value.effective_from || value.import_metadata ? { details: [{
+        id: value.id,
+        label: String(value.head_name_snapshot || head?.name || value.head_code_snapshot || "Deduction"),
+        amount: rounded(Math.max(0, Number(value.amount) || 0)),
+        effectiveFrom: value.effective_from,
+        effectiveTo: value.effective_to,
+        remark: String(value.import_metadata?.remark ?? "")
+      }] } : {})
     } satisfies AutomaticDeductionLine;
   });
   return [...automatic, ...manual];

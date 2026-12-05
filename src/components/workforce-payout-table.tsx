@@ -6,6 +6,7 @@ import { DEFAULT_PAYOUT_DISPUTE_HOURS, MAX_PAYOUT_DISPUTE_HOURS, PAYOUT_DISPUTE_
 
 
 import { groupWorkforceDeductionDisplay } from "@/lib/workforce-loss-recovery";
+import type { WorkforceDeductionDetail } from "@/lib/workforce-deductions";
 import { isKilometreField, routePendingLabel, type DailyRouteFuel } from "@/lib/workforce-route-distance";
 import { ChevronDown, Search } from "lucide-react";
 import { useDeferredValue, useEffect, useMemo, useRef, useState, type ReactElement, type ReactNode } from "react";
@@ -149,7 +150,7 @@ export type WorkforcePayoutRow = {
   paymentSummary?: WorkforcePayoutPaymentSummary;
   paymentSourceIdentity?: WorkforcePayoutSourceIdentity;
   paymentSourceIdentities?: WorkforcePayoutSourceIdentity[];
-  baseAmount: number; additions: number; grossPayment: number; deductions: number; deductionBreakdown: Array<{ code: string; label: string; amount: number; recoveryKey?: string }>; panAadhaarStatus: "LINKED" | "NOT LINKED" | ""; netAmount: number; status: string;
+  baseAmount: number; additions: number; grossPayment: number; deductions: number; deductionBreakdown: Array<{ code: string; label: string; amount: number; recoveryKey?: string; details?: WorkforceDeductionDetail[] }>; panAadhaarStatus: "LINKED" | "NOT LINKED" | ""; netAmount: number; status: string;
 };
 
 export type WorkforcePayoutMappingUnlock = {
@@ -1396,7 +1397,18 @@ export function WorkforcePayoutTable({ audience = "workforce", banks = [], canDe
                             <caption className="sr-only">Deduction-head totals for {row.name}</caption>
                             <thead><tr><th scope="col">Deduction</th><th className="payout-money" scope="col">Total</th></tr></thead>
                             <tbody>
-                              {deductionDisplay.other.map((item) => <tr key={item.code}><td><strong>{item.label}</strong></td><td className="negative payout-money"><strong>- {money(item.amount)}</strong></td></tr>)}
+                              {deductionDisplay.otherGroups.map((item) => <tr key={item.code}>
+                                <td><details><summary><strong>{item.label}</strong> · {item.details.length} entr{item.details.length === 1 ? "y" : "ies"} · Expand details</summary>
+                                  <ReportTable aria-label={`${item.label} breakdown`}><thead><tr><th>Deduction / period</th><th>Saved remarks</th><th>Amount</th></tr></thead><tbody>
+                                    {item.details.map((detail, index) => <tr key={detail.id || `${item.code}-${index}`}>
+                                      <td>{detail.label}{detail.effectiveFrom ? <small className="subtle"> · {dateLabel(detail.effectiveFrom)}{detail.effectiveTo ? ` – ${dateLabel(detail.effectiveTo)}` : ""}</small> : null}</td>
+                                      <td style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{detail.remark || "No saved remark"}</td>
+                                      <td className="negative payout-money">− {money(detail.amount)}</td>
+                                    </tr>)}
+                                  </tbody></ReportTable>
+                                </details></td>
+                                <td className="negative payout-money"><strong>− {money(item.amount)}</strong></td>
+                              </tr>)}
                               {deductionDisplay.advances.length ? <tr>
                                 <td><details><summary><strong>Advance</strong> · {deductionDisplay.advances.length} deduction{deductionDisplay.advances.length === 1 ? "" : "s"} · Expand details</summary>
                                   <ReportTable aria-label="Advance deduction breakdown"><thead><tr><th>Advance / reference</th><th>Deducted</th></tr></thead><tbody>
