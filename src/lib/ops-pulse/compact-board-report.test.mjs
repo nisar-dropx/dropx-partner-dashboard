@@ -6,7 +6,7 @@ import { regionForStation, stationsInRegion, isAmazonEdspBoardStation } from './
 
 const station = (code, rows) => ({ stationCode: code, board: normalizeBoard({ daDsr: rows }), hasSnapshot: true });
 const da = (name, delivered, failed, rejected, oor) => ({ driverId:name, driverName:name, delivered, failed, rejected, oor, total:delivered+failed+rejected+oor });
-const stations = [station('KLZA',[da('A',90,5,2,3),da('B',0,2,0,8)]),station('GDRD',[da('C',1,0,0,9)])];
+const stations = [station('KLZA',[da('A',90,5,2,3),da('B',0,2,0,8)]),station('XAPI',[da('C',1,0,0,9)])];
 test('Sambalpur remains in the OD and CG presentation filter without extending EDSP eligibility', () => {
  assert.equal(regionForStation('HBSC'),'ODCG');
  assert(stationsInRegion('ODCG').includes('HBSC'));
@@ -14,11 +14,11 @@ test('Sambalpur remains in the OD and CG presentation filter without extending E
  assert.deepEqual(filterBoardStations([station('HBSC',[]),...stations],{stations:[],clusters:[],regions:['ODCG']},[]).map(s=>s.stationCode),['HBSC']);
 });
 test('station, cluster and region multi-selects intersect and never add records outside the payload',()=>{
- const clusters=[{value:'clm',label:'Manager',stations:['KLZA','GDRD','UNAUTHORISED']}];
+ const clusters=[{value:'clm',label:'Manager',stations:['KLZA','XAPI','UNAUTHORISED']}];
  assert.deepEqual(filterBoardStations(stations,{stations:[],clusters:['clm'],regions:['KL']},clusters).map(s=>s.stationCode),['KLZA']);
- assert.equal(filterBoardStations(stations,{stations:['GDRD'],clusters:['clm'],regions:['KL']},clusters).length,0);
+ assert.equal(filterBoardStations(stations,{stations:['XAPI'],clusters:['clm'],regions:['KL']},clusters).length,0);
  assert.equal(filterBoardStations(stations,{stations:[],clusters:['unknown'],regions:[]},clusters).length,0);
- assert.equal(filterBoardStations(stations,{stations:['KLZA','GDRD'],clusters:[],regions:['KL','AP']},clusters).length,2);
+ assert.equal(filterBoardStations(stations,{stations:['KLZA','XAPI'],clusters:[],regions:['KL','AP']},clusters).length,2);
 });
 test('summary keeps delivery failures and rejections separate without an attempted aggregate',()=>{
  const all=boardDeliverySummary(stations);

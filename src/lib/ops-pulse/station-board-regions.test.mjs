@@ -8,7 +8,7 @@ import {
 test("Amazon EDSP board stations match Station Reports.xlsm operating codes", () => {
   for (const code of [
     "KTUB",
-    "GDRD",
+    "XAPI",
     "JGBA",
     "XAPL",
     "RPRN",
@@ -24,4 +24,9 @@ test("AWEZ and ERSE are excluded from Cortex Amazon EDSP board stations", () => 
   assert.equal(isAmazonEdspBoardStation("ERSE"), false);
   assert.equal(isAmazonEdspBoardStation("awez"), false);
   assert.equal(isAmazonEdspBoardStation(""), false);
+});
+
+
+test("removed AP stations are excluded from EDSP board eligibility",()=>{
+ for(const code of ["NLRE","NLRC","GDRD"])assert.equal(isAmazonEdspBoardStation(code),false);
 });
