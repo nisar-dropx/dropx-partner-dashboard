@@ -6,6 +6,33 @@ const now=Date.parse('2026-11-14T23:00:00+05:30');
 const row={stationCode:'JUGF',trackingId:'T1',shipmentValue:5000,state:'HELD',driverId:'',driverName:'',edd:'2026-11-20'};
 const scan=(state,day,time='10:00')=>({state,time:`2026-11-${String(day).padStart(2,'0')}T${time}:00+05:30`,source:'JUGF',destination:'CUSTOMER_ADDRESS'});
 const evidence=(history,state='HELD')=>({stationCode:'JUGF',trackingId:'T1',state,history,checkedAt:new Date(now).toISOString(),updatedAt:null,product:''});
+test('TLPB 375307604535 middle-mile handover is not held stock on 5 December',()=>{
+ const shipment={...row,stationCode:'TLPB',trackingId:'375307604535',shipmentValue:9490,state:'STATUS_UNVERIFIED'};
+ const history=[
+  {state:'INDUCTED',time:'2026-11-17T03:00:44.269Z',source:'TLPB',destination:'CUSTOMER_ADDRESS_1'},
+  {state:'IN_TRANSIT',time:'2026-11-17T04:36:38.998Z',source:'TLPB',destination:'CUSTOMER_ADDRESS_1'},
+  {state:'DELIVERY_REJECTED',time:'2026-11-17T08:38:18.202Z',source:'TLPB',destination:'CUSTOMER_ADDRESS_1',reasonCode:'NO_ITEMS_DELIVERED'},
+  {state:'RECEIVED',time:'2026-11-17T09:55:36.224Z',source:'TLPB',destination:'MIDDLE_MILE_NODE',reasonCode:'TO_MIDDLE_MILE'}
+ ];
+ const proof={...evidence(history,'RECEIVED'),stationCode:'TLPB',trackingId:shipment.trackingId,updatedAt:history.at(-1).time};
+ assert.equal(evaluateException(shipment,proof,Date.parse('2026-12-05T05:00:00Z')),null);
+});
+test('return handover resets prior attempts, but later reinduction can become stalled again',()=>{
+ const old=[8,9,10].map(d=>scan('DELIVERY_FAILED',d));
+ const handover={...scan('RECEIVED',11),reasonCode:'TO_MIDDLE_MILE',destination:'MIDDLE_MILE_NODE'};
+ assert.equal(highValueException(row,evidence([...old,handover],'RECEIVED'),now),null);
+ assert.equal(highValueException(row,evidence([...old,handover,scan('INDUCTED',14)]),now),null);
+ assert.equal(highValueException(row,evidence([...old,{...handover,time:scan('RECEIVED',10,'11:00').time},scan('INDUCTED',11)]),now).kind,'stalled');
+});
+test('ordinary receipts and pending FC returns still alert; explicit onward transit does not',()=>{
+ const inducted=scan('INDUCTED',5);
+ for(const event of [scan('RECEIVED',10),{...scan('RECEIVED',10),destination:'MIDDLE_MILE_NODE'},scan('READY_FOR_FC_RETURN',10)]) {
+  assert.equal(highValueException(row,evidence([inducted,event],event.state),now).kind,'stalled');
+ }
+ for(const state of ['IN_TRANSIT_DS_TO_FC','DEPARTED_FOR_FC','IN_TRANSIT_DS_TO_DS']) {
+  assert.equal(highValueException(row,evidence([inducted,...[8,9,10].map(d=>scan('DELIVERY_FAILED',d))],state),now),null);
+ }
+});
 test('old induction alone does not flag a shipment that is actively moving today',()=>{
  const e=evidence([scan('INDUCTED',10),scan('IN_TRANSIT',14)],'IN_TRANSIT');
  assert.equal(highValueException(row,e,now),null);

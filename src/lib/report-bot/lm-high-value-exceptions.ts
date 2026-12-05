@@ -5,18 +5,25 @@ const day=(at:number)=>new Date(at+19800000).toISOString().slice(0,10);
 const stamp=(v:string|null|undefined)=>v?Date.parse(/[zZ]$|[+-]\d\d:?\d\d$/.test(v)?v:v.replace(' ','T')+'+05:30'):NaN;
 export const highValueClosed=(state:string)=>['DELIVERED','CASH_AT_STATION','CASH_IN_ASSOCIATE','RETURNED_TO_FC','RETURN_RECEIVED_AT_FC','RETURNED_TO_SELLER'].includes(state.toUpperCase());
 const customerDestination=(value:string|null|undefined)=>/^CUSTOMER_ADDRESS(?:_\d+)?$/.test(value||'');
+const onwardState=(state:string)=>['IN_TRANSIT_DS_TO_FC','DEPARTED_FOR_FC','IN_TRANSIT_DS_TO_DS'].includes(state.toUpperCase());
+/** SCC records the middle-mile handover as RECEIVED / TO_MIDDLE_MILE.
+ * It is return-network receipt, not stock received for customer delivery. */
+const onwardHandover=(h:ShipmentScan,station:string)=>h.source===station&&Boolean(h.destination)&&h.destination!==station&&!customerDestination(h.destination)&&(
+ ['DEPARTED','IN_TRANSIT'].includes(h.state)||onwardState(h.state)||
+ h.state==='RECEIVED'&&h.reasonCode==='TO_MIDDLE_MILE'&&h.destination==='MIDDLE_MILE_NODE'
+);
 const deliveryActivity=(h:ShipmentScan)=>(['IN_TRANSIT_TO_CUSTOMER','ON_ROAD_WITH_DELIVERY_ASSOCIATE','DELIVERY_FAILED','DELIVERY_ATTEMPTED','UNDELIVERABLE','REJECTED','DELIVERY_REJECTED'].includes(h.state)||['IN_TRANSIT','DEPARTED'].includes(h.state)&&customerDestination(h.destination))&&(!h.destination||customerDestination(h.destination));
 const outsideArea=(reason:string|null|undefined)=>/^(OUT_OF_DELIVERY_AREA|OUTSIDE_DELIVERY_AREA|OUT_OF_SERVICE_AREA|OUTSIDE_SERVICE_AREA|OUT_OF_COVERAGE_AREA|UNSERVICEABLE_AREA|WRONG_NODE|WRONG_PLANNED_STATION_FC_RETURN|WRONG_STATION_SAME_CITY_FC_RETURN)$/.test(reason||'');
 export function highValueMoney(value:number){return '₹'+value.toLocaleString('en-IN',{minimumFractionDigits:2,maximumFractionDigits:2});}
 export function highValueException(row:HighValueRow,evidence:HighValueEvidence,now:number,minimumDays=5,threshold=5000){
- if(row.trackingId!==evidence.trackingId||row.stationCode!==evidence.stationCode||!Number.isFinite(row.shipmentValue)||row.shipmentValue!<threshold||highValueClosed(evidence.state))return null;
+ if(row.trackingId!==evidence.trackingId||row.stationCode!==evidence.stationCode||!Number.isFinite(row.shipmentValue)||row.shipmentValue!<threshold||highValueClosed(evidence.state)||onwardState(evidence.state))return null;
  const history=[...new Map(evidence.history.filter(h=>Number.isFinite(stamp(h.time))&&stamp(h.time)<=now).map(h=>[h.state+':'+h.time,h])).values()].sort((a,b)=>stamp(a.time)-stamp(b.time));
- // A return must actually have left this station toward FC; READY_FOR_FC_RETURN,
- // rejected, attempted, or a fresh outward delivery scan does not close the case.
+ // READY_FOR_FC_RETURN, rejection and customer dispatch alone do not close
+ // the case. Confirmed onward movement must not be called station-held.
  const last=history.at(-1);
- if(last&&['DEPARTED','IN_TRANSIT'].includes(last.state)&&last.source===row.stationCode&&last.destination&&last.destination!==row.stationCode&&/FC|FULFILLMENT_CENTER|RETURN_CENTER/.test(last.destination)&&['DEPARTED','IN_TRANSIT'].includes(evidence.state))return null;
+ if(last&&onwardHandover(last,row.stationCode)&&last.state===evidence.state&&(!evidence.updatedAt||Math.abs(stamp(last.time)-stamp(evidence.updatedAt))<1000))return null;
  // Restart evidence after a completed delivery or a handover away from this station.
- const boundary=history.filter(h=>highValueClosed(h.state)||(h.source===row.stationCode&&['DEPARTED','IN_TRANSIT'].includes(h.state)&&h.destination&&!customerDestination(h.destination)&&h.destination!==row.stationCode)).at(-1);
+ const boundary=history.filter(h=>highValueClosed(h.state)||onwardHandover(h,row.stationCode)).at(-1);
  const local=history.filter(h=>(!boundary||stamp(h.time)>stamp(boundary.time))&&(!h.source||h.source===row.stationCode||h.destination===row.stationCode));
  const latestReason=(evidence.reasonCode&&evidence.reasonCode!=='NONE'?evidence.reasonCode:null)||local.filter(h=>h.reasonCode&&h.reasonCode!=='NONE').at(-1)?.reasonCode;
  // A known service-area exception is handled through the normal undeliverable workflow.

@@ -19,7 +19,7 @@ export async function highValueOutputs(codes:string[],day:string,slot:string,reg
  const rows=[];
  for(const row of candidates){
   const location=context.locations.get(row.stationCode);if(!location)throw new Error('Missing high-value source location');
-  const key=`high-value:v1:${row.trackingId}:${row.state}:${row.lastUpdatedAt||slot}`;
+  const key=`high-value:v2:${row.trackingId}:${row.state}:${row.lastUpdatedAt||slot}`;
   let evidence=await codCacheGet<HighValueEvidence>(context.company,location,day,key);
   if(!evidence){
    evidence=await context.runtime.external(async()=>{
@@ -33,7 +33,9 @@ export async function highValueOutputs(codes:string[],day:string,slot:string,reg
     // Customer names and addresses are deliberately omitted from cache and reports.
     return {trackingId:r.trackingId,stationCode:r.stationCode,state:r.packageStatus,checkedAt:new Date().toISOString(),updatedAt:r.lastUpdatedTime||null,reasonCode:r.reasonCode||null,product:String(r.itemDescription||'').slice(0,100),history:r.history.map((h:any)=>({state:String(h.state),time:h.time,source:h.source,destination:h.destination,reasonCode:h.reasonCode}))} satisfies HighValueEvidence;
    });
-   await codCachePut(context.company,location,day,key,evidence,row.lastUpdatedAt?1440:5);
+   // An unchanged retained board row does not prove unchanged live movement.
+   // Share evidence within this run/retry window, never for the entire day.
+   await codCachePut(context.company,location,day,key,evidence,5);
   }
   const exception=highValueException(row,evidence,Date.now(),context.minimumDays||5,threshold);
   if(exception)rows.push(exception);
