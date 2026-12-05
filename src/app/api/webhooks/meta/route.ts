@@ -80,10 +80,8 @@ export async function GET(request: NextRequest) {
 export async function POST(request: NextRequest) {
   const companyId = webhookCompanyId(request);
   if (!companyId) {
-    return Response.json(
-      { received: false, error: "Webhook company is missing. Use the company-specific webhook URL." },
-      { status: 400 }
-    );
+    // Return 200 so Meta stops retrying — the payload is unroutable without a company context.
+    return Response.json({ received: true, skipped: "no_company" }, { status: 200 });
   }
   const forwardedRequest = request.clone();
   const payload = await request.json().catch(() => null);
@@ -106,17 +104,13 @@ export async function POST(request: NextRequest) {
 
   if (payload?.object === "page") {
     const result = await saveFacebookPageMessages(payload as MetaPageWebhookPayload, companyId);
-    console.log("Meta page webhook processed", JSON.stringify(result));
     return Response.json({ received: true, ...result });
   }
 
   if (payload?.object === "instagram") {
     const result = await saveInstagramMessages(payload as MetaPageWebhookPayload, companyId);
-    console.log("Meta instagram webhook processed", JSON.stringify(result));
     return Response.json({ received: true, ...result });
   }
-
-  console.log("Meta webhook received", JSON.stringify(payload));
   return Response.json({ received: true });
 }
 
