@@ -1470,3 +1470,18 @@ bank-creation database checks are unchanged. Resolve a broader instruction from
 its history entry; refreshing the worksheet does not change its saved period.
 Regression: `payout-overlapping-processing.test.mjs` and the payment-history/bank
 flow tests. This is a read/display change; no existing bank instruction is edited.
+
+Manual-editor and bulk-upload attendance corrections are permitted during bank
+processing for all months. The shared source guard retains its worker/company
+locks, and still blocks other input types, mapping and publication changes. An
+existing bank instruction remains frozen; attendance corrections only change
+live inputs and their audited versions/dependency freshness.
+
+The November exclusion permits new attendance import batches from the recorded
+`new_edits_from` cutoff. Reviewed attendance views and Worked ID validation use
+the saved input's source batch provenance, so untouched old uploads stay ignored.
+Reapplying the migration preserves the cutoff. Other months remain enabled;
+other exclusions are not silently removed. Apply
+`20261205083242_attendance_edits_during_processing.sql` individually. Regression:
+`verify-workforce-payout-bulk-import.mjs` runs the real importer before/after the
+processing exception and verifies exclusion provenance, retries and other guards.

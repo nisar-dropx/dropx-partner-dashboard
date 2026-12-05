@@ -791,4 +791,6 @@ assert.equal(Number((
 
 const {testRelativePayoutImport}=await import("./test-payout-relative-input-actions.mjs");
 await testRelativePayoutImport(db,{company,station,user,rows});
+const {testAttendanceProcessingEdits}=await import("./test-attendance-processing-edits.mjs");
+await testAttendanceProcessingEdits(db,{company,station,user,rows});
 console.log("Workforce payout bulk-import migration verification passed.");
