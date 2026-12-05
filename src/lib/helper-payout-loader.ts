@@ -49,7 +49,8 @@ export async function loadHelperPayoutRows(
   companyId: string,
   authorization: AuthorizationContext,
   fromDate: string,
-  toDate: string
+  toDate: string,
+  options: { includeRelativeActionBasis?: boolean; helperIds?: string[] } = {}
 ) {
   if (!supabaseAdmin) return { rows: [] as WorkforcePayoutRow[], error: "Database connection is not configured." };
 
@@ -118,7 +119,7 @@ export async function loadHelperPayoutRows(
   const allAllocations = (allocationsResult.data ?? []).filter((allocation: any) => allowedLocationIds.has(String(allocation.station_id)));
   const allocations = allAllocations.filter((allocation: any) => String(allocation.effective_from) <= toDate && (!allocation.effective_to || String(allocation.effective_to) >= fromDate));
   const allocatedHelperIds = [...new Set(allocations.map((allocation: any) => String(allocation.helper_id)).filter(Boolean))];
-  const helperIds = helperPayoutPopulationIds(currentHelpers, allocations);
+  const helperIds = options.helperIds ?? helperPayoutPopulationIds(currentHelpers, allocations);
   const paymentMethodIds = [...new Set(allAllocations.map((allocation: any) => String(allocation.payment_method_id)).filter(Boolean))];
 
   const attendanceFromDate = workforcePaymentMonthStart(fromDate);
@@ -204,7 +205,7 @@ export async function loadHelperPayoutRows(
     helperIds.length
       ? readAllRows(supabaseAdmin
         .from("helper_payout_deduction_values")
-        .select("id,deduction_head_id,helper_id,station_id,head_code_snapshot,head_name_snapshot,amount")
+        .select("id,deduction_head_id,helper_id,station_id,head_code_snapshot,head_name_snapshot,amount,effective_from,effective_to,source:helper_payout_import_rows!source_row_id(remark)")
         .eq("company_id", companyId)
         .in("helper_id", helperIds)
         .eq("effective_from", fromDate)
@@ -327,7 +328,8 @@ export async function loadHelperPayoutRows(
   const additionalValues = (additionalValuesResult.data ?? [])
     .filter((value: any) => allowedLocationIds.has(String(value.station_id))) as HelperAdditionalPaymentValue[];
   const deductionValues = (deductionValuesResult.data ?? [])
-    .filter((value: any) => allowedLocationIds.has(String(value.station_id))) as HelperPayoutDeductionValue[];
+    .filter((value: any) => allowedLocationIds.has(String(value.station_id)))
+    .map((value: any) => ({ ...value, import_metadata: { remark: value.source?.remark ?? null } })) as HelperPayoutDeductionValue[];
   const inputIdentity = (helperId: unknown, stationId: unknown) => `${String(helperId ?? "")}|${String(stationId ?? "")}`;
   const additionalValuesByIdentity = new Map<string, HelperAdditionalPaymentValue[]>();
   const deductionValuesByIdentity = new Map<string, HelperPayoutDeductionValue[]>();
@@ -441,7 +443,8 @@ export async function loadHelperPayoutRows(
             baseAmount: calculation.total,
             missing: calculation.missing || (needsAttendanceSource && !hasBiometricEnrolment && !aggregateAttendancePeriod),
             lines: sortByPaymentFieldOrder(
-              calculation.lines.map((line) => ({ code: line.code, label: line.label, componentType: "amount" as const, count: line.count, rate: line.rate, amount: line.amount, sortOrder: line.sortOrder })),
+              calculation.lines.map((line) => ({ code: line.code, label: line.label, componentType: "amount" as const, count: line.count, rate: line.rate, amount: line.amount, sortOrder: line.sortOrder,
+                ...(options.includeRelativeActionBasis ? { schedule: line.schedule } : {}) })),
               currentComponentOrder,
               (line) => normalizePaymentFieldCode(line.code)
             ),

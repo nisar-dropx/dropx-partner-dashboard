@@ -118,4 +118,17 @@ test("Helper workbook guidance exposes only supported input families", () => {
   assert.match(instructionText, /company Helper DROPX_ID/);
   assert.doesNotMatch(instructionText, /PRODUCTION_UNITS/);
   assert.doesNotMatch(instructionText, /PAYMENT_FIELD_VALUE/);
+  const actions = XLSX.utils.sheet_to_json(workbook.Sheets["Action Reference"], { header: 1 });
+  assert.deepEqual(actions.slice(1, 4).map(row => row[0]), ["REPLACE", "ADDITION", "REDUCTION"]);
+});
+
+test("Helper deduction breakups preserve the saved amount dates and remark", () => {
+  const result = calculateHelperPayoutAdjustments({ baseAmount: 1000, additionalFields: [], additionalValues: [], deductionHeads: [],
+    deductionValues: [{ id: "deduction", helper_id: "helper", station_id: "station", deduction_head_id: "head",
+      head_code_snapshot: "OTHER", head_name_snapshot: "Other Deduction", amount: 50,
+      effective_from: "2026-11-01", effective_to: "2026-11-30", import_metadata: { remark: "Uniform recovery" } }],
+    deductionContext: { categoryCode: "workers" } });
+  assert.equal(result.netAmount, 950);
+  assert.deepEqual(result.deductionBreakdown[0].details, [{ id: "deduction", label: "Other Deduction", amount: 50,
+    effectiveFrom: "2026-11-01", effectiveTo: "2026-11-30", remark: "Uniform recovery" }]);
 });

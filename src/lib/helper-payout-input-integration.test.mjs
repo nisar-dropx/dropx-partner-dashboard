@@ -43,9 +43,11 @@ test("Helper importer revalidates allowed types, scope, allocation and processin
 test("bulk/manual endpoints dispatch Helper input writes without changing the Workforce RPC", () => {
   assert.match(route, /audience === "helpers"[\s\S]*?processHelperPayoutImport/);
   assert.match(route, /audience !== "workforce"/);
-  assert.match(route, /supabaseAdmin\.rpc\("workforce_apply_payout_import"/);
+  assert.match(route, /supabaseAdmin\.rpc\(hasRelativeActions \? "workforce_apply_relative_payout_import" : "workforce_apply_payout_import_with_review_reopen"/);
   assert.match(importServer, /HELPER_INPUT_TYPES = \["ATTENDANCE", "ADDITIONAL_PAYMENT", "DEDUCTION"\]/);
-  assert.match(importServer, /supabaseAdmin\.rpc\("helper_apply_payout_import"/);
+  assert.match(importServer, /supabaseAdmin\.rpc\(hasRelativeActions \? "helper_apply_relative_payout_import" : "helper_apply_payout_import"/);
+  assert.match(importServer, /resolvePayoutRelativeActions\(resolved.rows, calculated.rows\)/);
+  assert.match(importServer, /input_action_snapshot/);
   assert.match(importServer, /Canonical company Helper DROPX_ID only/);
 });
 

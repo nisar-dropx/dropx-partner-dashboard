@@ -501,7 +501,7 @@ export function WorkforcePayoutManualEditor({
                               value={line.action}
                             >
                               <option value="UPSERT">Replace</option>
-                              {audience === "workforce" ? <><option value="ADDITION">Addition</option><option value="REDUCTION">Reduction</option></> : <option value="CLEAR">Clear stored value</option>}
+                              <option value="ADDITION">Addition</option><option value="REDUCTION">Reduction</option>
                             </select>
                           </td>
                           <td>

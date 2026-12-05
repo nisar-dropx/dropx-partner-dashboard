@@ -64,6 +64,15 @@ test("Helper publication snapshots keep Helper identity explicit and remain clie
   assert.doesNotMatch(clientSource, /node:crypto|server-only/);
 });
 
+test("Helper deduction display remarks do not alter a financial publication", () => {
+  const line = { code: "OTHER", label: "Other Deduction", amount: 50 };
+  const plain = helperRow({ deductionBreakdown: [line] });
+  const detailed = helperRow({ deductionBreakdown: [{ ...line, details: [{ label: line.label, amount: 50,
+    effectiveFrom: "2026-11-01", effectiveTo: "2026-11-30", remark: "Uniform" }] }] });
+  assert.deepEqual(buildHelperPayoutPublicationSnapshot(detailed, "2026-11-01", "2026-11-30"),
+    buildHelperPayoutPublicationSnapshot(plain, "2026-11-01", "2026-11-30"));
+});
+
 test("Helper publication hashes change with payout amounts", () => {
   const original = buildHelperPayoutPublicationSnapshot(helperRow(), "2026-09-01", "2026-09-30");
   const changed = buildHelperPayoutPublicationSnapshot(helperRow({

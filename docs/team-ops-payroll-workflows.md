@@ -1448,3 +1448,15 @@ remark. Missing remarks remain explicitly unavailable. Historical replacements
 are not counted as extra deductions. Presentation details are excluded from the
 financial publication snapshot/hash; existing money, recovery keys and export
 columns are unchanged.
+
+Helpers use the same Replace / Addition / Reduction actions in bulk upload and
+manual editing. Relative inputs use the live calculated Helper value (zero for
+an absent field), preview before/change/after, and save through the existing
+Helper importer with a version check under company/import/Helper locks. Retry
+does not apply a delta twice. Original location, date, overlap, attendance-basis
+and payment-processing guards remain. The private action audit stores the
+requested change and before/after values; current deduction remarks are read
+from their linked immutable import row. No historical input is counted again.
+Apply `20261205064653_helper_relative_input_actions.sql` individually before the
+app release. Regression: `node scripts/test-helper-relative-input-actions.mjs`
+and the Helper input/publication suites. No existing payout values are rewritten.

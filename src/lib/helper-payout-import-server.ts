@@ -14,6 +14,8 @@ import {
   type WorkforcePayoutImportWorker
 } from "@/lib/workforce-payout-import";
 import { workforcePayoutImportFingerprint } from "@/lib/workforce-payout-import-fingerprint";
+import { loadHelperPayoutRows } from "@/lib/helper-payout-loader";
+import { resolvePayoutRelativeActions, type RelativePayoutInput } from "@/lib/workforce-payout-relative-actions";
 import {
   requiredAttendanceBasisForComponents,
   validateAttendanceImportBases,
@@ -260,7 +262,7 @@ async function appendHelperDatabaseIssues(
   }
 }
 
-function helperRpcRows(rows: ResolvedWorkforcePayoutImportRow[]) {
+function helperRpcRows(rows: RelativePayoutInput[]) {
   return rows.map((row) => ({
     row_number: row.rowNumber,
     action: row.action,
@@ -274,6 +276,10 @@ function helperRpcRows(rows: ResolvedWorkforcePayoutImportRow[]) {
     effective_from: row.effectiveFrom,
     effective_to: row.effectiveTo,
     numeric_value: row.numericValue,
+    rate_value: row.rateValue,
+    requested_action: row.requestedAction,
+    previous_value: row.previousValue,
+    entered_value: row.enteredValue,
     remark: row.remark || null
   }));
 }
@@ -359,22 +365,52 @@ export async function processHelperPayoutImport(input: {
     : new Set(authorization.locationScopeIds);
   const resolved = resolveWorkforcePayoutImportRows(supportedParsed, { ...references, allowedLocationIds });
   const issues = resolved.issues.map(helperIssue);
-  for (const row of resolved.rows) if (row.action === "ADDITION" || row.action === "REDUCTION") {
-    issues.push({ rowNumber: row.rowNumber, dropxId: row.dropxId, message: "Addition and Reduction are Workforce payout actions. Use REPLACE for Helper inputs." });
+  let actionRows: RelativePayoutInput[] = resolved.rows;
+  let inputActionSnapshot: string | undefined;
+  const hasRelativeActions = resolved.rows.some(row => row.action === "ADDITION" || row.action === "REDUCTION");
+  if (hasRelativeActions && !issues.length) {
+    const snapshot = async () => {
+      const result = await supabaseAdmin!.rpc("helper_payout_input_action_snapshot", {
+        p_company_id: companyId, p_period_start: batchFrom, p_period_end: batchTo,
+        p_rows: helperRpcRows(resolved.rows)
+      });
+      if (result.error || !result.data) throw Error(result.error?.message || "Helper payout version is unavailable.");
+      return String(result.data);
+    };
+    const before = await snapshot();
+    if (mode === "commit" && form.get("input_action_snapshot") !== before)
+      return errorResponse("Helper payout inputs changed after validation. Preview again before applying Addition or Reduction.", 409);
+    const calculated = await loadHelperPayoutRows(companyId, authorization, batchFrom, batchTo, {
+      includeRelativeActionBasis: true, helperIds: [...new Set(resolved.rows.map(row => row.workforceId))]
+    });
+    if (calculated.error) throw Error(calculated.error);
+    const relative = resolvePayoutRelativeActions(resolved.rows, calculated.rows);
+    actionRows = relative.rows;
+    issues.push(...relative.issues);
+    for (const row of actionRows.filter(row => row.requestedAction)) {
+      const field = references.additionalFields.find(field => field.id === row.additionalPaymentFieldId);
+      if (row.inputType === "ADDITIONAL_PAYMENT" && field?.calculationType === "units_x_rate" && row.rateValue == null) {
+        row.rateValue = field.defaultRateValue;
+        if (row.rateValue == null) issues.push({ rowNumber: row.rowNumber, dropxId: row.dropxId, message: "Supply RATE: no current or default rate exists for this additional payment." });
+      }
+    }
+    if (await snapshot() !== before) return errorResponse("Helper payout inputs changed while calculating the preview. Validate again.", 409);
+    inputActionSnapshot = before;
   }
-  issues.push(...validateAttendanceImportBases(resolved.rows, references.attendanceAllocations).map(helperIssue));
+  issues.push(...validateAttendanceImportBases(actionRows, references.attendanceAllocations).map(helperIssue));
   issues.push(...validateAttendanceImportStability(
-    resolved.rows,
+    actionRows,
     references.attendanceAllocations,
     references.paymentFieldOverrides,
     references.paymentSettings
   ).map(helperIssue));
-  await appendHelperDatabaseIssues(companyId, batchFrom, batchTo, fileSha256, resolved.rows, issues);
+  await appendHelperDatabaseIssues(companyId, batchFrom, batchTo, fileSha256, actionRows, issues);
 
   const counts = Object.fromEntries([
     "ATTENDANCE", "PRODUCTION_UNITS", "PAYMENT_FIELD_VALUE", "ADDITIONAL_PAYMENT", "DEDUCTION"
   ].map((type) => [type, parsed.rows.filter((row) => row.inputType === type).length]));
   const preview = {
+    inputActionSnapshot,
     audience: "helpers",
     fileName: file.name,
     fileSha256,
@@ -385,9 +421,11 @@ export async function processHelperPayoutImport(input: {
     canCommit: issues.length === 0,
     issues,
     counts,
-    rows: resolved.rows.slice(0, 50).map((row) => ({
+    rows: actionRows.slice(0, 50).map((row) => ({
       rowNumber: row.rowNumber,
-      action: row.action,
+      action: row.requestedAction ?? row.action,
+      previousValue: row.previousValue,
+      enteredValue: row.enteredValue,
       dropxId: row.dropxId,
       fullName: row.fullName,
       inputType: row.inputType,
@@ -408,13 +446,14 @@ export async function processHelperPayoutImport(input: {
     );
   }
 
-  const applied = await supabaseAdmin.rpc("helper_apply_payout_import", {
+  const applied = await supabaseAdmin.rpc(hasRelativeActions ? "helper_apply_relative_payout_import" : "helper_apply_payout_import", {
     p_company_id: companyId,
     p_effective_from: batchFrom,
     p_effective_to: batchTo,
     p_file_name: file.name.slice(0, 240),
     p_file_sha256: fileSha256,
-    p_rows: helperRpcRows(resolved.rows),
+    p_rows: helperRpcRows(actionRows),
+    ...(hasRelativeActions ? { p_expected_hash: inputActionSnapshot } : {}),
     p_actor_user_id: authorization.userId,
     p_allowed_location_ids: allowedLocationIds ? [...allowedLocationIds] : null
   });
