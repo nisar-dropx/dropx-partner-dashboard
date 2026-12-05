@@ -22,7 +22,8 @@ test("region map covers KL, AP and OD&CG station lists", () => {
   assert.equal(regionForStation("JUGD"), "ODCG");
   assert.equal(regionForStation("ZZZZ"), "OTHER");
   assert.equal(STATION_BOARD_REGIONS.find((r) => r.id === "KL").stations.length, 14);
-  assert.equal(STATION_BOARD_REGIONS.find((r) => r.id === "AP").stations.length, 11);
+  assert.equal(STATION_BOARD_REGIONS.find((r) => r.id === "AP").stations.length, 8);
+  for (const removed of ["NLRE", "NLRC", "GDRD"]) assert.equal(regionForStation(removed), "OTHER");
   assert.equal(STATION_BOARD_REGIONS.find((r) => r.id === "ODCG").stations.length, 9);
   assert.equal(boardDayLabel("2026-10-29"), "Oct 29");
   assert.equal(boardDayLabel("2026-01-05"), "Jan 5");
