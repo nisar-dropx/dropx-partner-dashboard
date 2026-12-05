@@ -41,9 +41,6 @@ export async function callMcpTool(
   const tool = findMcpTool(name);
   if (!tool) throw Object.assign(new Error(`Unknown tool: ${name}`), { code: -32601 });
   if (!supabaseAdmin) throw Object.assign(new Error("Database unavailable."), { code: -32000 });
-  if (!hasPermission(authorization, "ops_pulse", "access")) {
-    throw Object.assign(new Error("Permission denied for ops_pulse."), { code: -32003 });
-  }
   requireToolPages(authorization, tool.pageCodes);
 
   const requested = parseStationCodes(args.stationCodes ?? args.station_codes);
@@ -252,6 +249,12 @@ export async function callMcpTool(
       return summaries.summarizeUnplannedLeaves(authorization, args);
     case "ops_report_catalog":
       return summaries.summarizeReportCatalog(authorization);
+    case "people_workforce_summary":
+      return summaries.summarizePeopleWorkforce(authorization, args, requested);
+    case "people_exception_summary":
+      return summaries.summarizePeopleExceptions(authorization, args, requested);
+    case "people_payroll_summary":
+      return summaries.summarizePeoplePayroll(authorization, args, requested);
     default:
       throw Object.assign(new Error(`Unknown tool: ${name}`), { code: -32601 });
   }

@@ -213,6 +213,34 @@ export const MCP_READ_ONLY_TOOLS: McpToolDefinition[] = [
     description: "List Ops report catalog entries the caller may generate (names/descriptions only).",
     pageCodes: ["ops_reports"],
     inputSchema: { type: "object", properties: {} }
+  },
+  {
+    name: "people_workforce_summary",
+    description: "Read-only active workforce headcount by station and designation category (no PII).",
+    pageCodes: ["people_all"],
+    inputSchema: {
+      type: "object",
+      properties: { stationCodes: stationCodesProp }
+    }
+  },
+  {
+    name: "people_exception_summary",
+    description: "Read-only count of open document / statutory / verification exceptions by category (no names or IDs).",
+    pageCodes: ["people_exceptions"],
+    inputSchema: { type: "object", properties: { stationCodes: stationCodesProp } }
+  },
+  {
+    name: "people_payroll_summary",
+    description: "Read-only payroll cycle status counts for the caller's scope (no salary or bank detail).",
+    pageCodes: ["ops_workforce_payouts", "workforce_payouts"],
+    inputSchema: {
+      type: "object",
+      properties: {
+        from: { type: "string", description: "ISO start date YYYY-MM-DD. Defaults to start of current month." },
+        to: { type: "string", description: "ISO end date YYYY-MM-DD. Defaults to today." },
+        stationCodes: stationCodesProp
+      }
+    }
   }
 ];
 
@@ -238,9 +266,11 @@ export function assertReadOnlyToolName(name: string) {
 
 export type McpPermissionCheck = (pageCode: string) => boolean;
 
-/** Tools the caller may see in tools/list (any matching pageCode). Always requires ops_pulse. */
+const MCP_GATE_PAGES = ["ops_pulse", "people_all", "people_exceptions", "ops_workforce_payouts", "workforce_payouts"];
+
+/** Tools the caller may see in tools/list. Requires ops_pulse OR a people access page. */
 export function listMcpToolsForAuth(canAccess: McpPermissionCheck): McpToolDefinition[] {
-  if (!canAccess("ops_pulse")) return [];
+  if (!MCP_GATE_PAGES.some((code) => canAccess(code))) return [];
   return MCP_READ_ONLY_TOOLS.filter((tool) => tool.pageCodes.some((code) => canAccess(code)));
 }
 

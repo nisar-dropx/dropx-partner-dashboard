@@ -1,4 +1,5 @@
 import type { AuthorizationContext } from "@/lib/authorization";
+import { hasPermission } from "@/lib/authorization";
 import { requireCompanyId } from "@/lib/company-scope";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { indiaDate, parseIsoDate } from "@/lib/mcp/dates";
@@ -15,9 +16,9 @@ import { loadOpsRosterCapabilities, loadAssignedOpsRosterApprovals } from "@/lib
 import { loadDailyReport } from "@/lib/fleet/report-data";
 import { loadPaymentNotificationSnapshot } from "@/lib/payment-notification-counts";
 import { loadOpsUnplannedLeaves } from "@/lib/ops-pulse/unplanned-leaves-data";
+import { loadPeopleExceptionCount } from "@/lib/people-exception-count";
 import { reportsForWorkspace } from "@/lib/ops-pulse/report-catalog";
 import { ACTIVE_DAILY_PERFORMANCE_SOURCE } from "@/lib/ops-pulse/performance-source-policy";
-import { hasPermission } from "@/lib/authorization";
 
 const ROW_CAP = 50;
 
@@ -590,4 +591,113 @@ export async function summarizeReportCatalog(authorization: AuthorizationContext
     });
   }
   return { asOf: indiaDate(), rows };
+}
+
+export async function summarizePeopleWorkforce(
+  authorization: AuthorizationContext,
+  _args: Record<string, unknown>,
+  requested: string[]
+) {
+  if (!supabaseAdmin) throw Object.assign(new Error("Database unavailable."), { code: -32000 });
+  const companyId = requireCompanyId(authorization);
+  const { locations, missing } = await resolveScopedLocations(authorization, requested);
+  const scopedCodes = new Set(locations.map((l) => l.station_code.toUpperCase()));
+  const SOURCES = [
+    ["employees", "employee"], ["workforce", "workforce"], ["contractors", "contractor"],
+    ["vendors", "vendor"], ["helpers", "worker"]
+  ] as const;
+  const results = await Promise.all(
+    SOURCES.map(async ([table, type]) => {
+      let query = supabaseAdmin!
+        .from(table)
+        .select("station_code")
+        .eq("company_id", companyId)
+        .eq(type === "employee" ? "people_lifecycle_status" : "onboarding_status", "active");
+      if (!authorization.hasAllLocationAccess && authorization.locationScopeIds.length) {
+        query = query.in("location_id", authorization.locationScopeIds);
+      }
+      const result = await query.limit(20000);
+      return { type, rows: (result.data ?? []) as Array<{ station_code?: string | null }>, error: result.error };
+    })
+  );
+  const byStation = new Map<string, { total: number; byType: Record<string, number> }>();
+  for (const result of results) {
+    if (result.error) continue;
+    for (const row of result.rows) {
+      const code = String(row.station_code ?? "").trim().toUpperCase() || "UNKNOWN";
+      if (scopedCodes.size && !scopedCodes.has(code) && code !== "UNKNOWN") continue;
+      const entry = byStation.get(code) ?? { total: 0, byType: {} };
+      entry.total += 1;
+      entry.byType[result.type] = (entry.byType[result.type] ?? 0) + 1;
+      byStation.set(code, entry);
+    }
+  }
+  return {
+    asOf: indiaDate(),
+    missing,
+    rows: [...byStation.entries()].map(([stationCode, data]) => ({
+      stationCode,
+      total: data.total,
+      byType: data.byType
+    })).sort((a, b) => a.stationCode.localeCompare(b.stationCode))
+  };
+}
+
+export async function summarizePeopleExceptions(
+  authorization: AuthorizationContext,
+  _args: Record<string, unknown>,
+  _requested: string[]
+) {
+  const count = await loadPeopleExceptionCount(authorization);
+  return {
+    asOf: indiaDate(),
+    totalOpenExceptions: count,
+    note: "Counts only — no names, IDs or document details."
+  };
+}
+
+export async function summarizePeoplePayroll(
+  authorization: AuthorizationContext,
+  args: Record<string, unknown>,
+  requested: string[]
+) {
+  if (!supabaseAdmin) throw Object.assign(new Error("Database unavailable."), { code: -32000 });
+  const companyId = requireCompanyId(authorization);
+  const today = indiaDate();
+  const monthStart = today.slice(0, 7) + "-01";
+  const from = parseIsoDate(args.from) ?? monthStart;
+  const to = parseIsoDate(args.to) ?? today;
+  if (from > to) throw Object.assign(new Error("Invalid from/to ISO dates."), { code: -32602 });
+  const { locations, missing } = await resolveScopedLocations(authorization, requested);
+  void locations;
+  let query = supabaseAdmin
+    .from("workforce_payout_review_submissions")
+    .select("period_start,subject_type,status")
+    .eq("company_id", companyId)
+    .gte("period_start", from)
+    .lte("period_start", to)
+    .limit(5000);
+  if (!authorization.hasAllLocationAccess && authorization.locationScopeIds.length) {
+    query = query.in("location_id", authorization.locationScopeIds);
+  }
+  const result = await query;
+  if (result.error) throw Object.assign(new Error(result.error.message), { code: -32000 });
+  const byStatus = new Map<string, number>();
+  const byType = new Map<string, number>();
+  for (const row of result.data ?? []) {
+    const status = String(row.status ?? "unknown").trim() || "unknown";
+    const type = String(row.subject_type ?? "unknown").trim() || "unknown";
+    byStatus.set(status, (byStatus.get(status) ?? 0) + 1);
+    byType.set(type, (byType.get(type) ?? 0) + 1);
+  }
+  return {
+    asOf: today,
+    from,
+    to,
+    missing,
+    totalSubmissions: (result.data ?? []).length,
+    byStatus: [...byStatus.entries()].map(([status, count]) => ({ status, count })),
+    bySubjectType: [...byType.entries()].map(([subjectType, count]) => ({ subjectType, count })),
+    note: "Submission counts only — no salary amounts or bank details."
+  };
 }
