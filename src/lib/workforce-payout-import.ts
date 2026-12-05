@@ -828,6 +828,22 @@ export function buildWorkforcePayoutImportTemplate(
   const workbook = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(workbook, upload, "Upload");
   XLSX.utils.book_append_sheet(workbook, reference, "Field Reference");
+  const actionRows = [
+    ["ACTION", "WHAT IT DOES", "EXAMPLE", "IMPORTANT"],
+    ["REPLACE", "Sets the matching field to VALUE, replacing its current value.", "Current 20; VALUE 5 -> result 5", "Use 0 to set the value to zero. Blank VALUE is not zero."],
+    ...(subjectLabel === "Helper" ? [] : [
+      ["ADDITION", "Adds VALUE to the current calculated value shown in the payout.", "Current 20; VALUE 5 -> result 25", "If the field has no current value, start from 0: empty + 500 -> 500. The value is created."],
+      ["REDUCTION", "Subtracts VALUE from the current calculated value shown in the payout.", "Current 20; VALUE 5 -> result 15", "Enter a positive VALUE, not a negative number. A result below zero is rejected. Reduction from an empty field cannot create a negative value."]
+    ]),
+    ["UPSERT (legacy)", "Older files may use UPSERT. It works exactly like REPLACE.", "Current 20; VALUE 5 -> result 5", "Use REPLACE in new files."],
+    ["CLEAR (legacy)", "Removes only the matching stored input override.", "Leave VALUE blank.", "This can restore the underlying calculated value; it is different from REPLACE with 0."],
+    ["FIELD UNITS", "VALUE uses the selected field's units.", "Attendance: days/hours; production: units; payment field: rate; additional payment: amount/units; deduction: amount.", "For units x rate additional payments, Addition/Reduction changes the units. The existing rate is kept unless RATE is supplied; a new field needs RATE or a configured default."],
+    ["MATCHING AND PREVIEW", "Only the matching person, location, field and effective date range changes.", "Preview shows current value, entered change and resulting value.", "If payout inputs change after preview, validate again. All normal access, date, payment-lock and company-policy checks still apply."]
+  ];
+  const actionReference = XLSX.utils.aoa_to_sheet(actionRows);
+  actionReference["!cols"] = [{ wch: 24 }, { wch: 78 }, { wch: 95 }, { wch: 145 }];
+  actionReference["!autofilter"] = { ref: `A1:D${actionRows.length}` };
+  XLSX.utils.book_append_sheet(workbook, actionReference, "Action Reference");
   const locationRows = [["LOCATION"], ...(options.locations ?? []).map((location) => [location.code])];
   const locations = XLSX.utils.aoa_to_sheet(locationRows);
   locations["!cols"] = [{ wch: 24 }];

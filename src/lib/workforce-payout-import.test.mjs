@@ -387,7 +387,7 @@ test("creates a dynamic workbook with plain-language guidance and safe examples"
     { code: "LOAN_RECOVERY", label: "Loan recovery", inputType: "DEDUCTION", calculation: "manual", valueMeaning: "Manual deduction amount" }
   ], { effectiveFrom: options.batchFrom, effectiveTo: options.batchTo, locations: [{ code: "ST1" }, { code: "ST2" }] });
   const workbook = XLSX.read(bytes, { type: "array" });
-  assert.deepEqual(workbook.SheetNames, ["Upload", "Field Reference", "Locations", "Examples", "Instructions"]);
+  assert.deepEqual(workbook.SheetNames, ["Upload", "Field Reference", "Action Reference", "Locations", "Examples", "Instructions"]);
   const upload = XLSX.utils.sheet_to_json(workbook.Sheets.Upload, { header: 1, defval: "" });
   assert.deepEqual(upload[0], headers);
   const fieldReference = XLSX.utils.sheet_to_json(workbook.Sheets["Field Reference"], { header: 1, defval: "" });
@@ -438,4 +438,18 @@ test("new action labels parse with legacy UPSERT compatibility",()=>{
  const parsed=parseWorkforcePayoutWorkbook(new Uint8Array(XLSX.write(wb,{type:"buffer",bookType:"xlsx"})),{batchFrom:"2026-09-01",batchTo:"2026-09-30"});
  assert.deepEqual(parsed.rows.map(r=>r.action),["UPSERT","ADDITION","REDUCTION","UPSERT"]);
  assert.deepEqual(parsed.issues,[]);
+});
+
+
+test("Action Reference explains new actions, empty addition and legacy compatibility",()=>{
+ const bytes=buildWorkforcePayoutImportTemplate([]);
+ const workbook=XLSX.read(bytes,{type:"array"});
+ assert.ok(workbook.SheetNames.includes("Action Reference"));
+ const rows=XLSX.utils.sheet_to_json(workbook.Sheets["Action Reference"],{header:1});
+ assert.deepEqual(rows[0],["ACTION","WHAT IT DOES","EXAMPLE","IMPORTANT"]);
+ assert.deepEqual(rows.slice(1,4).map(row=>row[0]),["REPLACE","ADDITION","REDUCTION"]);
+ assert.match(rows[2].join(" "),/empty \+ 500 -> 500/);
+ assert.match(rows[3].join(" "),/below zero is rejected/);
+ assert.ok(rows.some(row=>row[0]==="UPSERT (legacy)"));
+ assert.equal(workbook.SheetNames[0],"Upload");
 });
