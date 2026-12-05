@@ -2,6 +2,9 @@
 
 ## Missing-report visibility — 5 December 2026
 
+Worked ID review and Daily ID usage open on the current month in India time.
+An explicitly selected month in the URL still takes precedence.
+
 All three review queues start with **Data → Include missing station reports**
 unchecked. Missing-report dates are omitted before deriving filter options,
 associate/day counts, reason counts, selections and Excel rows. Confirmed zero

@@ -37,13 +37,10 @@ export async function DailyIdUsageSection({ month, review = false }: { month?: s
   const owners = hierarchy.error
     ? null
     : nlPeopleClusters(locations, hierarchy.byLocation);
-  const today = todayKolkata(),
-    previous = new Date(`${today.slice(0, 7)}-01T00:00:00Z`);
-  previous.setUTCMonth(previous.getUTCMonth() - 1);
   const initialMonth =
     month && /^\d{4}-(0[1-9]|1[0-2])$/.test(month)
       ? month
-      : previous.toISOString().slice(0, 7);
+      : todayKolkata().slice(0, 7);
   return (
     <AppShell active="ID Mapping" pageCode={code}>
       <div className={workspace.workspace}>
