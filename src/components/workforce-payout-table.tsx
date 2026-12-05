@@ -87,6 +87,7 @@ export type WorkforcePayoutAttendanceRange = {
 };
 
 export type WorkforcePayoutRow = {
+  whatsappPublicationId?: string | null; whatsappStatus?: "Sent" | "Skipped" | null; whatsappCanResend?: boolean;
   id: string; dropxId: string; dropxStatus: string; name: string; designation: string; designationCode?: string; providerMemberId: string; providerMemberName: string; locationId: string | null;
   reviewSubjectType?: "workforce" | "helper"; reviewSubjectId?: string | null; reviewToken?: string | null; publicationDependencyHash?: string | null;
   publicationCalculationStatus?: string;
@@ -332,12 +333,13 @@ function statusTone(status: string) {
   return "payout-status-neutral";
 }
 
-function PayoutMultiFilter({ allLabel, label, onChange, options, selected }: {
+function PayoutMultiFilter({ allLabel, label, onChange, options, selected, disabled=false }: {
   allLabel: string;
   label: string;
   onChange: (values: string[]) => void;
   options: string[];
   selected: string[];
+  disabled?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
@@ -388,6 +390,7 @@ function PayoutMultiFilter({ allLabel, label, onChange, options, selected }: {
         aria-haspopup="dialog"
         aria-label={`${label}: ${summary}`}
         className={`multi-select-trigger ${open ? "open" : ""}`}
+        disabled={disabled}
         onClick={() => setOpen((current) => !current)}
         type="button"
       >
@@ -460,6 +463,10 @@ export function WorkforcePayoutTable({ audience = "workforce", banks = [], canDe
   const [profiles, setProfiles] = useState<string[]>([]);
   const [models, setModels] = useState<string[]>([]);
   const [bankFiles, setBankFiles] = useState<string[]>([]);
+  const [whatsappStatuses, setWhatsappStatuses] = useState<string[]>([]);
+  const [resendDialog,setResendDialog]=useState<{ids:string[];recipients:number;operationId:string}|null>(null);
+  const [resendState,setResendState]=useState({busy:false,error:"",notice:""});
+  const resendDialogRef=useRef<HTMLElement>(null);
   const [page, setPage] = useState(1);
   const [size, setSize] = useState("50");
   const [expandedId, setExpandedId] = useState("");
@@ -507,6 +514,7 @@ export function WorkforcePayoutTable({ audience = "workforce", banks = [], canDe
   const publicationPeriodLabel = payoutPublicationPeriodLabel(periodStart, periodEnd);
   const canPublish = canPublishPeriod && canPublishNotifications;
   const canManuallyEdit = canEdit;
+  const canResendWhatsapp = canEdit && canPublishNotifications && canPublishPeriod;
   const canManageLocks = canManageMappingLocks && audience === "workforce";
   const showSelection = canPublish || canDeductAdvances || canManuallyEdit || canManageLocks || canProcessPayments;
   const preliminaryBankBalances = useMemo(
@@ -532,8 +540,9 @@ export function WorkforcePayoutTable({ audience = "workforce", banks = [], canDe
     profile: { selected: profiles, values: row => row.dropxStatus },
     model: { selected: models, values: row => workforcePayoutFacetValues(row.model) },
     bankFile: { selected: bankFiles, values: row => row.bankFileStatus },
+    whatsapp: { selected: whatsappStatuses, values: row => row.whatsappStatus ? [row.whatsappStatus] : [] },
     method: { selected: methods, values: row => row.paymentMethodBreakdown.map(item => item.label) }
-  }, row => matchesWorkforcePayoutFilters(row, deferredSearch, { locations: [], designations: [], providers: [], methods: [], mappingStatuses: [], statuses: [] })), [displayRows, deferredSearch, locations, designations, providers, methods, mappingStatuses, statuses, paymentStatuses, holds, readiness, profiles, models, bankFiles]);
+  }, row => matchesWorkforcePayoutFilters(row, deferredSearch, { locations: [], designations: [], providers: [], methods: [], mappingStatuses: [], statuses: [] })), [displayRows, deferredSearch, locations, designations, providers, methods, mappingStatuses, statuses, paymentStatuses, holds, readiness, profiles, models, bankFiles, whatsappStatuses]);
   const locationOptions = facets.values("location").filter(value => value !== WORKFORCE_PAYOUT_FILTER_NONE);
   const designationOptions = facets.values("designation").filter(value => value !== WORKFORCE_PAYOUT_FILTER_NONE);
   const providerOptions = facets.values("provider").filter(value => value !== WORKFORCE_PAYOUT_FILTER_NONE);
@@ -554,15 +563,17 @@ export function WorkforcePayoutTable({ audience = "workforce", banks = [], canDe
   const visible = filtered.slice((safePage - 1) * pageSize, safePage * pageSize);
   const relockableWorkforceIds = useMemo(() => new Set(mappingUnlocks.flatMap((entry) => [entry.workforceId, ...(entry.impactedWorkforceIds ?? [])])), [mappingUnlocks]);
   const selectable = useMemo(() => filtered.filter((row) => (canPublish && canSendPayoutForReview(row, audience))
+    || (canResendWhatsapp && row.whatsappCanResend === true)
     || (canDeductAdvances && canDeductAdvanceFromPayout(row))
     || (canManuallyEdit && canManuallyEditPayout(row))
     || (canManageLocks && row.paymentSummary?.status !== "Payment Processing"
       && (row.publicationLockState === "locked"
         || (row.publicationLockState === "unlocked" && relockableWorkforceIds.has(row.reviewSubjectId ?? ""))))
     || (canProcessPayments && (bankActionableIds.has(row.id) || canCancelProcessingPayment(row)))
-    || (canProcessPayments && canChangePayoutHold(row) && Boolean(payoutHoldSelectionTarget(row, audience, hasAllLocationAccess)))), [audience, bankActionableIds, canDeductAdvances, canManageLocks, canManuallyEdit, canProcessPayments, canPublish, filtered, hasAllLocationAccess, relockableWorkforceIds]);
+    || (canProcessPayments && canChangePayoutHold(row) && Boolean(payoutHoldSelectionTarget(row, audience, hasAllLocationAccess)))), [audience, bankActionableIds, canDeductAdvances, canManageLocks, canManuallyEdit, canProcessPayments, canPublish, canResendWhatsapp, filtered, hasAllLocationAccess, relockableWorkforceIds]);
   const selectableIds = useMemo(() => new Set(selectable.map((row) => row.id)), [selectable]);
   const selectedRows = useMemo(() => selectable.filter((row) => selected.has(row.id)), [selectable, selected]);
+  const resendSelectedRows=selectedRows.filter(row=>row.whatsappPublicationId && row.whatsappCanResend);
   const reviewSelectedRows = useMemo(() => selectedRows.filter((row) => canSendPayoutForReview(row, audience)), [audience, selectedRows]);
   const advanceSelectedRows = useMemo(() => selectedRows.filter(canDeductAdvanceFromPayout), [selectedRows]);
   const manualSelectedRows = useMemo(() => selectedRows.filter(canManuallyEditPayout), [selectedRows]);
@@ -662,9 +673,9 @@ export function WorkforcePayoutTable({ audience = "workforce", banks = [], canDe
   const hasAdvanceSelectionConflict = advanceSelectionConflictIds.size > 0;
   const skippedReviewSelectionCount = selectedRows.length - reviewSelectedRows.length;
   const actionSelectionFull = selectable.length > 0 && selectable.every((row) => selected.has(row.id));
-  const activeFilterCount = locations.length + designations.length + providers.length + methods.length + mappingStatuses.length + statuses.length + paymentStatuses.length + holds.length + readiness.length + profiles.length + models.length + bankFiles.length;
+  const activeFilterCount = locations.length + designations.length + providers.length + methods.length + mappingStatuses.length + statuses.length + paymentStatuses.length + holds.length + readiness.length + profiles.length + models.length + bankFiles.length + whatsappStatuses.length;
   const tableColumnCount = showSelection ? 11 : 10;
-  const actionBusy = reviewState.busy || advanceState.busy || mappingState.busy || bankBusy || redownloadBusy || cancellationBusy || holdBusy || individualHoldBusy;
+  const actionBusy = reviewState.busy || advanceState.busy || mappingState.busy || bankBusy || redownloadBusy || cancellationBusy || holdBusy || individualHoldBusy || resendState.busy;
 
   useEffect(() => {
     setSelected((current) => new Set([...current].filter((id) => selectableIds.has(id))));
@@ -812,10 +823,35 @@ export function WorkforcePayoutTable({ audience = "workforce", banks = [], canDe
     };
   }, [expandedId, filtered.length, safePage, visible.length]);
 
+  async function resendWhatsapp() {
+    if(!resendDialog || resendState.busy)return;
+    setResendState({busy:true,error:"",notice:""});
+    try {
+      const response=await fetch("/api/payments/workforce-payouts/resend-whatsapp",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({audience,publicationIds:resendDialog.ids,operationId:resendDialog.operationId,confirmed:true})});
+      const result=await response.json().catch(()=>null);if(!result)throw Error("The resend outcome is unavailable. Retry this same request before starting another resend.");if(!response.ok)throw Error(result.error || "Unable to queue WhatsApp resends.");
+      setResendState({busy:false,error:"",notice:result.message});setResendDialog(null);setSelected(new Set());router.refresh();
+    }catch(error){setResendState({busy:false,error:error instanceof Error?error.message:"The outcome is unavailable. Retry this same request before starting another resend.",notice:""});}
+  }
+
   function clearFilters() {
     setLocations([]); setDesignations([]); setProviders([]); setMethods([]); setMappingStatuses([]); setStatuses([]);
-    setPaymentStatuses([]); setHolds([]); setReadiness([]); setProfiles([]); setModels([]); setBankFiles([]); setPage(1);
+    setPaymentStatuses([]); setHolds([]); setReadiness([]); setProfiles([]); setModels([]); setBankFiles([]); setWhatsappStatuses([]); setPage(1);
   }
+
+  useEffect(()=>{
+    if(!resendDialog)return;
+    const previous=document.activeElement as HTMLElement|null,dialog=resendDialogRef.current;
+    dialog?.querySelector<HTMLButtonElement>('button')?.focus();
+    const keydown=(event:KeyboardEvent)=>{
+      if(event.key==='Escape'&&!resendState.busy){event.preventDefault();setResendDialog(null);}
+      if(event.key!=='Tab'||!dialog)return;
+      const buttons=[...dialog.querySelectorAll<HTMLButtonElement>('button:not([disabled])')];
+      const first=buttons[0],last=buttons.at(-1);
+      if(event.shiftKey&&document.activeElement===first){event.preventDefault();last?.focus();}
+      else if(!event.shiftKey&&document.activeElement===last){event.preventDefault();first?.focus();}
+    };
+    document.addEventListener('keydown',keydown);return()=>{document.removeEventListener('keydown',keydown);previous?.focus();};
+  },[resendDialog,resendState.busy]);
 
   function toggleBreakup(rowId: string, button: HTMLButtonElement) {
     const opening = expandedId !== rowId;
@@ -825,7 +861,7 @@ export function WorkforcePayoutTable({ audience = "workforce", banks = [], canDe
   }
 
   function exportRows() {
-    const exportableRows = displayRows.filter((row) => matchesWorkforcePayoutFilters(row, search, { locations, designations, providers, methods, mappingStatuses, statuses, paymentStatuses, holds, readiness, profiles, models, bankFiles }));
+    const exportableRows = displayRows.filter((row) => matchesWorkforcePayoutFilters(row, search, { locations, designations, providers, methods, mappingStatuses, statuses, paymentStatuses, holds, readiness, profiles, models, bankFiles, whatsappStatuses }));
     const csv = buildWorkforcePayoutCsv(exportableRows, subjectLabel);
     const link = document.createElement("a"); link.href = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" })); link.download = `${audience}-payouts.csv`; link.click(); URL.revokeObjectURL(link.href);
   }
@@ -1155,6 +1191,7 @@ export function WorkforcePayoutTable({ audience = "workforce", banks = [], canDe
         <button className="button secondary" type="button" onClick={exportRows}>Export full CSV</button>
       </div> : null}
     </div>
+    {resendState.notice ? <div className="payout-inline-message success" role="status">{resendState.notice}</div> : null}
     {reviewState.error || reviewState.notice ? <div aria-live="polite" className={`payout-inline-message ${reviewState.error ? "error" : "success"}`}>{reviewState.error || reviewState.notice}</div> : null}
     {mappingState.error || mappingState.notice ? <div aria-live="polite" className={`payout-inline-message ${mappingState.error ? "error" : "success"}`}>{mappingState.error || mappingState.notice}</div> : null}
     {cancellationNotice ? <div aria-live="polite" className="payout-inline-message success">{cancellationNotice}</div> : null}
@@ -1186,6 +1223,7 @@ export function WorkforcePayoutTable({ audience = "workforce", banks = [], canDe
       <PayoutMultiFilter allLabel="All profiles" label="Profile status" onChange={(values) => { setProfiles(values); setPage(1); }} options={facets.values("profile").filter(v => v !== WORKFORCE_PAYOUT_FILTER_NONE)} selected={profiles} />
       <PayoutMultiFilter allLabel="All models" label="Model" onChange={(values) => { setModels(values); setPage(1); }} options={facets.values("model").filter(v => v !== WORKFORCE_PAYOUT_FILTER_NONE)} selected={models} />
       <PayoutMultiFilter allLabel="All bank readiness" label="Bank file" onChange={(values) => { setBankFiles(values); setPage(1); }} options={facets.values("bankFile").filter(v => v !== WORKFORCE_PAYOUT_FILTER_NONE)} selected={bankFiles} />
+      <PayoutMultiFilter allLabel="All WhatsApp statuses" label="WhatsApp Status" disabled={!rows.some(row=>row.whatsappPublicationId) && !whatsappStatuses.length} onChange={(values)=>{setWhatsappStatuses(values);setPage(1);}} options={facets.values("whatsapp").filter(v=>["Sent","Skipped"].includes(v))} selected={whatsappStatuses} />
       <button className="button secondary" disabled={!activeFilterCount} onClick={clearFilters} type="button">Clear filters</button>
     </div>
     {selectedRows.length ? <div aria-label="Selected payout actions" className="payout-selection-bar">
@@ -1201,6 +1239,7 @@ export function WorkforcePayoutTable({ audience = "workforce", banks = [], canDe
           {canDeductAdvances ? <button className="button secondary" disabled={!advanceSelectedRows.length || hasAdvanceSelectionConflict || actionBusy} onClick={deductPendingAdvances} title={hasAdvanceSelectionConflict ? "Select one location row per Workforce member to deduct pending advances." : undefined} type="button">{advanceState.busy ? "Deducting…" : `Deduct pending advances${advanceSelectedRows.length ? ` (${advanceSelectedRows.length})` : ""}`}</button> : null}
         </PayoutActionMenu> : null}
         {canEdit && !(canManageLocks && relockTargets.length && !reviewSelectedRows.length) ? <button className="button" disabled={!canPublish || !reviewSelectedRows.length || actionBusy} onClick={(event) => openPublishDialog(event.currentTarget)} title={!canPublishNotifications ? "Publish Payment is unavailable for this account." : !canPublishPeriod ? "Choose a valid payout date range." : skippedReviewSelectionCount ? `${skippedReviewSelectionCount} selected payout${skippedReviewSelectionCount === 1 ? " is" : "s are"} available for manual editing but not eligible for publishing; only the eligible count will be submitted.` : undefined} type="button">{reviewState.busy ? "Publishing…" : `Publish Payment${reviewSelectedRows.length ? ` (${reviewSelectedRows.length})` : ""}`}</button> : null}
+        {canResendWhatsapp ? <button className="button secondary" type="button" disabled={actionBusy || !resendSelectedRows.length || resendSelectedRows.length>200 || new Set(resendSelectedRows.map(r=>r.reviewSubjectId)).size>100} title="Select up to 100 recipients and 200 published rows" onClick={()=>{setResendState({busy:false,error:"",notice:""});setResendDialog({ids:[...new Set(resendSelectedRows.map(r=>r.whatsappPublicationId!))],recipients:new Set(resendSelectedRows.map(r=>r.reviewSubjectId)).size,operationId:crypto.randomUUID()});}}>Resend WhatsApp</button> : null}
         <button className="button secondary" disabled={actionBusy} onClick={() => setSelected(new Set())} type="button">Clear selection</button>
       </div>
     </div> : showSelection ? <div className="payout-selection-hint">
@@ -1450,6 +1489,10 @@ export function WorkforcePayoutTable({ audience = "workforce", banks = [], canDe
     >
       <div style={{ width: stickyScrollWidth }} />
     </div>
+    {resendDialog ? <div className="modal-backdrop confirmation-backdrop" role="presentation"><section className="modal-panel confirmation-dialog" role="alertdialog" aria-modal="true" aria-labelledby="resend-whatsapp-title" aria-describedby="resend-whatsapp-description" ref={resendDialogRef}>
+      <div className="panel-head"><h2 id="resend-whatsapp-title">Resend WhatsApp?</h2></div><div className="panel-body"><p id="resend-whatsapp-description">Send the selected published payout details to <strong>{resendDialog.recipients} recipient{resendDialog.recipients===1?"":"s"}</strong>? People already sent a message will receive another one. Payment amounts and the original review deadline remain unchanged.</p>{resendState.error ? <p role="alert" className="payout-inline-message error">{resendState.error}</p> : null}</div>
+      <div className="form-actions"><button className="button secondary" type="button" disabled={resendState.busy} onClick={()=>setResendDialog(null)}>Cancel</button><button className="button" type="button" disabled={resendState.busy} onClick={resendWhatsapp}>{resendState.busy?"Queuing…":"Confirm resend"}</button></div>
+    </section></div> : null}
     {publishDialogOpen ? <div className="modal-backdrop confirmation-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) closePublishDialog(); }} role="presentation">
       <section aria-describedby="publish-payment-dialog-description" aria-labelledby="publish-payment-dialog-title" aria-modal="true" className="modal-panel confirmation-dialog" ref={publishDialogRef} role="alertdialog">
         <div className="panel-head">

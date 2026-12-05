@@ -1,3 +1,5 @@
+import { loadPayoutWhatsappResendStates } from "@/lib/payout-whatsapp-resends";
+import { payoutWhatsappState, canResendPayoutWhatsapp, payoutWhatsappCohortStatus } from "@/lib/payout-whatsapp-status";
 import { loadPayoutProcessingInstructions, loadPayoutOverlappingProcessing } from "@/lib/payout-processing-instructions";
 import { withOverlappingProcessing } from "@/lib/payout-overlapping-processing";
 import { validPayoutPublicationPeriod, validPayoutSelectionPeriod, PAYOUT_SELECTION_PERIOD_ERROR } from "@/lib/payout-publication-period";
@@ -166,6 +168,7 @@ async function withPayoutReviewStatuses(
     subject_id: string;
     station_id: string;
     notification_status: string;
+    id: string; published_at: string; whatsapp_enabled: boolean | null;
     version_hash: string | null;
     dependency_hash: string | null;
     source_change_id: string | null;
@@ -186,7 +189,7 @@ async function withPayoutReviewStatuses(
       audience === "workforce"
         ? readAllRows(admin
           .from("workforce_payout_publications")
-          .select("workforce_id,station_id,notification_status,dependency_hash,target_amount:snapshot->item->>net_amount")
+          .select("id,published_at,whatsapp_enabled:notification_config_snapshot->>whatsapp_notification_enabled,workforce_id,station_id,notification_status,dependency_hash,target_amount:snapshot->item->>net_amount")
           .eq("company_id", companyId)
           .eq("publication_kind", "worksheet")
           .eq("period_start", fromDate)
@@ -199,7 +202,7 @@ async function withPayoutReviewStatuses(
           .order("id", { ascending: false }))
         : readAllRows(admin
           .from("helper_payout_publications")
-          .select("helper_id,station_id,notification_status,snapshot_hash,payout_dependency_hash,payout_source_change_id")
+          .select("id,published_at,whatsapp_enabled:notification_config_snapshot->>whatsapp_notification_enabled,helper_id,station_id,notification_status,snapshot_hash,payout_dependency_hash,payout_source_change_id")
           .eq("company_id", companyId)
           .eq("period_start", fromDate)
           .eq("period_end", toDate)
@@ -222,6 +225,7 @@ async function withPayoutReviewStatuses(
         subject_id: String(audience === "helpers" ? publication.helper_id : publication.workforce_id),
         station_id: String(publication.station_id),
         notification_status: String(publication.notification_status),
+        id: String(publication.id), published_at: String(publication.published_at), whatsapp_enabled: publication.whatsapp_enabled == null ? null : String(publication.whatsapp_enabled) === "true",
         version_hash: publication[audience === "helpers" ? "snapshot_hash" : "dependency_hash"] == null
           ? null
           : String(publication[audience === "helpers" ? "snapshot_hash" : "dependency_hash"]),
@@ -279,19 +283,25 @@ async function withPayoutReviewStatuses(
     }
   }
   const statusBySubject = new Map(submissions.map((entry) => [`${String(entry.subject_id)}|${String(entry.location_id)}`, String(entry.status)]));
+  const resendStates = await loadPayoutWhatsappResendStates(companyId,audience,publications.map(p=>p.id));
   const publicationBySubject = new Map<string, {
+    id: string; publishedAt: string; enabled: boolean | null;
     status: string;
     versionHash: string | null;
     dependencyHash: string | null;
     sourceChangeId: string | null;
     targetAmount: number | null;
   }>();
+  const cohortStates=new Map<string,string[]>();
+  const visiblePublicationLocations=new Set(rows.flatMap(row=>row.locationId?[row.locationId]:[]));
+  for(const p of publications){if(!visiblePublicationLocations.has(p.station_id))continue;const key=`${p.subject_id}|${p.published_at}`;cohortStates.set(key,[...(cohortStates.get(key)??[]),p.notification_status]);}
   const publishedSubjectIds = new Set<string>();
   publications.forEach((entry) => {
     publishedSubjectIds.add(String(entry.subject_id));
     const key = `${String(entry.subject_id)}|${String(entry.station_id)}`;
     if (!publicationBySubject.has(key)) {
       publicationBySubject.set(key, {
+        id: entry.id, publishedAt: entry.published_at, enabled: entry.whatsapp_enabled,
         status: String(entry.notification_status),
         versionHash: entry.version_hash,
         dependencyHash: entry.dependency_hash,
@@ -378,6 +388,7 @@ async function withPayoutReviewStatuses(
       const workforceId = String(row.reviewSubjectId ?? "");
       const mappingUnlocked = audience === "workforce" && unlockedWorkforceIds.has(workforceId);
       const publication = subjectKey ? publicationBySubject.get(subjectKey) : null;
+      const whatsappDelivery=publication ? resendStates.get(publication.id) ?? payoutWhatsappCohortStatus(cohortStates.get(`${workforceId}|${publication.publishedAt}`)??[publication.status]) : "";
       const publicationLockState: WorkforcePayoutRow["publicationLockState"] = mappingUnlocked
           ? "unlocked"
           : publishedSubjectIds.has(workforceId)
@@ -432,6 +443,9 @@ async function withPayoutReviewStatuses(
         ...row,
         status,
         publicationLockState,
+        whatsappPublicationId: publication && ["under_review","approved"].includes(String(reviewStatus)) ? publication.id : null,
+        whatsappStatus: publication && ["under_review","approved"].includes(String(reviewStatus)) ? payoutWhatsappState(whatsappDelivery, publication.enabled) : null,
+        whatsappCanResend: Boolean(publication && ["under_review","approved"].includes(String(reviewStatus)) && canResendPayoutWhatsapp(whatsappDelivery)),
         publicationPaymentReady: paymentReadySubjectIds.has(workforceId),
         publicationTargetAmount: audience === "workforce" ? publication?.targetAmount ?? null : null,
         reviewToken,

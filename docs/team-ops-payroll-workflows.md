@@ -1493,3 +1493,27 @@ loading payout data; publishing, new bank-file creation and manual/bulk import
 requests enforce the same server check. Existing multi-month bank evidence,
 history, re-download and finalization retain their original period validator so
 already-created instructions can still be resolved. No bank records are changed.
+
+Published Workforce/Helper payouts expose a scoped, cascading WhatsApp Status
+facet: Sent (provider accepted) and Skipped (WhatsApp was disabled/skipped).
+Queued, failed and uncertain attempts are not labelled Sent or Skipped. A
+multi-location publication cohort has one recipient-level outcome within the
+visible locations. Selecting this filter excludes unpublished rows; export uses
+the same selection. Existing selected zero-match filter values remain removable.
+
+Resend WhatsApp requires the same publishing permission and explicit confirmation.
+It queues one audited request per selected person/period, using only selected
+published snapshots and the current approved company template/registered mobile.
+It does not create a payout revision, App notification, bank instruction or new
+review deadline. Previously sent recipients intentionally receive another message
+only after confirmation. The original publication and financial evidence remain
+immutable. Confirmation operation IDs replay safely; pending/sending/uncertain
+original or resend jobs block another attempt, including at another location.
+Provider ambiguity is retained as uncertain, never automatically resent. The
+authenticated API starts bounded delivery and the Ops notification cron drains
+remaining pending work. Only metadata is loaded for the filter.
+
+Apply `20261205110023_payout_whatsapp_resends.sql` before the app release.
+Regression: `test-payout-whatsapp-resends.mjs` applies it twice and verifies scope,
+stale publications, idempotent queue/claim and unchanged publication evidence;
+the status/worker/API tests mock every external message request.

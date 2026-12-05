@@ -12,6 +12,7 @@ export type WorkforcePayoutFilterableRow = {
   paymentMethodBreakdown: Array<{ label: string }>;
   model?: string;
   bankFileStatus?: string;
+  whatsappStatus?: "Sent" | "Skipped" | null;
   paymentSummary?: {
     status: string | null;
     paidAmount: number;
@@ -76,6 +77,7 @@ export type WorkforcePayoutFilterSelection = {
   profiles?: readonly string[];
   models?: readonly string[];
   bankFiles?: readonly string[];
+  whatsappStatuses?: readonly string[];
 };
 
 export const WORKFORCE_PAYOUT_FILTER_NONE = "__WORKFORCE_PAYOUT_FILTER_NONE__";
@@ -142,5 +144,6 @@ export function matchesWorkforcePayoutFilters(
     && includesSelected(filters.readiness ?? [], workforcePayoutReadiness(row))
     && includesSelected(filters.profiles ?? [], row.dropxStatus)
     && includesSelected(filters.bankFiles ?? [], row.bankFileStatus ?? "Not available")
+    && includesSelected(filters.whatsappStatuses ?? [], row.whatsappStatus ?? "")
     && includesSelectedFacet(filters.models ?? [], row.model ?? "");
 }
