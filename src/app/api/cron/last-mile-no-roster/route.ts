@@ -157,6 +157,7 @@ export async function GET(request: Request) {
       .in("location_id", locationIds)
       .eq("is_active", true)
       .is("deleted_at", null)
+      .not("lifecycle_status", "in", '("offboarding","offboarded")')
       .limit(5000),
   ]);
   if (empResult.error) return NextResponse.json({ error: empResult.error.message }, { status: 500 });
