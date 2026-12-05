@@ -46,8 +46,15 @@ Useful: `Get-Content irt.log -Tail 40`, `state\health.json` (last run), `state\s
 
 ## Behaviour to know
 
-- A daily alert is marked done only after WhatsApp accepted it. A failed send is retried every 10 minutes (max 4 tries)
-  while the 60-minute window after the scheduled time is open; a 06:00 report is never sent at 09:00.
+- After the first full data pull, any store whose shipment list (or other wanted part) failed waits 30 seconds
+  (`PULL_RETRY_GAP_MS`) and is pulled again (up to `PULL_MAX_ATTEMPTS`, default 3 total tries including the first).
+  Only then are cards built/sent. Incomplete stores still skip send for this tick; the next hourly / catch-up poll
+  tries the pull again.
+- A daily alert is marked done only after WhatsApp accepted it. A plain WhatsApp send failure gets one in-tick retry
+  (`SEND_MAX_ATTEMPTS=2`, `SEND_RETRY_GAP_MS`); unconfirmed 504s are not retried in-tick. Failed daily sends are also
+  retried every 10 minutes (max 4 tries) while the 60-minute catch-up window is open; a 06:00 report is never sent at
+  09:00. Stow failures wait for the next hourly poll.
+
 - Report Bot `504 ... did not confirm the message in the group` means the card was written to WhatsApp but the bot never
   saw it confirmed, so it may already be in the group. The bot forgets the `client_ref` after that error, so a retry
   can post the card again. Such a daily card therefore gets one more try (2 attempts), and the log line ends with

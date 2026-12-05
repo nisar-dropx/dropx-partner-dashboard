@@ -1,5 +1,5 @@
 /**
- * One scheduler tick: decide what is due, scrape once, build / deliver the alerts, update state.
+ * One scheduler tick: decide what is due, scrape (with pull retries), build / deliver the alerts, update state.
  * Every side effect is injected (deps) so the whole flow is unit-testable without WhatsApp or Amazon.
  *
  * Delivery modes
@@ -29,15 +29,65 @@ const MAX_STOW_MESSAGES = 3;
 const RETRY_GAP_MIN = 10;
 const MAX_ATTEMPTS = 4;
 // A send the Report Bot could not confirm may still be in the group, and a retry posts it again (the bot forgets the
-// client_ref after that failure). Allow one more try, not three.
+// client_ref after that failure). Allow one more try across later ticks, not three.
 const MAX_UNCONFIRMED_ATTEMPTS = 2;
 const UNCONFIRMED_NOTE = " [unconfirmed: it may already be in the group]";
+// After the first full pull: wait, re-fetch only stores whose list/parts failed, one more try, then stop.
+// The next hourly / catch-up tick still retries anything still due.
+const DEFAULT_PULL_RETRY_GAP_MS = 30_000;
+const DEFAULT_PULL_MAX_ATTEMPTS = 3; // first pull + 2 retries of failed stores
+// WhatsApp: one in-tick retry is enough (first send + 1). Unconfirmed 504s are not retried in-tick.
+const DEFAULT_SEND_RETRY_GAP_MS = 30_000;
+const DEFAULT_SEND_MAX_ATTEMPTS = 2;
 
 /** Counts one failed try of a daily job. An earlier unconfirmed send keeps the lower attempt cap for good. */
 function bumpAttempt(state, key, nowMs, unconfirmed = false) {
   const prev = state.jobAttempts?.[key];
   const flag = unconfirmed || prev?.unconfirmed === true;
   state.jobAttempts = { ...state.jobAttempts, [key]: { n: (prev?.n ?? 0) + 1, at: nowMs, ...(flag ? { unconfirmed: true } : {}) } };
+}
+
+/**
+ * A store whose wanted parts errored or whose shipment list is incomplete must be pulled again.
+ * @param {object|undefined} snap
+ * @param {string[]} parts
+ */
+export function storeNeedsPullRetry(snap, parts) {
+  if (!snap) return true;
+  const want = parts ?? [];
+  if (want.includes("shipments") && snap.shipmentsComplete === false) return true;
+  for (const p of want) {
+    if (snap.errors?.[p]) return true;
+  }
+  return false;
+}
+
+/**
+ * Replace stores in `base` with any matching stores from `patch` (same store code).
+ * Keeps base store order; appends any new codes from the patch.
+ */
+export function mergeScrapeResult(base, patch) {
+  if (!patch?.stores?.length) return base;
+  const byCode = new Map((base.stores ?? []).map((s) => [s.store, s]));
+  for (const s of patch.stores) byCode.set(s.store, s);
+  const order = [];
+  const seen = new Set();
+  for (const s of base.stores ?? []) {
+    order.push(byCode.get(s.store));
+    seen.add(s.store);
+  }
+  for (const s of patch.stores) {
+    if (seen.has(s.store)) continue;
+    order.push(s);
+    seen.add(s.store);
+  }
+  return {
+    ...base,
+    scrapedAt: patch.scrapedAt ?? base.scrapedAt,
+    freshness: patch.freshness ?? base.freshness,
+    errors: { ...(base.errors ?? {}), ...(patch.errors ?? {}) },
+    stores: order,
+  };
 }
 
 export const DEFAULT_OPTS = Object.freeze({
@@ -55,6 +105,10 @@ export const DEFAULT_OPTS = Object.freeze({
   maxLateMin: 0, // 0 = off; stow alerts are already gated on IRT data confirmed after each SLA
   minPending: 1,
   sendGapMs: 2000,
+  pullRetryGapMs: DEFAULT_PULL_RETRY_GAP_MS,
+  pullMaxAttempts: DEFAULT_PULL_MAX_ATTEMPTS,
+  sendRetryGapMs: DEFAULT_SEND_RETRY_GAP_MS,
+  sendMaxAttempts: DEFAULT_SEND_MAX_ATTEMPTS,
 });
 
 const hash = (s) => createHash("sha1").update(s).digest("hex").slice(0, 12);
@@ -135,26 +189,54 @@ export async function runTick({ nowMs, stores, state, deps, opts: o = {}, log = 
     for (const code of codes) if (opts.preview || yesterdayOpen(code)) yesterdayStores.add(code);
   }
   const scrapeStores = stores.filter((s) => wantStores.has(s.code));
+  const wantParts = [...parts];
   const needYesterday = scrapeStores.some((s) => yesterdayStores.has(s.code));
   log(
-    `[irt] due: ${dailyDue.map((d) => `${d.job.id}(${d.stores.join(",")})`).join(" ") || "-"}${runPoll ? " poll" : ""} | parts ${[...parts].join(",")} | yesterday ${needYesterday ? scrapeStores.filter((s) => yesterdayStores.has(s.code)).map((s) => s.code).join(",") : "none open"}`,
+    `[irt] due: ${dailyDue.map((d) => `${d.job.id}(${d.stores.join(",")})`).join(" ") || "-"}${runPoll ? " poll" : ""} | parts ${wantParts.join(",")} | yesterday ${needYesterday ? scrapeStores.filter((s) => yesterdayStores.has(s.code)).map((s) => s.code).join(",") : "none open"}`,
   );
 
   const BOTH = ["yesterday", "today"];
-  const scrape = await deps.scrape({
-    stores: scrapeStores,
-    parts: [...parts],
-    shipmentDays: needYesterday ? BOTH : ["today"],
-    shipmentDaysByStore: Object.fromEntries(scrapeStores.map((s) => [s.code, yesterdayStores.has(s.code) ? BOTH : ["today"]])),
+  const scrapeArgsFor = (storeList) => ({
+    stores: storeList,
+    parts: wantParts,
+    shipmentDays: storeList.some((s) => yesterdayStores.has(s.code)) ? BOTH : ["today"],
+    shipmentDaysByStore: Object.fromEntries(storeList.map((s) => [s.code, yesterdayStores.has(s.code) ? BOTH : ["today"]])),
   });
+
+  const maxPullAttempts = Math.max(1, Math.min(5, Number(opts.pullMaxAttempts) || DEFAULT_PULL_MAX_ATTEMPTS));
+  const pullRetryGapMs = Math.max(0, Number(opts.pullRetryGapMs) || 0);
+
+  let scrape = await deps.scrape(scrapeArgsFor(scrapeStores));
   result.scraped = true;
-  const snaps = Object.fromEntries(scrape.stores.map((s) => [s.store, s]));
+
+  for (let attempt = 2; attempt <= maxPullAttempts; attempt++) {
+    const byCode = Object.fromEntries((scrape.stores ?? []).map((s) => [s.store, s]));
+    const failedStores = scrapeStores.filter((s) => storeNeedsPullRetry(byCode[s.code], wantParts));
+    if (!failedStores.length) break;
+    if (pullRetryGapMs > 0) {
+      log(`[irt] ${failedStores.length} store pull(s) incomplete (${failedStores.map((s) => s.code).join(",")}) — waiting ${Math.round(pullRetryGapMs / 1000)}s then retry ${attempt}/${maxPullAttempts}`);
+      await deps.sleep?.(pullRetryGapMs);
+    } else {
+      log(`[irt] ${failedStores.length} store pull(s) incomplete (${failedStores.map((s) => s.code).join(",")}) — retry ${attempt}/${maxPullAttempts}`);
+    }
+    const patch = await deps.scrape(scrapeArgsFor(failedStores));
+    scrape = mergeScrapeResult(scrape, patch);
+  }
+
+  const stillIncomplete = scrapeStores
+    .filter((s) => storeNeedsPullRetry(Object.fromEntries((scrape.stores ?? []).map((x) => [x.store, x]))[s.code], wantParts))
+    .map((s) => s.code);
+  if (stillIncomplete.length) {
+    log(`[irt] giving up pull retries for ${stillIncomplete.join(",")} after ${maxPullAttempts} attempt(s) — next poll will try again`);
+  }
+
+  const snaps = Object.fromEntries((scrape.stores ?? []).map((s) => [s.store, s]));
 
   // Yesterday cache: only still-open shipments, so a late-night arrival is still watched after midnight. It is
   // replaced only from a complete read of yesterday; a failed or partial read keeps the old rows, and the stow step
   // below refuses to alert from an incomplete list anyway.
   if (parts.has("shipments")) {
-    for (const s of scrape.stores) {
+    for (const s of scrape.stores ?? []) {
       if (!yesterdayStores.has(s.store) || !Array.isArray(s.shipments) || s.shipmentsComplete === false) continue;
       state.yesterdayCache[s.store] = { date: yesterday, shipments: s.shipments.filter((x) => x.receivedDate === yesterday && x.pending > 0) };
     }
@@ -162,6 +244,10 @@ export async function runTick({ nowMs, stores, state, deps, opts: o = {}, log = 
 
   const groupOpts = { testGroup: opts.testGroup || opts.routeOverride, stationMap: opts.stationMap, fallback: opts.fallbackGroup };
   let sentCount = 0;
+  const maxSendAttempts = Math.max(1, Math.min(5, Number(opts.sendMaxAttempts) || DEFAULT_SEND_MAX_ATTEMPTS));
+  const sendRetryGapMs = Math.max(0, Number(opts.sendRetryGapMs) || 0);
+  /** @type {Array<{kind:'daily'|'stow', label:string, built:object, store:string, dedupeKey:string, clientRef:string, jobKey?:string, sentNow?:Set<string>, last?:object}>} */
+  const retryQueue = [];
 
   async function deliver({ built, store, dedupeKey, clientRef }) {
     const decision = await deps.policy(built.messageType, store, nowMs);
@@ -187,13 +273,96 @@ export async function runTick({ nowMs, stores, state, deps, opts: o = {}, log = 
       await deps.send({ to: group.to, clientRef: ref, png, caption: built.caption });
     } catch (err) {
       const unconfirmed = err?.unconfirmed === true;
-      return { outcome: "failed", reason: String(err?.message ?? err) + (unconfirmed ? UNCONFIRMED_NOTE : ""), unconfirmed };
+      // Only WhatsApp /send failures are retried in-tick (once). Render / routing stay final.
+      return {
+        outcome: "failed",
+        reason: String(err?.message ?? err) + (unconfirmed ? UNCONFIRMED_NOTE : ""),
+        unconfirmed,
+        retryable: true,
+      };
     }
     sentCount++;
     if (persistSent) {
       await deps.recordSend?.({ messageType: built.messageType, store, policyVersion: decision.policyVersion, dedupeKey, meta: { via: group.via } });
     }
     return { outcome: "sent", via: group.via };
+  }
+
+  function acceptDaily(label, key, built, r) {
+    result.sent.push(label);
+    if (persistSent) {
+      markSent(state, key, { type: built.messageType, store: built.store ?? label.split("/")[1] }, nowMs);
+      markJobDone(state, key, nowMs, "sent");
+      save();
+    }
+  }
+
+  function acceptStow(label, built, r) {
+    if (r.outcome === "sent") {
+      result.sent.push(`${label} x${built.refs.length}`);
+      if (persistSent) {
+        for (const ref of built.refs) markSent(state, stowKey(ref), { type: built.messageType, store: built.store }, nowMs);
+        save();
+      }
+    } else {
+      result.skipped.push(`${label}: preview`);
+    }
+  }
+
+  function finalizeDailyFailure(label, key, r) {
+    result.failed.push(`${label}: ${r.reason}`);
+    if (persistSent) bumpAttempt(state, key, nowMs, r.unconfirmed === true);
+    save();
+  }
+
+  function finalizeStowFailure(label, r) {
+    result.failed.push(`${label}: ${r.reason}`);
+  }
+
+  /**
+   * After cards are built: one WhatsApp retry for plain send failures (not unconfirmed 504s).
+   */
+  async function flushSendRetries() {
+    let pending = retryQueue.splice(0);
+    for (let attempt = 2; attempt <= maxSendAttempts && pending.length; attempt++) {
+      if (sendRetryGapMs > 0) {
+        log(`[irt] ${pending.length} send(s) failed — waiting ${Math.round(sendRetryGapMs / 1000)}s then retry ${attempt}/${maxSendAttempts}`);
+        await deps.sleep?.(sendRetryGapMs);
+      } else {
+        log(`[irt] ${pending.length} send(s) failed — retry ${attempt}/${maxSendAttempts}`);
+      }
+      const still = [];
+      for (const item of pending) {
+        const r = await deliver({ built: item.built, store: item.store, dedupeKey: item.dedupeKey, clientRef: item.clientRef });
+        item.last = r;
+        if (item.kind === "daily") {
+          log(`[irt] ${item.label}: ${r.outcome} (retry ${attempt}/${maxSendAttempts})${r.reason ? ` - ${r.reason}` : ""}${r.via ? ` (${r.via})` : ""}`);
+          if (r.outcome === "sent") acceptDaily(item.label, item.jobKey, item.built, r);
+          else if (r.outcome === "policy") {
+            result.skipped.push(`${item.label}: ${r.reason}`);
+            if (persistSent) markJobDone(state, item.jobKey, nowMs, "policy");
+            save();
+          } else if (r.outcome === "failed" && r.retryable && !r.unconfirmed) still.push(item);
+          else if (r.outcome === "failed") finalizeDailyFailure(item.label, item.jobKey, r);
+          else result.skipped.push(`${item.label}: ${r.outcome}`);
+        } else {
+          log(`[irt] ${item.label}: ${r.outcome} (retry ${attempt}/${maxSendAttempts}, ${item.built.refs.length} shipment${item.built.refs.length === 1 ? "" : "s"})${r.reason ? ` - ${r.reason}` : ""}`);
+          if (r.outcome === "sent" || r.outcome === "preview") {
+            item.built.refs.forEach((ref) => item.sentNow?.add(ref));
+            acceptStow(item.label, item.built, r);
+          } else if (r.outcome === "failed" && r.retryable && !r.unconfirmed) still.push(item);
+          else if (r.outcome === "failed") finalizeStowFailure(item.label, r);
+          else result.skipped.push(`${item.label}: ${r.outcome}${r.reason ? ` - ${r.reason}` : ""}`);
+        }
+      }
+      pending = still;
+    }
+    for (const item of pending) {
+      const r = item.last ?? { outcome: "failed", reason: "send failed" };
+      log(`[irt] ${item.label}: giving up after ${maxSendAttempts} send attempt(s) - ${r.reason ?? r.outcome}`);
+      if (item.kind === "daily") finalizeDailyFailure(item.label, item.jobKey, r);
+      else finalizeStowFailure(item.label, r);
+    }
   }
 
   // ---- daily jobs ---------------------------------------------------------------------------------------------
@@ -207,7 +376,7 @@ export async function runTick({ nowMs, stores, state, deps, opts: o = {}, log = 
         continue;
       }
       if (job.id !== "iol" && snap.shipmentsComplete === false) {
-        log(`[irt] ${label}: will retry - shipment list incomplete (${snap.errors?.shipments ?? "fetch failed"})`);
+        log(`[irt] ${label}: will retry next tick - shipment list incomplete (${snap.errors?.shipments ?? "fetch failed"})`);
         if (persistSent) bumpAttempt(state, key, nowMs);
         result.failed.push(`${label}: shipment list incomplete`);
         continue;
@@ -228,29 +397,30 @@ export async function runTick({ nowMs, stores, state, deps, opts: o = {}, log = 
         continue;
       }
       if (built.status === "retry") {
-        log(`[irt] ${label}: will retry - ${built.reason}`);
+        log(`[irt] ${label}: will retry next tick - ${built.reason}`);
         if (persistSent) bumpAttempt(state, key, nowMs);
         result.failed.push(`${label}: ${built.reason}`);
         continue;
       }
-      const r = await deliver({ built, store, dedupeKey: key, clientRef: `irt-${job.id}-${store}-${today}` });
+      const clientRef = `irt-${job.id}-${store}-${today}`;
+      const r = await deliver({ built, store, dedupeKey: key, clientRef });
       log(`[irt] ${label}: ${r.outcome}${r.reason ? ` - ${r.reason}` : ""}${r.via ? ` (${r.via})` : ""}`);
       if (r.outcome === "sent") {
-        result.sent.push(label);
-        if (persistSent) {
-          markSent(state, key, { type: built.messageType, store }, nowMs);
-          markJobDone(state, key, nowMs, "sent");
-        }
+        acceptDaily(label, key, built, r);
       } else if (r.outcome === "policy") {
         result.skipped.push(`${label}: ${r.reason}`);
         if (persistSent) markJobDone(state, key, nowMs, "policy");
+        save();
       } else if (r.outcome === "failed") {
-        result.failed.push(`${label}: ${r.reason}`);
-        if (persistSent) bumpAttempt(state, key, nowMs, r.unconfirmed === true);
+        // Unconfirmed 504: the card may already be in the group and the bot forgot client_ref — do not retry in-tick.
+        if (r.retryable && !r.unconfirmed && maxSendAttempts > 1 && deliverEnabled) {
+          retryQueue.push({ kind: "daily", label, built, store, dedupeKey: key, clientRef, jobKey: key, last: r });
+        } else {
+          finalizeDailyFailure(label, key, r);
+        }
       } else {
         result.skipped.push(`${label}: ${r.outcome}`);
       }
-      save();
     }
   }
 
@@ -300,31 +470,34 @@ export async function runTick({ nowMs, stores, state, deps, opts: o = {}, log = 
         // can never double-post, while the next hour (even after a late catch-up) is a new message.
         const slot = opts.repeatPending ? `-h${Math.floor((pollSlotMs(nowMs, opts.pollMinute) + 330 * 60_000) / 3_600_000)}` : "";
         const refsKey = hash([...built.refs].sort().join(","));
-        const r = await deliver({ built, store, dedupeKey: `stow|${store}|${refsKey}${slot}`, clientRef: `irt-stow-${store}-${refsKey}${slot}` });
+        const dedupeKey = `stow|${store}|${refsKey}${slot}`;
+        const clientRef = `irt-stow-${store}-${refsKey}${slot}`;
+        const r = await deliver({ built, store, dedupeKey, clientRef });
         log(`[irt] ${label}: ${r.outcome} (${built.refs.length} shipment${built.refs.length === 1 ? "" : "s"})${r.reason ? ` - ${r.reason}` : ""}`);
         if (r.outcome === "sent" || r.outcome === "preview") {
           built.refs.forEach((ref) => sentNow.add(ref));
-          if (r.outcome === "sent") {
-            result.sent.push(`${label} x${built.refs.length}`);
-            if (persistSent) {
-              for (const ref of built.refs) markSent(state, stowKey(ref), { type: built.messageType, store }, nowMs);
-              save();
-            }
-            continue;
-          }
-          result.skipped.push(`${label}: preview`);
+          acceptStow(label, built, r);
           continue;
         }
-        if (r.outcome === "failed") result.failed.push(`${label}: ${r.reason}`);
-        else result.skipped.push(`${label}: ${r.outcome}${r.reason ? ` - ${r.reason}` : ""}`);
+        if (r.outcome === "failed") {
+          if (r.retryable && !r.unconfirmed && maxSendAttempts > 1 && deliverEnabled) {
+            retryQueue.push({ kind: "stow", label, built, store, dedupeKey, clientRef, sentNow, last: r });
+          } else {
+            finalizeStowFailure(label, r);
+          }
+        } else {
+          result.skipped.push(`${label}: ${r.outcome}${r.reason ? ` - ${r.reason}` : ""}`);
+        }
         break;
       }
     }
     if (persistPoll) state.lastPollAt = nowMs;
   }
 
+  await flushSendRetries();
+
   // ---- dashboard ----------------------------------------------------------------------------------------------
-  if (deps.postPortal && scrape.stores.length) {
+  if (deps.postPortal && scrape.stores?.length) {
     const p = await deps.postPortal(scrape);
     if (p && !p.ok && !p.skipped) log(`[irt] portal snapshot not saved: ${p.reason}`);
     else if (p?.skipped && p.reason) log(`[irt] portal snapshot skipped: ${p.reason}`);

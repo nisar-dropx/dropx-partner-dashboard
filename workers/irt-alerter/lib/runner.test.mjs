@@ -1,22 +1,43 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { runTick } from "./runner.mjs";
+import { mergeScrapeResult, runTick, storeNeedsPullRetry } from "./runner.mjs";
 import { emptyState } from "./state.mjs";
 import { IST, shipment, snapshot } from "./fixtures.mjs";
 
 const stores = [{ code: "TCD4", city: "Chennai" }];
 const stationMap = { TCD4: "grp-tcd4@g.us" };
 
-function harness({ snapFor, policy, sendError } = {}) {
-  const calls = { scrape: [], sent: [], previews: [], recorded: [], saves: 0, portal: 0 };
+function harness({ snapFor, policy, sendError, failTimes = Infinity, scrapeFailTimes = 0 } = {}) {
+  const calls = { scrape: [], sent: [], previews: [], recorded: [], saves: 0, portal: 0, sleeps: [], sendTries: 0 };
+  let failsLeft = failTimes;
+  let scrapeFailsLeft = scrapeFailTimes;
   const deps = {
     scrape: async (a) => {
       calls.scrape.push(a);
-      return { scrapedAt: "x", stores: a.stores.map((s) => snapFor(s)), freshness: {}, errors: {} };
+      const forceIncomplete = scrapeFailsLeft > 0;
+      if (forceIncomplete) scrapeFailsLeft--;
+      return {
+        scrapedAt: "x",
+        stores: a.stores.map((s) => {
+          const snap = snapFor(s);
+          if (!forceIncomplete) return snap;
+          return {
+            ...snap,
+            shipmentsComplete: false,
+            errors: { ...(snap.errors ?? {}), shipments: "HTTP 504" },
+          };
+        }),
+        freshness: {},
+        errors: {},
+      };
     },
     render: async (card) => Buffer.from(`png:${card.kind}`),
     send: async (m) => {
-      if (sendError) throw sendError instanceof Error ? sendError : new Error(sendError);
+      calls.sendTries++;
+      if (sendError && failsLeft > 0) {
+        failsLeft--;
+        throw sendError instanceof Error ? sendError : new Error(sendError);
+      }
       calls.sent.push(m);
       return {};
     },
@@ -30,7 +51,9 @@ function harness({ snapFor, policy, sendError } = {}) {
       calls.saves++;
     },
     writePreview: (name) => calls.previews.push(name),
-    sleep: async () => {},
+    sleep: async (ms) => {
+      calls.sleeps.push(ms);
+    },
   };
   return { deps, calls };
 }
@@ -65,23 +88,83 @@ test("06:00 tick sends the recon alert once and marks it done", async () => {
   assert.equal(calls.scrape.length, 1);
 });
 
-test("a failed send is not marked done and is retried only after the retry gap", async () => {
-  const { deps } = harness({ snapFor: clean, sendError: "worker 503" });
+test("storeNeedsPullRetry / mergeScrapeResult cover incomplete lists and store replacement", () => {
+  assert.equal(storeNeedsPullRetry(undefined, ["shipments"]), true);
+  assert.equal(storeNeedsPullRetry({ shipmentsComplete: false, errors: { shipments: "504" } }, ["shipments"]), true);
+  assert.equal(storeNeedsPullRetry({ shipmentsComplete: true, errors: { iol: "x" } }, ["shipments", "iol"]), true);
+  assert.equal(storeNeedsPullRetry({ shipmentsComplete: true, errors: {} }, ["shipments"]), false);
+  const merged = mergeScrapeResult(
+    { scrapedAt: "a", stores: [{ store: "TCD4", bad: 1 }, { store: "TTA5", ok: 1 }], errors: { budget: "old" } },
+    { scrapedAt: "b", stores: [{ store: "TCD4", good: 1 }], errors: {} },
+  );
+  assert.equal(merged.scrapedAt, "b");
+  assert.deepEqual(merged.stores.map((s) => s.store), ["TCD4", "TTA5"]);
+  assert.equal(merged.stores[0].good, 1);
+  assert.equal(merged.stores[1].ok, 1);
+});
+
+test("an incomplete pull is retried twice in-tick (30s gaps) then left for the next poll", async () => {
+  const { deps, calls } = harness({ snapFor: clean, scrapeFailTimes: Infinity });
   const state = emptyState();
   const t = IST("2026-12-03T06:02:00");
-  const r = await runTick({ nowMs: t, stores, state, deps, opts: live, log: () => {} });
+  const logs = [];
+  const r = await runTick({ nowMs: t, stores, state, deps, opts: live, log: (m) => logs.push(m) });
+  assert.equal(r.sent.length, 0);
+  assert.ok(r.failed.some((f) => /incomplete/.test(f)));
+  assert.equal(calls.scrape.length, 3); // first pull + 2 retries of the failed store
+  assert.equal(calls.scrape[1].stores.map((s) => s.code).join(","), "TCD4");
+  assert.deepEqual(calls.sleeps.filter((ms) => ms === 30_000), [30_000, 30_000]);
+  assert.ok(logs.some((m) => m.includes("giving up pull retries")));
+  assert.equal(state.jobsDone["2026-12-03|recon|TCD4"], undefined);
+});
+
+test("a pull that fails once then completes on retry sends the card and logs correctly", async () => {
+  const { deps, calls } = harness({ snapFor: clean, scrapeFailTimes: 1 });
+  const logs = [];
+  const r = await runTick({ nowMs: IST("2026-12-03T06:02:00"), stores, state: emptyState(), deps, opts: live, log: (m) => logs.push(m) });
+  assert.deepEqual(r.sent, ["recon/TCD4"]);
+  assert.equal(r.failed.length, 0);
+  assert.equal(calls.scrape.length, 2);
+  assert.deepEqual(calls.sleeps.filter((ms) => ms === 30_000), [30_000]);
+  assert.ok(logs.some((m) => m.includes("store pull(s) incomplete") && m.includes("retry 2/3")));
+  assert.equal(calls.recorded[0].messageType, "irt_recon_status");
+});
+
+test("a failed WhatsApp send gets one in-tick retry then is left for the next catch-up tick", async () => {
+  const { deps, calls } = harness({ snapFor: clean, sendError: "worker 503" });
+  const state = emptyState();
+  const t = IST("2026-12-03T06:02:00");
+  const logs = [];
+  const r = await runTick({ nowMs: t, stores, state, deps, opts: live, log: (m) => logs.push(m) });
   assert.equal(r.sent.length, 0);
   assert.equal(r.failed.length, 1);
   assert.equal(state.jobsDone["2026-12-03|recon|TCD4"], undefined);
   assert.equal(state.jobAttempts["2026-12-03|recon|TCD4"].n, 1);
+  assert.equal(calls.sendTries, 2); // first send + one retry
+  assert.deepEqual(calls.sleeps.filter((ms) => ms === 30_000), [30_000]);
+  assert.ok(logs.some((m) => m.includes("giving up after 2 send attempt(s)")));
 
   const soon = await runTick({ nowMs: t + 2 * 60_000, stores, state, deps, opts: live, log: () => {} });
   assert.equal(soon.ran, false); // within the 10 min retry gap, before the 06:05 poll
 
-  const { deps: ok, calls } = harness({ snapFor: clean });
+  const { deps: ok, calls: okCalls } = harness({ snapFor: clean });
   const later = await runTick({ nowMs: t + 11 * 60_000, stores, state, deps: ok, opts: live, log: () => {} });
   assert.deepEqual(later.sent, ["recon/TCD4"]);
-  assert.equal(calls.sent.length, 1);
+  assert.equal(okCalls.sent.length, 1);
+});
+
+test("a send that fails once then succeeds on the single in-tick retry is marked sent", async () => {
+  const { deps, calls } = harness({ snapFor: clean, sendError: "worker 503", failTimes: 1 });
+  const state = emptyState();
+  const logs = [];
+  const r = await runTick({ nowMs: IST("2026-12-03T06:02:00"), stores, state, deps, opts: live, log: (m) => logs.push(m) });
+  assert.deepEqual(r.sent, ["recon/TCD4"]);
+  assert.equal(r.failed.length, 0);
+  assert.ok(state.jobsDone["2026-12-03|recon|TCD4"]);
+  assert.equal(calls.sendTries, 2);
+  assert.deepEqual(calls.sleeps.filter((ms) => ms === 30_000), [30_000]);
+  assert.ok(logs.some((m) => m.includes("retry 2/2")));
+  assert.equal(calls.recorded[0].messageType, "irt_recon_status");
 });
 
 test("an unconfirmed send is labelled and gets only one more try, so the card cannot be posted three more times", async () => {
