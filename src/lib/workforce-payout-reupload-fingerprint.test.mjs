@@ -15,3 +15,9 @@ test('revoked workbook can be reuploaded and active retries stay idempotent',asy
 test('failed fingerprint lookup cannot bypass duplicate protection',async()=>{
   await assert.rejects(resolveRevokedPayoutFingerprint('abc',async()=>{throw new Error('Database unavailable')}),/Database unavailable/);
 });
+test('an excluded attendance-only file may be submitted anew without reviving old inputs',async()=>{
+  const next=await resolveRevokedPayoutFingerprint('abc',async hash=>hash==='abc'?{id:'old',revoked:false,excludedAttendanceOnly:true}:null);
+  assert.notEqual(next,'abc');
+  assert.equal(await resolveRevokedPayoutFingerprint('abc',async hash=>hash==='abc'?{id:'old',revoked:false,excludedAttendanceOnly:true}:{id:'active',revoked:false}),next);
+  assert.equal(await resolveRevokedPayoutFingerprint('abc',async hash=>hash==='abc'?{id:'old',revoked:true,excludedAttendanceOnly:true}:{id:'active',revoked:false}),next,'Revoking the old excluded file must not change the replacement identity');
+});

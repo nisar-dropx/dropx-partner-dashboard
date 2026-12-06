@@ -11,6 +11,8 @@ export async function testPayoutUploadHistory(db, { company, station, user, rows
   await db.query('insert into profiles values($1,$2,$3)', [user, company, 'Upload Operator']);
   const sql = readFileSync('supabase/migrations/20261206125227_payout_upload_history_revoke.sql', 'utf8');
   await db.exec(sql); await db.exec(sql);
+  const replaySql=readFileSync('supabase/migrations/20261206125803_excluded_attendance_reupload.sql','utf8');
+  await db.exec(replaySql);await db.exec(replaySql);
   let counter = 1000;
   const save = async entries => (await db.query(`select workforce_apply_payout_import($1,'2026-09-01','2026-09-30','test.xlsx',$2,$3,$4,$5) id`,
     [company, (++counter).toString(16).padStart(64,'0'), JSON.stringify(entries), user, [station]])).rows[0].id;
@@ -20,7 +22,10 @@ export async function testPayoutUploadHistory(db, { company, station, user, rows
   const original = await source();
   await db.query('update workforce_manual_attendance_exclusions set new_edits_from=clock_timestamp() where company_id=$1',[company]);
   assert.equal((await db.query('select workforce_manual_attendance_row_allowed($1,$2,$3) ok',[company,'2026-09-01',original.source_batch_id])).rows[0].ok,false);
+  const replay=async batchId=>(await db.query(`select workforce_payout_import_replay_state(company_id,effective_from,effective_to,file_sha256) state from workforce_payout_import_batches where id=$1`,[batchId])).rows[0].state;
+  assert.equal((await replay(original.source_batch_id)).excludedAttendanceOnly,true,'Old excluded attendance may be uploaded anew');
   const a = await save([attendance]);
+  assert.equal((await replay(a)).excludedAttendanceOnly,false,'New upload retries remain duplicates');
   assert.equal((await db.query('select undo_version from workforce_payout_import_batches where id=$1',[a])).rows[0].undo_version,1);
   assert.equal(Number((await source()).quantity),33);
   assert.equal((await db.query('select count(*)::int n from workforce_reviewed_attendance_values where workforce_id=$1',[attendance.workforce_id])).rows[0].n,1,'New uploads count after exclusion cutoff');
@@ -55,6 +60,7 @@ export async function testPayoutUploadHistory(db, { company, station, user, rows
 
   const production = {...rows[2],row_number:3,numeric_value:17};
   const mixed = await save([attendance, production]);
+  assert.equal((await replay(mixed)).excludedAttendanceOnly,false,'Mixed input files cannot bypass duplicate checks');
   const later = await save([{...attendance,numeric_value:37}]);
   const beforeMixed = (await db.query('select * from workforce_custom_production_inputs where source_batch_id=$1',[mixed])).rows;
   await assert.rejects(revoke(mixed),/later changes/);

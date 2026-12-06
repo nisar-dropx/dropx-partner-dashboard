@@ -560,13 +560,12 @@ export async function POST(request: Request) {
       inputSource === "manual" ? manualOperationId : null
     );
     const fileSha256 = await resolveRevokedPayoutFingerprint(originalFingerprint, async fingerprint => {
-      const batch = await supabaseAdmin!.from("workforce_payout_import_batches")
-        .select("id,workforce_payout_import_revocations(batch_id)").eq("company_id", companyId)
-        .eq("effective_from", batchFrom).eq("effective_to", batchTo).eq("file_sha256", fingerprint).maybeSingle();
+      const batch = await supabaseAdmin!.rpc("workforce_payout_import_replay_state", {
+        p_company: companyId, p_from: batchFrom, p_to: batchTo, p_fingerprint: fingerprint
+      });
       if (batch.error) throw new Error("Unable to verify the previous upload. Please retry before submitting.");
       if (!batch.data) return null;
-      const revocations = batch.data.workforce_payout_import_revocations;
-      return { id: batch.data.id, revoked: Array.isArray(revocations) ? revocations.length > 0 : Boolean(revocations) };
+      return { id: batch.data.id, revoked: Boolean(batch.data.revoked), excludedAttendanceOnly: Boolean(batch.data.excludedAttendanceOnly) };
     });
     let parsed;
     try {

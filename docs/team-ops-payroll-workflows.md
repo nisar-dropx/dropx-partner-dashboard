@@ -1539,6 +1539,10 @@ upload. All original import rows remain; a private revoke event records actor,
 reason, mode and affected count. Revoke requires edit permission and every location
 in the batch. Revoked workbooks may be uploaded again with a new, deterministic
 fingerprint; active retries remain idempotent. Helper uploads are unchanged.
+An entirely excluded attendance workbook can also be submitted anew; a mixed
+workbook cannot bypass duplicate checks. The compact replay lookup is added by
+`20261206125803_excluded_attendance_reupload.sql`. Its original excluded rows stay
+unchanged, and the replacement batch is accepted only once.
 
 Validation: `scripts/verify-workforce-payout-bulk-import.mjs` runs real import and
 revoke SQL in PGlite, applies the migration twice, and covers source restoration,
