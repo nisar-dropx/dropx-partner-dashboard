@@ -793,4 +793,6 @@ const {testRelativePayoutImport}=await import("./test-payout-relative-input-acti
 await testRelativePayoutImport(db,{company,station,user,rows});
 const {testAttendanceProcessingEdits}=await import("./test-attendance-processing-edits.mjs");
 await testAttendanceProcessingEdits(db,{company,station,user,rows});
+const {testPayoutUploadHistory}=await import("./test-payout-upload-history.mjs");
+await testPayoutUploadHistory(db,{company,station,user,rows});
 console.log("Workforce payout bulk-import migration verification passed.");

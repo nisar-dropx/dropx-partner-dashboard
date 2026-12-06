@@ -7,6 +7,7 @@ import Link from "next/link";
 import { AppShell } from "@/components/app-shell";
 import { PageHead } from "@/components/page-head";
 import { WorkforcePayoutBulkUpload } from "@/components/workforce-payout-bulk-upload";
+import { WorkforcePayoutUploadHistory } from "@/components/workforce-payout-upload-history";
 import {
   WorkforcePayoutTable,
   type WorkforcePayoutMappingUnlock,
@@ -876,6 +877,7 @@ export default async function WorkforcePayoutsPage({ searchParams = {} }: { sear
       {!error && publicationSelfHealRows.length
         ? <WorkforcePayoutPublicationSelfHeal periodStart={period.fromDate} periodEnd={period.toDate} rows={publicationSelfHealRows} />
         : null}
+      {audience === "workforce" ? <WorkforcePayoutUploadHistory fromDate={period.fromDate} /> : null}
       {canEdit ? <WorkforcePayoutBulkUpload audience={audience} fromDate={period.fromDate} toDate={period.toDate} /> : null}
       {provisional && !error
         ? <section className="panel message-panel warn"><div className="panel-body"><strong>Live payout updates are in progress</strong><p className="subtle">The latest worksheet is shown. Every selected payout will be rechecked before its notification is sent.</p></div></section>

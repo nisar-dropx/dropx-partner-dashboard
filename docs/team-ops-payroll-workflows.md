@@ -1517,3 +1517,30 @@ Apply `20261205110023_payout_whatsapp_resends.sql` before the app release.
 Regression: `test-payout-whatsapp-resends.mjs` applies it twice and verifies scope,
 stale publications, idempotent queue/claim and unchanged publication evidence;
 the status/worker/API tests mock every external message request.
+## Upload history and revoke — 6 December 2026
+
+Workforce Payouts → Upload history is a lazy-loaded, permission-scoped window with
+month, search and status filters. It shows uploaded values, associates, locations,
+dates, operator and revoke reason/time. Historical values are not a claim that the
+input remains effective; excluded November attendance is identified explicitly.
+
+The November policy uses batch provenance: uploads before 5 December 2026,
+08:38:39 UTC remain excluded; later uploads count. Revoke never changes that cutoff.
+Migration `20261206125227_payout_upload_history_revoke.sql` captures before/after
+source rows for new Workforce imports, including manual and relative inputs.
+Revoke restores their prior source/provenance atomically, rejects later changes,
+preserves saved Worked ID decisions, and retains bank/payroll guards. It queues
+publication refresh and invalidates the live worksheet through existing source
+triggers. A refresh delay is reported separately from a committed revoke.
+
+Older imports have no pre-images: revoke removes only surviving inputs owned by
+that batch, preserving later replacements. Old CLEAR actions require a correction
+upload. All original import rows remain; a private revoke event records actor,
+reason, mode and affected count. Revoke requires edit permission and every location
+in the batch. Revoked workbooks may be uploaded again with a new, deterministic
+fingerprint; active retries remain idempotent. Helper uploads are unchanged.
+
+Validation: `scripts/verify-workforce-payout-bulk-import.mjs` runs real import and
+revoke SQL in PGlite, applies the migration twice, and covers source restoration,
+exclusion provenance, CLEAR, superseding uploads, atomic rollback, processing
+locks, scope, tenant isolation, immutable history and queued refresh.

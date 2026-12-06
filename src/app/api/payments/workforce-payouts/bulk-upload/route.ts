@@ -29,6 +29,7 @@ import {
 } from "@/lib/workforce-payout-import";
 import { refreshWorkforcePayoutPublicationJobs } from "@/lib/workforce-payout-publication-refresh";
 import { workforcePayoutImportFingerprint } from "@/lib/workforce-payout-import-fingerprint";
+import { resolveRevokedPayoutFingerprint } from "@/lib/workforce-payout-reupload-fingerprint";
 import { processHelperPayoutImport } from "@/lib/helper-payout-import-server";
 import { loadWorkforcePayoutRows } from "@/lib/workforce-payout-loader";
 import { workforcePayoutDependencyHash } from "@/lib/workforce-payout-dependency";
@@ -554,10 +555,19 @@ export async function POST(request: Request) {
     if (file.size > MAX_FILE_BYTES) return errorResponse("The workbook must be 5 MB or smaller.", 413);
 
     const bytes = new Uint8Array(await file.arrayBuffer());
-    const fileSha256 = workforcePayoutImportFingerprint(
+    const originalFingerprint = workforcePayoutImportFingerprint(
       bytes,
       inputSource === "manual" ? manualOperationId : null
     );
+    const fileSha256 = await resolveRevokedPayoutFingerprint(originalFingerprint, async fingerprint => {
+      const batch = await supabaseAdmin!.from("workforce_payout_import_batches")
+        .select("id,workforce_payout_import_revocations(batch_id)").eq("company_id", companyId)
+        .eq("effective_from", batchFrom).eq("effective_to", batchTo).eq("file_sha256", fingerprint).maybeSingle();
+      if (batch.error) throw new Error("Unable to verify the previous upload. Please retry before submitting.");
+      if (!batch.data) return null;
+      const revocations = batch.data.workforce_payout_import_revocations;
+      return { id: batch.data.id, revoked: Array.isArray(revocations) ? revocations.length > 0 : Boolean(revocations) };
+    });
     let parsed;
     try {
       parsed = parseWorkforcePayoutWorkbook(bytes, { batchFrom, batchTo });
