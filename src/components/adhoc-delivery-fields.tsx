@@ -52,15 +52,25 @@ export function AdhocDeliveryFields({ locationId, policy, initialWorkDate }: { l
     <fieldset className="panel-body adhoc-da-fields">
       <legend>{policy === "van_execution" ? "Who performed the van deliveries?" : "Ad hoc ODCD delivery identity"}</legend>
       {policy === "paid_associate_day" ? <input name="delivery_performer_mode" type="hidden" value={mode} /> : null}
+      {policy === "paid_associate_day" ? <details className="adhoc-pay-info van_driver">
+        <summary><span aria-hidden="true">ⓘ</span> DA pay excluded</summary>
+        <p>{effect}</p>
+      </details> : null}
       <div className="form-grid two">
         {policy === "van_execution" ? (
-          <label>
-            Delivery performer *
-            <select className="field" name="delivery_performer_mode" onChange={(event) => { setVanMode(event.target.value as typeof vanMode); setConfirmed(false); }} value={vanMode} required>
+          <div>
+            <label htmlFor="adhoc-delivery-performer">Delivery performer *</label>
+            <select id="adhoc-delivery-performer" aria-describedby={vanMode ? "adhoc-payout-hint" : undefined} className="field" name="delivery_performer_mode" onChange={(event) => { setVanMode(event.target.value as typeof vanMode); setConfirmed(false); }} value={vanMode} required>
               <option value="" disabled>Choose who delivered</option>
               {Object.entries(modeCopy).map(([value, copy]) => <option key={value} value={value}>{copy.label}</option>)}
             </select>
-          </label>
+            {vanMode ? (
+              <details id="adhoc-payout-hint" className={`adhoc-pay-info ${vanMode}`} key={vanMode}>
+                <summary><span aria-hidden="true">ⓘ</span> {modeCopy[vanMode].badge}</summary>
+                <p>{effect}</p>
+              </details>
+            ) : null}
+          </div>
         ) : null}
         <label>
           Delivery work date *
@@ -86,13 +96,13 @@ export function AdhocDeliveryFields({ locationId, policy, initialWorkDate }: { l
         <input name="delivery_identity_confirmed" required type="checkbox" value="yes" checked={confirmed} onChange={e => setConfirmed(e.target.checked)} />
         <span>I confirm this person used their own listed delivery ID.</span>
       </label>
-      <details className="adhoc-pay-info" key={mode || "unselected"}>
-        <summary><span aria-hidden="true">ⓘ</span> {policy === "paid_associate_day" ? "DA pay excluded" : vanMode ? modeCopy[vanMode].badge : "Choose delivery performer"}</summary>
-        <p>{effect}</p>
-      </details>
+
       <style jsx>{`
-        .adhoc-pay-info { margin-top: 10px; max-width: 540px; font-size: 13px; }
+        .adhoc-pay-info { margin: 8px 0 0; max-width: 540px; font-size: 13px; }
         .adhoc-pay-info summary { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; list-style: none; border: 1px solid #ccd7e4; border-radius: 20px; padding: 5px 10px; color: #294668; background: #f4f7fb; font-weight: 600; }
+        .adhoc-pay-info.van_driver summary { color: #a32424; background: #fff0ef; border-color: #f3b4ae; }
+        .adhoc-pay-info.bike_da summary { color: #11633b; background: #ecf9f0; border-color: #a9dcbc; }
+        .adhoc-pay-info.existing_odcd summary { color: #86530c; background: #fff7e6; border-color: #edd198; }
         .adhoc-pay-info summary::-webkit-details-marker { display: none; }
         .adhoc-pay-info summary:focus-visible { outline: 2px solid #e85420; outline-offset: 2px; }
         .adhoc-pay-info p { margin: 8px 0 0; color: #52637a; line-height: 1.5; }
