@@ -22,13 +22,42 @@ export function PayoutCountDetails({ row, item }: { row: WorkforcePayoutRow; ite
         <button className="button secondary compact" type="button" onClick={() => dialog.current?.close()}>Close</button>
       </div>
       <div className={styles.body}>
-        <p>Counts used in this payout, at rate {units(item.rate)}. Dates with no matching count are shown as —.</p>
+        <p>Counts used in this payout, at rate {units(item.rate)}. Excluded dates show a reason and ⓘ for details. — means no matching payable line at this rate.</p>
         <div className="table-wrap"><ReportTable>
-          <thead><tr><th scope="col">Date</th>{threshold ? <><th scope="col">Reported</th><th scope="col">Excluded</th></> : null}<th scope="col">{threshold ? "Payable" : "Count"}</th></tr></thead>
-          <tbody>{days.map(day => <tr key={day.date}><td>{day.date.split("-").reverse().join("/")}</td>{threshold ? <><td>{day.available ? units(day.reported) : "—"}</td><td>{day.available ? units(day.excluded) : "—"}</td></> : null}<td>{day.available ? units(day.count) : "—"}</td></tr>)}</tbody>
-          <tfoot><tr><th scope="row">Total</th>{threshold ? <><td>{units(item.reportedCount ?? 0)}</td><td>{units(item.thresholdDeducted ?? 0)}</td></> : null}<td><strong>{units(item.count)}</strong></td></tr></tfoot>
+          <thead><tr><th scope="col">Date</th>{threshold ? <><th scope="col">Reported</th><th scope="col">Excluded</th></> : null}<th scope="col">{threshold ? "Payable" : "Count"}</th><th scope="col">Exclusion details</th></tr></thead>
+          <tbody>{days.map(day => <tr key={day.date}><td>{day.date.split("-").reverse().join("/")}</td>{threshold ? <><td>{day.available ? units(day.reported) : "—"}</td><td>{day.available ? units(day.excluded) : "—"}</td></> : null}<td>{day.exclusion ? "0 · Excluded" : day.available ? units(day.count) : "—"}</td><td className={styles.reason}>
+            {day.exclusion || day.excluded > 0 ? <>{day.exclusion?.reason ?? "Threshold exclusion"}<PayoutExclusionDetails day={day} row={row} item={item} /></> : "—"}
+          </td></tr>)}</tbody>
+          <tfoot><tr><th scope="row">Total</th>{threshold ? <><td>{units(item.reportedCount ?? 0)}</td><td>{units(item.thresholdDeducted ?? 0)}</td></> : null}<td><strong>{units(item.count)}</strong></td><td /></tr></tfoot>
         </ReportTable></div>
         {!days.length ? <p>No day-wise calculation details are available for this payout.</p> : null}
+      </div>
+    </dialog>
+  </>;
+}
+
+function PayoutExclusionDetails({ day, row, item }: { day: ReturnType<typeof payoutDailyCounts>[number]; row: WorkforcePayoutRow; item: WorkforcePayoutLine }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const titleId = useId();
+  const sourceCount = day.exclusion ? day.exclusion.sourceCount : day.reported;
+  const excludedCount = day.exclusion ? day.exclusion.sourceCount : day.excluded;
+  const countLabel = (value: number | null) => value === null ? "Unavailable in payout source" : units(value);
+  return <>
+    <button className={styles.trigger} type="button" aria-label={`Exclusion details for ${day.date}`} title="View exclusion details" onClick={() => dialog.current?.showModal()}><Info size={17} aria-hidden="true" /></button>
+    <dialog ref={dialog} className={styles.dialog} aria-labelledby={titleId} onClick={event => { event.stopPropagation(); if (event.target === event.currentTarget) dialog.current?.close(); }}>
+      <div className={styles.head}><div><h2 id={titleId}>Exclusion details · {day.date.split("-").reverse().join("/")}</h2><p>{row.dropxId} · {row.name} · {row.location} · {item.label}</p></div><button className="button secondary compact" type="button" onClick={() => dialog.current?.close()}>Close</button></div>
+      <div className={styles.body}>
+        <dl className={styles.facts}>
+          <dt>Reason</dt><dd>{day.exclusion?.reason ?? `${item.thresholdPeriod === "month" ? "Monthly" : "Daily"} combined minimum threshold`}</dd>
+          {day.exclusion?.reference ? <><dt>Payment request</dt><dd>{day.exclusion.reference}</dd></> : null}
+          {day.exclusion?.paymentStatus ? <><dt>Payment status</dt><dd>{day.exclusion.paymentStatus}</dd></> : null}
+          <dt>{day.exclusion ? "Units before day exclusion" : "Reported units"}</dt><dd>{countLabel(sourceCount)}</dd>
+          <dt>Excluded units</dt><dd>{countLabel(excludedCount)}</dd>
+          <dt>Payable units in this payout</dt><dd>{units(day.count)}</dd>
+          <dt>Rate</dt><dd>Rs {units(item.rate)}</dd>
+          <dt>Value excluded at this rate</dt><dd>{excludedCount === null ? "Unavailable" : `Rs ${units(excludedCount * item.rate)}`}</dd>
+        </dl>
+        <p>The excluded value is calculated from these units and this rate. It is not the amount of the separate payment request.</p>
       </div>
     </dialog>
   </>;

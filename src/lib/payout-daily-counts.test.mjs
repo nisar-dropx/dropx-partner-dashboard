@@ -19,3 +19,22 @@ test('threshold reported, excluded and payable reconcile without mixing other th
 test('zero count is available and distinct from missing details', () => {
   assert.equal(payoutDailyCounts([{ date: '2026-11-01', lines: [{ ...line, count: 0 }] }], line)[0].available, true);
 });
+test('paid ad hoc exclusion retains source units and reference without adding payable units', () => {
+  const days = [{ date: '2026-11-02', lines: [{ code: 'ADHOC_PAID_DAY', componentType: 'amount', count: 0, rate: 0 }], exclusion: {
+    reason: 'Already paid ad hoc', reference: '6OKN8LPCDW', paymentStatus: 'processed',
+    production: [{ code: 'DELIVERED', count: 75, rate: 10 }, { code: 'PICKUP', count: 99, rate: 10 }]
+  } }];
+  const before = JSON.stringify(days);
+  const [result] = payoutDailyCounts(days, line);
+  assert.equal(result.count, 0);
+  assert.equal(result.available, false);
+  assert.deepEqual(result.exclusion, { reason: 'Already paid ad hoc', reference: '6OKN8LPCDW', paymentStatus: 'processed', sourceCount: 75 });
+  assert.equal(JSON.stringify(days), before);
+});
+test('exclusion does not invent a source count for a different rate or unavailable source', () => {
+  for (const production of [[{ code: 'DELIVERED', count: 75, rate: 20 }], [{ code: 'DELIVERED', count: null, rate: 10 }], []]) {
+    const [result] = payoutDailyCounts([{ date: '2026-11-28', lines: [], exclusion: { reason: 'Excluded', production } }], line);
+    assert.equal(result.exclusion.sourceCount, null);
+    assert.equal(result.count, 0);
+  }
+});

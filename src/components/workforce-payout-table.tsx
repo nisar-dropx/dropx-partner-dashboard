@@ -104,6 +104,12 @@ export type WorkforcePayoutRow = {
     date: string;
     workDayUnits: number;
     attendanceSource: string;
+    exclusion?: {
+      reason: string;
+      reference?: string;
+      paymentStatus?: string;
+      production: Array<{ code: string; count: number | null; rate: number }>;
+    };
     deliveryReview?: { deliveries: number; threshold: number };
     routeFuel?: DailyRouteFuel;
     methodAmounts: Array<{ id: string; label: string; amount: number }>;

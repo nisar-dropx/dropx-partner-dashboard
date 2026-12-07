@@ -208,6 +208,7 @@ export async function loadWorkforcePayoutRows(
     .in("status", ["processed", "paid"])
     .or(`and(adhoc_work_date.gte.${workforcePaymentMonthStart(fromDate)},adhoc_work_date.lte.${toDate}),and(delivery_work_date.gte.${workforcePaymentMonthStart(fromDate)},delivery_work_date.lte.${toDate})`));
   if (paidDaysResult.error) return { rows: [] as WorkforcePayoutRow[], error: "Unable to verify paid ad hoc work. Retry before calculating payouts." };
+  const paidRequestStatus = new Map((paidDaysResult.data ?? []).map(request => [request.request_no, request.status]));
   const [absenceResult, reviewAbsenceResult] = await Promise.all([readAllRows(admin.from("payment_adhoc_driver_absences")
     .select("workforce_id,work_date,request_no").eq("company_id", companyId).eq("active", true)
     .gte("work_date", workforcePaymentMonthStart(fromDate)).lte("work_date", toDate)),
@@ -1250,11 +1251,31 @@ export async function loadWorkforcePayoutRows(
     let missingThresholdConfiguration = false;
     let missingRouteDistance = false;
     const dailyBreakdown: WorkforcePayoutRow["dailyBreakdown"] = dates.sort().reverse().map((date) => {
-      const replacement = absentDay(String(worker.id), date);
-      if (replacement) return absentBreakdown(date, replacement);
-      const paidAdhoc = paidDayForMapping(mapping, date);
-      if (paidAdhoc?.effect === "full_day") return paidAdhocDayBreakdown(date, paidAdhoc);
       const rows = eligibleDailyByDate.get(date) ?? [];
+      const withExclusionDetails = (breakdown: WorkforcePayoutRow["dailyBreakdown"][number], reason: string, reference?: string) => ({
+        ...breakdown,
+        exclusion: {
+          reason,
+          reference,
+          paymentStatus: reference ? paidRequestStatus.get(reference) : undefined,
+          production: productionRules.map(rule => ({
+            code: rule.code,
+            count: rows.length ? Number(resolveWorkforceCustomProductionUnits(payoutInputMaps, {
+              workforceId: String(worker.id), stationId: String(mapping.station_id), paymentFieldId: rule.paymentFieldId,
+              fieldCode: rule.code, date,
+              fallbackUnits: rule.customProduction ? 0 : rows.reduce((sum, daily) => sum + metricValue(daily, String(rule.source ?? "")), 0)
+            })) : null,
+            rate: Number(resolveWorkforcePaymentFieldRate(payoutInputMaps, {
+              workforceId: String(worker.id), stationId: String(mapping.station_id), paymentFieldId: rule.paymentFieldId,
+              fieldCode: rule.code, date, fallbackRate: conversionRateFor(mapping, location, rule, date, rows)
+            }))
+          }))
+        }
+      });
+      const replacement = absentDay(String(worker.id), date);
+      if (replacement) return withExclusionDetails(absentBreakdown(date, replacement), replacement === workedIdAbsenceReason ? "Marked absent by Worked ID review" : "Marked absent because a replacement driver was paid", replacement === workedIdAbsenceReason ? undefined : replacement);
+      const paidAdhoc = paidDayForMapping(mapping, date);
+      if (paidAdhoc?.effect === "full_day") return withExclusionDetails(paidAdhocDayBreakdown(date, paidAdhoc), "Full day excluded because ad hoc payment was already processed", paidAdhoc.requestNo);
       const kmRate = kilometreRate(mapping);
       const routeFuel = kmRate===null?null:routeFuelForDay(routeContext,{workforceId:String(worker.id),stationId:String(mapping.station_id),mappingId:String(mapping.id),date,rate:kmRate,hasActivity:rows.some(daily=>Number(daily.total_activity??daily.total_delivery??0)>0)||attendanceUnitForDate(String(worker.id),String(mapping.station_id),date,attendanceSourceKey)>0});
       missingRouteDistance ||= routeFuel?.status==='pending';

@@ -8,12 +8,19 @@ export function payoutDailyCounts(days: WorkforcePayoutRow["dailyBreakdown"], it
   const key = identity(item);
   return days.map(day => {
     const lines = day.lines.filter(line => identity(line) === key);
+    const excludedSource = day.exclusion?.production.filter(line => line.code.trim().toUpperCase() === item.code.trim().toUpperCase() && Number(line.rate) === Number(item.rate));
     return {
       date: day.date,
       available: lines.length > 0,
       count: lines.reduce((sum, line) => sum + line.count, 0),
       reported: lines.reduce((sum, line) => sum + (line.reportedCount ?? line.count), 0),
-      excluded: lines.reduce((sum, line) => sum + (line.thresholdDeducted ?? 0), 0)
+      excluded: lines.reduce((sum, line) => sum + (line.thresholdDeducted ?? 0), 0),
+      ...(day.exclusion ? { exclusion: {
+        reason: day.exclusion.reason,
+        reference: day.exclusion.reference,
+        paymentStatus: day.exclusion.paymentStatus,
+        sourceCount: excludedSource?.length && excludedSource.every(line => line.count !== null) ? excludedSource.reduce((sum, line) => sum + (line.count ?? 0), 0) : null
+      } } : {})
     };
   }).sort((left, right) => left.date.localeCompare(right.date));
 }
