@@ -16,17 +16,17 @@ export function PayoutCountDetails({ row, item }: { row: WorkforcePayoutRow; ite
   const threshold = item.reportedCount !== undefined;
   return <>
     <button className={styles.trigger} type="button" aria-label={`Day-wise ${item.label} counts for ${row.name}`} title="View day-wise counts" onClick={() => dialog.current?.showModal()}><Info size={17} aria-hidden="true" /></button>
-    <dialog ref={dialog} className={styles.dialog} aria-labelledby={titleId} onClick={event => { if (event.target === event.currentTarget) dialog.current?.close(); }}>
+    <dialog ref={dialog} className={styles.dialog} aria-labelledby={titleId} onCancel={event => { event.preventDefault(); event.stopPropagation(); }} onKeyDown={event => { if (event.key === "Escape") event.stopPropagation(); }} onClick={event => event.stopPropagation()}>
       <div className={styles.head}>
         <div><h2 id={titleId}>{item.label} · Day-wise counts</h2><p>{row.dropxId} · {row.name} · {row.location}</p></div>
         <button className="button secondary compact" type="button" onClick={() => dialog.current?.close()}>Close</button>
       </div>
       <div className={styles.body}>
-        <p>Counts used in this payout, at rate {units(item.rate)}. Excluded dates show a reason and ⓘ for details. — means no matching payable line at this rate.</p>
+        <p>Counts used in this payout, at rate {units(item.rate)}. Use ⓘ on excluded dates for details. — means no matching payable line at this rate.</p>
         <div className="table-wrap"><ReportTable>
           <thead><tr><th scope="col">Date</th>{threshold ? <><th scope="col">Reported</th><th scope="col">Excluded</th></> : null}<th scope="col">{threshold ? "Payable" : "Count"}</th><th scope="col">Exclusion details</th></tr></thead>
           <tbody>{days.map(day => <tr key={day.date}><td>{day.date.split("-").reverse().join("/")}</td>{threshold ? <><td>{day.available ? units(day.reported) : "—"}</td><td>{day.available ? units(day.excluded) : "—"}</td></> : null}<td>{day.exclusion ? "0 · Excluded" : day.available ? units(day.count) : "—"}</td><td className={styles.reason}>
-            {day.exclusion || day.excluded > 0 ? <>{day.exclusion?.reason ?? "Threshold exclusion"}<PayoutExclusionDetails day={day} row={row} item={item} /></> : "—"}
+            {day.exclusion || day.excluded > 0 ? <>Excluded<PayoutExclusionDetails day={day} row={row} item={item} /></> : "—"}
           </td></tr>)}</tbody>
           <tfoot><tr><th scope="row">Total</th>{threshold ? <><td>{units(item.reportedCount ?? 0)}</td><td>{units(item.thresholdDeducted ?? 0)}</td></> : null}<td><strong>{units(item.count)}</strong></td><td /></tr></tfoot>
         </ReportTable></div>
@@ -44,7 +44,7 @@ function PayoutExclusionDetails({ day, row, item }: { day: ReturnType<typeof pay
   const countLabel = (value: number | null) => value === null ? "Unavailable in payout source" : units(value);
   return <>
     <button className={styles.trigger} type="button" aria-label={`Exclusion details for ${day.date}`} title="View exclusion details" onClick={() => dialog.current?.showModal()}><Info size={17} aria-hidden="true" /></button>
-    <dialog ref={dialog} className={styles.dialog} aria-labelledby={titleId} onClick={event => { event.stopPropagation(); if (event.target === event.currentTarget) dialog.current?.close(); }}>
+    <dialog ref={dialog} className={styles.dialog} aria-labelledby={titleId} onCancel={event => { event.preventDefault(); event.stopPropagation(); }} onKeyDown={event => { if (event.key === "Escape") event.stopPropagation(); }} onClick={event => event.stopPropagation()}>
       <div className={styles.head}><div><h2 id={titleId}>Exclusion details · {day.date.split("-").reverse().join("/")}</h2><p>{row.dropxId} · {row.name} · {row.location} · {item.label}</p></div><button className="button secondary compact" type="button" onClick={() => dialog.current?.close()}>Close</button></div>
       <div className={styles.body}>
         <dl className={styles.facts}>
