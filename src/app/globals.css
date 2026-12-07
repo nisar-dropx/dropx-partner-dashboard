@@ -23672,7 +23672,7 @@ td strong,
 
 .payout-filter-panel {
   display: grid;
-  grid-template-columns: repeat(6, minmax(120px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(160px, 190px));
   align-items: end;
   gap: 8px;
   margin: 0 18px 16px;
@@ -24087,7 +24087,6 @@ td strong,
 @media (max-width: 1200px) {
   .payout-period-head { display: block; }
   .payout-period-filter { justify-content: flex-start; margin-top: 14px; }
-  .payout-filter-panel { grid-template-columns: repeat(2, minmax(180px, 1fr)); }
   .payout-filter-panel .button { justify-self: start; }
 }
 
