@@ -24,7 +24,7 @@ test('Salary Calculation is the desktop/mobile label while the interim warning r
   assert.match(page, /Paid leave/);
   assert.match(page, /View split/);
   assert.match(page, /id="paid-leave-split"/);
-  assert.match(page, /when People marks your salary calculation ready/);
+  assert.match(page, /once People publishes the salary calculation for your period/);
   assert.doesNotMatch(page, /when a salary payment is prepared/);
   assert.doesNotMatch(page, /each counted on its own/);
   assert.doesNotMatch(flow + page, /Interim salary|interim salary/);
@@ -145,7 +145,7 @@ test('loader scopes every worker read by company/type/ID and lists ready calcula
     assert.ok(query.filters.some(x => JSON.stringify(x) === JSON.stringify(['eq', 'company_id', 'company'])));
     if (query.table !== 'hr_payroll_runs') for (const [key, value] of [['worker_type', 'employee'], ['worker_id', 'worker']]) assert.ok(query.filters.some(x => x[1] === key && x[2] === value));
   }
-  assert.ok(f.queries.find(q => q.table === 'hr_payroll_run_people').filters.some(x => x[0] === 'eq' && x[1] === 'calculation_status' && x[2] === 'ready'));
+  assert.ok(f.queries.find(q => q.table === 'hr_payroll_run_people').filters.some(x => x[0] === 'in' && x[1] === 'calculation_status' && Array.isArray(x[2]) && x[2].includes('ready') && x[2].includes('review')));
   assert.ok(f.queries.find(q => q.table === 'hr_pay_documents').filters.some(x => x[0] === 'is' && x[1] === 'revoked_at' && x[2] === null));
   assert.deepEqual(f.queries.find(q => q.table === 'hr_payroll_runs').filters.find(x => x[0] === 'in' && x[1] === 'id')[2], ['run']);
   assert.deepEqual(f.queries.find(q => q.table === 'hr_payroll_runs').filters.find(x => x[0] === 'in' && x[1] === 'status')[2], ['calculated', 'reviewed', 'approved', 'locked']);

@@ -1,7 +1,7 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { buildInterimSalary, canViewInterimSalary, type LeaveCover, type SalaryDocument, type SalaryPayment, type SalaryPerson, type SalaryRun } from "./interim-salary";
 
-/** People-side calculation is visible once ready. Draft payroll stays private. */
+/** People-side calculation is visible once calculated. Draft payroll stays private. */
 const VISIBLE_RUN_STATUSES = ["calculated", "reviewed", "approved", "locked"] as const;
 
 export async function loadInterimSalaries(db: SupabaseClient, account: { id: string; companyId: string; profileType: string; workspace?: string; activationOnly?: boolean }) {
@@ -10,7 +10,7 @@ export async function loadInterimSalaries(db: SupabaseClient, account: { id: str
   const peopleResult = await db.from("hr_payroll_run_people")
     .select("id,run_id,gross_pay,other_earnings,net_pay,adjusted_net_pay,payable_days,expected_days,present_days,half_days,absence_days,paid_leave_days,weekoff_days,missing_punch_days,calculation_snapshot,hr_payroll_run_items(code,name,item_type,amount,display_order,source,metadata)")
     .eq("company_id", account.companyId).eq("worker_type", account.profileType).eq("worker_id", account.id)
-    .eq("calculation_status", "ready").limit(100);
+    .in("calculation_status", ["ready", "review"]).limit(100);
   if (peopleResult.error) throw new Error("Unable to load the salary breakup. Please retry.");
   if ((peopleResult.data?.length ?? 0) >= 100) throw new Error("Salary history needs a narrower period. Please contact People.");
   const peopleRows = (peopleResult.data ?? []) as SalaryPerson[];
