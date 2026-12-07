@@ -106,6 +106,59 @@ async function nextBusinessTripRequestNo(companyId: string) {
   return `${prefix}${String(next).padStart(5, "0")}`;
 }
 
+async function resolveImmediateReportingManagerStep(input: {
+  companyId: string;
+  workerId: string;
+  workerType: BusinessTripWorkerType;
+  asOf: string;
+}): Promise<{ step_name: string; approver_user_id: string; approver_person_id: string; approver_name: string } | null> {
+  // Look up the subject's primary work assignment
+  const workerCtx = await activeWorkforceContext(input.companyId, input.workerId, input.workerType);
+  const rel = await db().from("hr_reporting_relationships")
+    .select("manager_assignment_id")
+    .eq("company_id", input.companyId)
+    .eq("subject_assignment_id", workerCtx.assignment.id)
+    .eq("relationship_type", "solid_line")
+    .eq("is_primary", true)
+    .lte("effective_from", input.asOf)
+    .or(`effective_to.is.null,effective_to.gte.${input.asOf}`)
+    .order("effective_from", { ascending: false })
+    .limit(1)
+    .maybeSingle();
+  if (rel.error || !rel.data) return null;
+  const mgr = await db().from("hr_work_assignments")
+    .select("id,position_title,engagement_id")
+    .eq("company_id", input.companyId)
+    .eq("id", rel.data.manager_assignment_id)
+    .maybeSingle();
+  if (mgr.error || !mgr.data) return null;
+  const eng = await db().from("hr_engagements")
+    .select("id,person_id,status")
+    .eq("company_id", input.companyId)
+    .eq("id", mgr.data.engagement_id)
+    .eq("status", "active")
+    .maybeSingle();
+  if (eng.error || !eng.data) return null;
+  const person = await db().from("hr_people")
+    .select("display_name,status")
+    .eq("company_id", input.companyId)
+    .eq("id", eng.data.person_id)
+    .maybeSingle();
+  if (person.error || !person.data || person.data.status !== "active") return null;
+  const link = await db().from("hr_user_person_links")
+    .select("user_id,status")
+    .eq("company_id", input.companyId)
+    .eq("person_id", eng.data.person_id)
+    .maybeSingle();
+  if (link.error || link.data?.status !== "active" || !link.data?.user_id) return null;
+  return {
+    step_name: "Reporting manager approval",
+    approver_user_id: link.data.user_id,
+    approver_person_id: eng.data.person_id,
+    approver_name: String(person.data.display_name ?? "")
+  };
+}
+
 async function resolveBusinessTripManagerSteps(input: {
   companyId: string;
   workerId: string;
@@ -135,6 +188,12 @@ async function resolveBusinessTripManagerSteps(input: {
         }))
       };
     }
+  }
+  // No configured route for this designation — fall back to the immediate reporting manager
+  // so the request still goes through approval instead of jumping straight to HR/Workforce.
+  const fallbackStep = await resolveImmediateReportingManagerStep(input);
+  if (fallbackStep) {
+    return { routeName: "Reporting manager (business trip)", steps: [fallbackStep] };
   }
   return { routeName: "Workforce finalization", steps: [] as Array<{
     step_name: string;
