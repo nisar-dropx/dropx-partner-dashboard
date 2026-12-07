@@ -1,6 +1,8 @@
+import { driverAbsentDayBreakdown } from "@/lib/adhoc-driver";
+import { workedIdAbsenceDays, workedIdAbsenceReason, workedIdAbsentBreakdown } from "./worked-id-absence";
 import { applyWorkforcePaidAdvances } from "@/lib/workforce-paid-advances";
 import "server-only";
-import { paidAdhocDays, paidAdhocDayBreakdown } from "@/lib/adhoc-paid-days";
+import {deliveryPayoutStations,baseOnlyAdhocLine,paidAdhocEffect,paidAdhocDays,paidAdhocDayBreakdown,type AdhocPaidDayTreatment} from "@/lib/adhoc-paid-days";
 import { adhocPaidDayKey } from "@/lib/adhoc-da-identity";
 import { loadRouteDistanceContext } from "@/lib/workforce-route-distance-data";
 import { isKilometreField, kilometreRate, routeFuelForDay, type RouteDistanceContext } from "@/lib/workforce-route-distance";
@@ -172,16 +174,30 @@ export async function loadWorkforcePayoutRows(
     mapping.field_executive_id
   ].some((identity) => identity && scopedIdentityIds.has(String(identity)));
   const paidDaysResult = await readAllRows(admin.from("payment_requests")
-    .select("location_id,adhoc_client,adhoc_provider_employee_id,adhoc_work_date,status,adhoc_payout_policy,request_no")
-    .eq("company_id", companyId).eq("source_system", "OPS_ADHOC_DA").eq("adhoc_payout_policy", "work_day")
-    .in("status", ["processed", "paid"]).gte("adhoc_work_date", workforcePaymentMonthStart(fromDate)).lte("adhoc_work_date", toDate));
+    .select("location_id,adhoc_client,adhoc_provider_employee_id,adhoc_work_date,status,adhoc_payout_policy,request_no,delivery_payout_station_ids,delivery_identity_confirmed,delivery_provider_employee_id,delivery_work_date,delivery_performer_workforce_id,delivery_performer_mode,adhoc_payout_effect,adhoc_finance_payout_effect")
+    .eq("company_id", companyId)
+    .or("and(source_system.eq.OPS_ADHOC_DA,adhoc_payout_policy.in.(work_day,retain_pay)),delivery_identity_confirmed.eq.true")
+    .in("status", ["processed", "paid"])
+    .or(`and(adhoc_work_date.gte.${workforcePaymentMonthStart(fromDate)},adhoc_work_date.lte.${toDate}),and(delivery_work_date.gte.${workforcePaymentMonthStart(fromDate)},delivery_work_date.lte.${toDate})`));
   if (paidDaysResult.error) return { rows: [] as WorkforcePayoutRow[], error: "Unable to verify paid ad hoc work. Retry before calculating payouts." };
-  const paidDays = paidAdhocDays(paidDaysResult.data ?? []);
+  const [absenceResult, reviewAbsenceResult] = await Promise.all([readAllRows(admin.from("payment_adhoc_driver_absences")
+    .select("workforce_id,work_date,request_no").eq("company_id", companyId).eq("active", true)
+    .gte("work_date", workforcePaymentMonthStart(fromDate)).lte("work_date", toDate)),
+    readAllRows(admin.from('workforce_worked_id_absent_days').select('workforce_id,work_date').eq('company_id',companyId)
+      .gte('work_date',workforcePaymentMonthStart(fromDate)).lte('work_date',toDate).order('workforce_id').order('work_date'))]);
+  if (absenceResult.error) return { rows: [], error: "Unable to verify replacement-driver absences. Retry before calculating payouts." };
+  if (reviewAbsenceResult.error) return { rows: [], error: 'Unable to verify reviewed absences. Retry before calculating payouts.' };
+  const absentDays = new Map((absenceResult.data ?? []).map(a => [`${a.workforce_id}|${a.work_date}`, a.request_no]));
+  for (const [key, reason] of workedIdAbsenceDays(reviewAbsenceResult.data || [])) absentDays.set(key, reason);
+  const absentDay = (workerId: string, date: string) => absentDays.get(`${workerId}|${date}`);
+  const absentBreakdown = (date:string, reason:string) => reason===workedIdAbsenceReason ? workedIdAbsentBreakdown(date) : driverAbsentDayBreakdown(date,reason);
+  let paidDays: ReturnType<typeof paidAdhocDays>;
+  try {paidDays=paidAdhocDays(paidDaysResult.data??[]);} catch(error){return {rows:[],error:error instanceof Error?error.message:'Unable to verify payout treatment.'};}
   const paidDayForMapping = (mapping: any, date: string) => {
     const provider = Array.isArray(mapping.providers) ? mapping.providers[0] : mapping.providers;
     return paidDays.get(adhocPaidDayKey(String(mapping.station_id), `${provider?.code ?? ""} ${provider?.name ?? ""}`, String(mapping.provider_member_id ?? ""), date));
   };
-  const paidWorkforceDays = new Map<string, string>();
+  const paidWorkforceDays = new Map<string, AdhocPaidDayTreatment>();
   const paidWorkerDay = (workerId: string, stationId: string, date: string) => paidWorkforceDays.get(`${workerId}|${stationId}|${date}`);
   const primaryScopedMappings = scopeEnabled ? allMappings.filter(mappingBelongsToScope) : allMappings;
   const scopedMappingIds = new Set(primaryScopedMappings.map((mapping: any) => String(mapping.id)));
@@ -256,11 +272,27 @@ export async function loadWorkforcePayoutRows(
   // provider mappings independent: their stored Provider ID remains valid
   // payout evidence even when the linked profile is no longer active.
   for (const payment of paidDaysResult.data ?? []) {
+    const paymentDate = String(payment.delivery_work_date ?? payment.adhoc_work_date ?? "");
+    const effect = paidAdhocEffect(payment);
+    const directTreatment = payment.delivery_identity_confirmed && payment.delivery_performer_workforce_id && effect
+      ? { requestNo: String(payment.request_no), effect, workforceId: String(payment.delivery_performer_workforce_id) }
+      : null;
+    if (directTreatment && paymentDate) {
+      for (const stationId of deliveryPayoutStations(payment)) {
+        const key = `${directTreatment.workforceId}|${stationId}|${paymentDate}`;
+        if (paidWorkforceDays.get(key)?.effect !== "full_day") paidWorkforceDays.set(key, directTreatment);
+      }
+      continue;
+    }
     const matches = allMappings.filter((mapping: any) => String(mapping.station_id) === payment.location_id
-      && String(mapping.effective_from) <= payment.adhoc_work_date && (!mapping.effective_to || String(mapping.effective_to) >= payment.adhoc_work_date)
-      && paidDayForMapping(mapping, payment.adhoc_work_date) === payment.request_no);
+      && String(mapping.effective_from) <= paymentDate && (!mapping.effective_to || String(mapping.effective_to) >= paymentDate)
+      && paidDayForMapping(mapping, paymentDate)?.requestNo === payment.request_no);
     const identities = [...new Set(matches.map((mapping: any) => workerBySource.get(mapping.workforce_id || mapping.contractor_id || mapping.employee_id || mapping.field_executive_id)?.id).filter(Boolean))];
-    if (identities.length === 1) paidWorkforceDays.set(`${identities[0]}|${payment.location_id}|${payment.adhoc_work_date}`, payment.request_no);
+    const treatment = matches.length ? paidDayForMapping(matches[0], paymentDate) : null;
+    if (identities.length === 1 && treatment) {
+      const key = `${identities[0]}|${payment.location_id}|${paymentDate}`;
+      if (paidWorkforceDays.get(key)?.effect !== "full_day") paidWorkforceDays.set(key, treatment);
+    }
   }
   const directAllocationProfileIsVisible = (allocation: any) => directPaymentProfileIsVisible(
     workerBySource.get(String(allocation.workforce_id)) ?? {},
@@ -903,8 +935,8 @@ export async function loadWorkforcePayoutRows(
     const markIssue = (message: string) => {
       if (!aggregateAttendanceIssueByPeriod.has(periodKey)) aggregateAttendanceIssueByPeriod.set(periodKey, message);
     };
-    if (dateRange(period.effective_from, period.effective_to).some(date => paidWorkerDay(period.workforce_id, period.station_id, date))) {
-      markIssue("This attendance range includes a day paid ad hoc. Replace the range with dated attendance to exclude that day correctly.");
+    if (dateRange(period.effective_from, period.effective_to).some(date => paidWorkerDay(period.workforce_id, period.station_id, date) || absentDay(period.workforce_id, date))) {
+      markIssue("This attendance range includes an excluded ad hoc or absent day. Replace the range with dated attendance to exclude that day correctly.");
     }
     if (overlapsVisiblePeriod && (period.effective_from < fromDate || period.effective_to > toDate)) {
       markIssue("Aggregate attendance cannot be prorated in a partial payout view. Open the complete uploaded attendance range.");
@@ -1070,7 +1102,7 @@ export async function loadWorkforcePayoutRows(
       }
       const paymentMethod: any = Array.isArray(mapping.payment_methods) ? mapping.payment_methods[0] : mapping.payment_methods;
       return dateRange(activeFrom, activeTo).flatMap((date) => {
-        if (paidDayForMapping(mapping, date)) return [];
+        if (absentDay(String(mapping.workforce_id || mapping.contractor_id || mapping.employee_id || mapping.field_executive_id), date) || paidDayForMapping(mapping, date)?.effect === "full_day") return [];
         const rows = providerDailyRowsByDate.get(date) ?? [];
         return productionRules.filter(rule=>!(isKilometreField(rule.code)&&routeContext.enabledFrom&&date>=routeContext.enabledFrom)).map((rule) => {
           const providerUnits = rule.customProduction
@@ -1169,8 +1201,10 @@ export async function loadWorkforcePayoutRows(
     let missingThresholdConfiguration = false;
     let missingRouteDistance = false;
     const dailyBreakdown: WorkforcePayoutRow["dailyBreakdown"] = dates.sort().reverse().map((date) => {
+      const absence = absentDay(String(worker.id), date);
+      if (absence) return absentBreakdown(date, absence);
       const paidAdhoc = paidDayForMapping(mapping, date);
-      if (paidAdhoc) return paidAdhocDayBreakdown(date, paidAdhoc);
+      if (paidAdhoc?.effect === "full_day") return paidAdhocDayBreakdown(date, paidAdhoc);
       const rows = eligibleDailyByDate.get(date) ?? [];
       const kmRate = kilometreRate(mapping);
       const routeFuel = kmRate===null?null:routeFuelForDay(routeContext,{workforceId:String(worker.id),stationId:String(mapping.station_id),mappingId:String(mapping.id),date,rate:kmRate,hasActivity:rows.some(daily=>Number(daily.total_activity??daily.total_delivery??0)>0)||attendanceUnitForDate(String(worker.id),String(mapping.station_id),date,attendanceSourceKey)>0});
@@ -1231,7 +1265,7 @@ export async function loadWorkforcePayoutRows(
       });
       const captureSetting = workforceAttendanceCaptureSettingForDate(attendanceCaptureHistory, date);
       const aggregateAttendance = aggregateAttendanceForDate(String(worker.id), String(mapping.station_id), date, attendanceSourceKey);
-      const ownedAttendanceComponents = attendanceDateSet.has(date) || aggregateAttendance ? attendanceComponents : [];
+      const ownedAttendanceComponents = paidAdhoc?.effect === "base_only" ? [] : attendanceDateSet.has(date) || aggregateAttendance ? attendanceComponents : [];
       const hasImportedAttendance = hasImportedAttendanceForDate(String(worker.id), String(mapping.station_id), date, attendanceSourceKey);
       const attendancePay = directPayForDay(
         paymentValuesForDate(mapping.payment_values, ownedAttendanceComponents, String(worker.id), String(mapping.station_id), date),
@@ -1244,7 +1278,7 @@ export async function loadWorkforcePayoutRows(
             date,
             [String(mapping.effective_from), String(worker?.date_of_join ?? mapping.effective_from)].sort().at(-1)!,
             (candidateDate) => {
-              if (paidDayForMapping(mapping, candidateDate)) return 0;
+              if (absentDay(String(worker.id), candidateDate) || paidDayForMapping(mapping, candidateDate)) return 0;
               const sourceAggregate = aggregateAttendanceForDate(String(worker.id), String(mapping.station_id), candidateDate, attendanceSourceKey);
               return sourceAggregate || attendanceOwnerOn(String(worker.id), String(mapping.station_id), candidateDate) === String(mapping.id)
                 ? attendanceUnitForDate(String(worker.id), String(mapping.station_id), candidateDate, attendanceSourceKey)
@@ -1256,10 +1290,10 @@ export async function loadWorkforcePayoutRows(
           dailyDeliveryCount: deliveryDayCost ? rows.reduce((sum, daily) => sum + Math.max(0, Number(daily.total_delivery ?? (Number(daily.amazon_delivery ?? 0) + Number(daily.swa_delivery ?? 0))) || 0), 0) : undefined
         }
       );
-      const workDayUnits = attendancePay.attendanceUnit;
+      const workDayUnits = paidAdhoc?.effect === "base_only" ? 0 : attendancePay.attendanceUnit;
       missingAttendanceConfiguration ||= ownedAttendanceComponents.length > 0
         && (attendancePay.missing || (!dailyOnlyDeliveryCost && (Boolean(aggregateAttendance?.issue) || invalidAggregateAttendance)));
-      const attendanceLines = attendancePay.lines.map((line) => ({
+      const attendanceLines = (paidAdhoc?.effect === "base_only" ? [] : attendancePay.lines).map((line) => ({
         code: line.code,
         label: line.label,
         componentType: "amount" as const,
@@ -1269,7 +1303,7 @@ export async function loadWorkforcePayoutRows(
         amount: line.amount,
         sortOrder: line.sortOrder
       }));
-      const lines = orderPayoutLines([...productionLines, ...attendanceLines], configuredComponentOrder);
+      const lines = orderPayoutLines([...productionLines, ...attendanceLines, ...(paidAdhoc?.effect === "base_only" ? [baseOnlyAdhocLine(paidAdhoc)] : [])], configuredComponentOrder);
       const baseAmount = Math.round(lines.reduce((sum, line) => sum + line.amount, 0) * 100) / 100;
       return {
         date,
@@ -1307,7 +1341,7 @@ export async function loadWorkforcePayoutRows(
         || aggregateAttendance?.period.attendance_basis === "days";
       return {
         date,
-        attendanceUnit: paidDayForMapping(mapping, date) ? 0 : attendanceUnitForDate(String(worker.id), String(mapping.station_id), date, attendanceSourceKey),
+        attendanceUnit: absentDay(String(worker.id), date) || paidDayForMapping(mapping, date) ? 0 : attendanceUnitForDate(String(worker.id), String(mapping.station_id), date, attendanceSourceKey),
         source: aggregateAttendance?.period.attendance_basis === "days" && !aggregateAttendance.issue
           ? "bulk_upload_range"
           : importedDayAttendance
@@ -1469,6 +1503,8 @@ export async function loadWorkforcePayoutRows(
         requiresMonthlyDayHistory
       );
       return activeFrom <= activeTo ? dateRange(activeFrom, activeTo).filter((date) => allocationActiveOn(allocation, date)).map((date) => {
+        const absence = absentDay(workforceId, date);
+        if (absence) return { ...absentBreakdown(date, absence), missing: false };
         const paidAdhoc = paidWorkerDay(workforceId, String(allocation.station_id), date);
         if (paidAdhoc) return { ...paidAdhocDayBreakdown(date, paidAdhoc), missing: false };
         const captureSetting = workforceAttendanceCaptureSettingForDate(attendanceCaptureHistory, date);
@@ -1486,7 +1522,7 @@ export async function loadWorkforcePayoutRows(
             cumulativeAttendanceUnitsBefore: cumulativeDirectPayUnitsBefore(
               date,
               [String(allocation.effective_from), String(worker?.date_of_join ?? allocation.effective_from)].sort().at(-1)!,
-              (candidateDate) => !paidWorkerDay(workforceId, String(allocation.station_id), candidateDate) && allocationActiveOn(allocation, candidateDate)
+              (candidateDate) => !absentDay(workforceId, candidateDate) && !paidWorkerDay(workforceId, String(allocation.station_id), candidateDate) && allocationActiveOn(allocation, candidateDate)
                 ? attendanceUnitForDate(workforceId, String(allocation.station_id), candidateDate, attendanceSourceKey)
                 : 0
             ),

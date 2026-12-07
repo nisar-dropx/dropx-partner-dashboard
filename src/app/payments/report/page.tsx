@@ -1,3 +1,4 @@
+import Link from "next/link";
 import { readAllRows } from "@/lib/supabase-pagination";
 import { AppShell } from "@/components/app-shell";
 import { PageHead } from "@/components/page-head";
@@ -282,6 +283,7 @@ export default async function PaymentReportPage() {
         action={<span className={`status-pill ${isSupabaseAdminConfigured ? "good" : "warn"}`}>{isSupabaseAdminConfigured ? "Database connected" : "Database key missing"}</span>}
       />
 
+      <p><Link className="button secondary" href="/payments/adhoc-review">Ad hoc payout review</Link></p>
       {error ? (
         <section className="panel message-panel error">
           <div className="panel-body">

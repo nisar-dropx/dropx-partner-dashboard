@@ -162,3 +162,11 @@ boundaries, nulls, coverage, shared costs, company/location access, write rights
 preview denial, atomic-batch inputs, export filters and navigation isolation.
 XPT tests cover blank/fixed payouts, parent-rate inheritance and revisions,
 separate SWA quantities, combined totals, scoped daily detail and forged parents.
+
+## Ad hoc payout review — 7 December 2026
+
+Release branch: `fix/finance-adhoc-review-20261207`, based on the live Finance release `1793b492f06aaa43e1b09269db293e97a20b6f8b`. Deploy this Finance checkout, not main.
+
+Finance has a filtered ad hoc payout review register, blank-decision Excel upload/download, and payment tracking with current DA treatment. Only active Finance Accounts/Finance Manager memberships and the company owner allowlisted in the access helper may change treatment. Other viewers are read-only. Decisions are previewed, explicitly confirmed and audited; payment-processing, mapping locks and settled payroll block changes. The shared database migration `20261207084255_finance_adhoc_payout_review.sql` was applied from main. The existing expense/bank record and original delivery choice are preserved.
+
+The Finance payout reader respects the finance override, full-day versus base-only treatment, linked station snapshots, and independent replacement-driver/Worked ID absences. Existing Finance P&L, treasury and payroll screens are retained. `test:adhoc-finance-review` verifies these semantics and is part of the release gate.
