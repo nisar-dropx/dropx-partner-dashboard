@@ -76,6 +76,8 @@ export function applyWorkforceLossRecoveries<Row extends LossRecoveryRow>(rows: 
       if (amount <= 0) continue;
       if (appliedKeys.has(line.recovery_key)) continue;
       if (payment?.processing) { carried.push(line); continue; }
+      // Defer the whole line when it would exceed available net pay (make it negative or zero).
+      if (amount > target.netAmount) { carried.push(line); continue; }
       target.deductionBreakdown = [...target.deductionBreakdown, { code: LOSS_RECOVERY_CODE, label: `Loss recovery · ${line.label}`, amount, recoveryKey: line.recovery_key }];
       appliedKeys.add(line.recovery_key);
       target.deductions = rounded(target.deductions + amount);
