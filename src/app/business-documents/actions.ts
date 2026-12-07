@@ -179,7 +179,7 @@ export async function updateBusinessDocument(formData: FormData) {
   try {
     if (!supabaseAdmin) throw new Error("Supabase service role key is not configured.");
     const id = required(formData.get("id"), "Business document");
-    const current = await supabaseAdmin.from("business_document_records").select("scope_type,scope_id,additional_scope_ids,status").eq("company_id", companyId).eq("id", id).eq("is_active", true).maybeSingle();
+    const current = await supabaseAdmin.from("business_document_records").select("*").eq("company_id", companyId).eq("id", id).eq("is_active", true).maybeSingle();
     if (current.error || !current.data || !(await documentMatchesWorkspace(authorization, current.data))) throw new Error("Document is outside the selected workspace.");
     const documentType = await loadDocumentType(companyId, required(formData.get("document_type_id"), "Document type"));
     const proposedScope = parseScope(formData, documentType.business_scope_mode);
@@ -188,7 +188,6 @@ export async function updateBusinessDocument(formData: FormData) {
       if (!(await documentMatchesWorkspace(authorization, { ...proposedScope, scope_id: scopeId, additional_scope_ids: [] }))) throw new Error("Choose a document scope within the selected workspace.");
     }
     const filePayload = await uploadBusinessFile(companyId, String(documentType.code).toUpperCase(), formData.get("file"));
-    if (filePayload) await keepOldBusinessFileInTrash(companyId, id);
     const payload = {
       document_type_id: documentType.id,
       document_type_code: String(documentType.code).toUpperCase(),
@@ -209,6 +208,7 @@ export async function updateBusinessDocument(formData: FormData) {
       .select("id").maybeSingle();
     if (error) throw new Error(error.message);
     if (!saved) throw new Error("Document status changed. Reload the document and try again.");
+    if (filePayload) await keepOldBusinessFileInTrash(companyId, current.data);
     revalidatePath("/business-documents");
     flash({ notice: "Business document updated." });
   } catch (error) {
@@ -314,22 +314,15 @@ export async function deleteBusinessDocument(formData: FormData) {
   }
 }
 
-async function keepOldBusinessFileInTrash(companyId: string, id: string) {
+async function keepOldBusinessFileInTrash(companyId: string, data: Record<string, unknown>) {
   if (!supabaseAdmin) return;
-  const { data, error } = await supabaseAdmin
-    .from("business_document_records")
-    .select("*")
-    .eq("company_id", companyId)
-    .eq("id", id)
-    .eq("is_active", true)
-    .maybeSingle();
-  if (error) throw new Error(error.message);
-  if (!data?.storage_path) return;
+  if (!data.storage_path) return;
 
   const now = new Date();
   const deleteAfter = new Date(now.getTime() + 30 * 86_400_000).toISOString();
   const oldRecord = {
     ...data,
+    company_id: companyId,
     id: undefined,
     is_active: false,
     status: "replaced",

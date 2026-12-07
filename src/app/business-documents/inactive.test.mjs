@@ -6,7 +6,7 @@ import {PGlite} from '@electric-sql/pglite';
 const source=readFileSync(new URL('./actions.ts',import.meta.url),'utf8');
 const document={status:'active',file_name:'licence.pdf',scope_type:'company',scope_id:null,additional_scope_ids:[]};
 function fixture(options={}) {
- const calls=[],writes=[],flashes=[];
+ const calls=[],writes=[],flashes=[],archives=[];
  const mocks={
   'next/headers':{cookies:()=>({set:(_name,value)=>flashes.push(JSON.parse(value))})},
   'next/cache':{revalidatePath:()=>{}},
@@ -14,16 +14,17 @@ function fixture(options={}) {
   '@/lib/authorization':{requirePagePermission:async(page,action)=>{assert.equal(page,'business_documents');assert.equal(action,'edit');if(options.denied)throw Error('Permission denied');return {companyId:'company',hasAllLocationAccess:!options.restricted,locationScopeIds:['station']};}},
   '@/lib/company-scope':{requireCompanyId:()=> 'company'},
   '@/lib/business-document-workspace':{documentMatchesWorkspace:async()=>options.allowed!==false},
-  '@/lib/supabase-admin':{supabaseAdmin:{from(table){let writing=false;const query={
+  '@/lib/supabase-admin':{supabaseAdmin:{storage:{from:()=>({upload:async()=>({error:null})})},from(table){let writing=false;const query={
    select:()=>query,eq:(column,value)=>{calls.push({table,column,value});return query;},
    update:payload=>{writing=true;writes.push(payload);return query;},
+   insert:async payload=>{archives.push(payload);return {error:null};},
    maybeSingle:async()=>({data:writing?(options.staleWrite?null:{id:'doc'}):options.missing?null:options.document??document,error:null}),
    single:async()=>({data:{id:'type',code:'TRADE',business_scope_mode:'company',requires_expiry:true,enable_scope_access:false},error:null})
   };return query;}}}
  };
  const module={exports:{}};
  new Function('require','exports',ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText)(name=>{assert.ok(name in mocks,name);return mocks[name]},module.exports);
- return {...module.exports,calls,writes,flashes};
+ return {...module.exports,calls,writes,flashes,archives};
 }
 function form(action='inactivate',status='active') {const f=new FormData();f.set('id','doc');f.set('activity_action',action);f.set('expected_status',status);return f;}
 test('inactivation changes status only, retains files/dates and is scoped to the tenant and non-Trash record',async()=>{
@@ -45,6 +46,15 @@ test('permissions, workspace boundaries, removed documents and stale forms canno
 test('editing an inactive document preserves inactivation and uses a status compare-and-set',async()=>{
  const api=fixture({document:{...document,status:'inactive'}}),f=new FormData();f.set('id','doc');f.set('document_type_id','type');f.set('track_expiry','on');f.set('expiry_date','2026-12-30');
  await assert.rejects(api.updateBusinessDocument(f),/redirect/);assert.equal(api.writes[0].status,'inactive');assert.equal(api.writes[0].expiry_date,'2026-12-30');assert.ok(api.calls.some(c=>c.column==='status'&&c.value==='inactive'));
+});
+test('replacement uploads keep inactivity, and a stale activity save cannot put the retained file into expiring Trash',async()=>{
+ for(const staleWrite of [false,true]) {
+  const api=fixture({staleWrite,document:{...document,status:'inactive',storage_path:'old-licence.pdf'}}),f=new FormData();
+  f.set('id','doc');f.set('document_type_id','type');f.set('track_expiry','on');f.set('expiry_date','2026-12-30');f.set('file',new File(['replacement'],'new-licence.pdf'));
+  await assert.rejects(api.updateBusinessDocument(f),/redirect/);
+  assert.equal(api.writes[0].status,'inactive');assert.equal(api.archives.length,staleWrite?0:1);
+  if(!staleWrite){assert.equal(api.archives[0].storage_path,'old-licence.pdf');assert.equal(api.archives[0].is_active,false);}
+ }
 });
 test('migration is repeat-safe and allows inactive records without changing retention or saved expiry',async()=>{
  const db=new PGlite();await db.exec("create table business_document_records(id int primary key,status text check(status in ('pending','active','expired','replaced')),is_active boolean,expiry_date text,file_name text);insert into business_document_records values(1,'active',true,'2026-12-30','licence.pdf');");
