@@ -261,9 +261,13 @@ export async function POST(request: Request) {
       }
       const succeeded = tick.results.filter((r) => r.ok);
       const failed = tick.results.filter((r) => !r.ok);
+      const nothingNewMessage =
+        sourceType === "amazon_hawkeye_daily"
+          ? `Checked ${tick.checked} recent email${tick.checked === 1 ? "" : "s"} — nothing new to upload. If today's report arrived via Amazon's secure attachment link (not a direct attachment), download the file manually and use Manual upload.`
+          : `Checked ${tick.checked} recent email${tick.checked === 1 ? "" : "s"} — nothing new to upload.`;
       const message =
         tick.results.length === 0
-          ? `Checked ${tick.checked} recent email${tick.checked === 1 ? "" : "s"} — nothing new to upload.`
+          ? nothingNewMessage
           : `${succeeded.length} of ${tick.results.length} new ${label} file${tick.results.length === 1 ? "" : "s"} imported.${
               failed.length ? ` ${failed.length} failed: ${failed.map((r) => r.reason).filter(Boolean).join("; ").slice(0, 300)}` : ""
             }`;
