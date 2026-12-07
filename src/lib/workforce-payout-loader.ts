@@ -1102,7 +1102,7 @@ export async function loadWorkforcePayoutRows(
       }
       const paymentMethod: any = Array.isArray(mapping.payment_methods) ? mapping.payment_methods[0] : mapping.payment_methods;
       return dateRange(activeFrom, activeTo).flatMap((date) => {
-        if (absentDay(String(mapping.workforce_id || mapping.contractor_id || mapping.employee_id || mapping.field_executive_id), date) || paidDayForMapping(mapping, date)?.effect === "full_day") return [];
+        if (absentDay(String(worker.id), date) || paidDayForMapping(mapping, date)?.effect === "full_day") return [];
         const rows = providerDailyRowsByDate.get(date) ?? [];
         return productionRules.filter(rule=>!(isKilometreField(rule.code)&&routeContext.enabledFrom&&date>=routeContext.enabledFrom)).map((rule) => {
           const providerUnits = rule.customProduction
