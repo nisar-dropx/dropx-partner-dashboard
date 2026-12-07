@@ -1,3 +1,15 @@
+## Negative Workforce payout net — 7 December 2026
+
+The user's updated policy keeps due advance and shipment-loss deductions in full,
+even when deductions exceed earnings. Show the arithmetic negative net in the
+worksheet and export. An old advance allocation exceeding recalculated pay must
+not block the worksheet. Prefer its original station; if that payout row no longer
+exists, allocate within the same worker's available payout rows. Never exceed the
+current advance due or duplicate recovery keys. Existing processing bank files
+still freeze new deductions, and bank selection continues to require positive pay.
+Monthly deduction eligibility and source/tenant scope remain unchanged. This is a
+calculation change; it does not rewrite paid bank instructions or recovery history.
+
 ## Relative payout inputs — 5 December 2026
 
 Workforce bulk templates and manual editing offer Replace, Addition and Reduction.

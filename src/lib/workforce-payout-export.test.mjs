@@ -237,6 +237,16 @@ test("payment balance cannot become negative when paid and processing exceed Net
   assert.equal(table.rows[0][table.headers.indexOf("Balance Payable (INR)")], 0);
 });
 
+test("excess deductions export negative Net Pay while bank balance stays zero", () => {
+  const table = buildWorkforcePayoutExportTable([{
+    ...combinedMethodRow, grossPayment: 1000, deductions: 1500, netAmount: -500,
+    paymentSummary: { paidAmount: 0, processingAmount: 0 },
+    deductionBreakdown: [{ code: "ADVANCE_RECOVERY", label: "Advance", amount: 700, recoveryKey: "ADVANCE:one" }, { code: "LOSS_RECOVERY", label: "Shipment loss", amount: 800, recoveryKey: "LOSS:one" }]
+  }], "Workforce");
+  assert.equal(table.rows[0][table.headers.indexOf("Net Pay (INR)")], -500);
+  assert.equal(table.rows[0][table.headers.indexOf("Balance Payable (INR)")], 0);
+});
+
 test("separately configured heads with the same display name remain identifiable", () => {
   const row = {
     ...combinedMethodRow,

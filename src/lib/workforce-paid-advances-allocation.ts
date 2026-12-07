@@ -6,7 +6,7 @@ export type Prior = { workforce_id: string; station_id: string; advance_id: stri
 const round = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
 
 /** Calculate once across all stations, then apply visibility filtering. Existing
- * publication allocations stay at their station; new principal uses unpaid pay. */
+ * publication allocations prefer their original station. Due deductions may exceed pay. */
 export function fitWorkforceAdvances<R extends Row>(rows: R[], due: Due[], payments: Payment[], prior: Prior[]) {
   const append = (row: R, id: string, amount: number) => {
     const key = `ADVANCE:${id}`;
@@ -20,27 +20,35 @@ export function fitWorkforceAdvances<R extends Row>(rows: R[], due: Due[], payme
       .sort((a,b) => String(a.locationId).localeCompare(String(b.locationId)) || a.id.localeCompare(b.id));
     if (!targets.length) continue;
     const bank = payments.filter(p => p.workforce_id === workerId);
-    const paid = bank.filter(p => p.status === "paid").reduce((sum,p) => sum + Number(p.instruction_amount),0);
     const processing = bank.some(p => p.status === "processing");
     const workerDue=due.filter(d => d.worker_id === workerId).sort((a,b) => a.paid_at.localeCompare(b.paid_at) || a.advance_id.localeCompare(b.advance_id));
-    // Preserve every prior deduction before measuring capacity for a new one.
+    const remainingByAdvance = new Map<string, number>();
+    // Preserve published allocations without requiring positive salary capacity.
     for (const line of workerDue) {
-      let remaining=Number(line.amount);
+      const key = `ADVANCE:${line.advance_id}`;
+      const already = targets.reduce((sum, target) => sum + target.deductionBreakdown.filter(d => d.recoveryKey === key).reduce((n, d) => n + d.amount, 0), 0);
+      let remaining=Math.max(0, round(Number(line.amount) - already));
       for (const previous of prior.filter(p=>p.workforce_id===workerId && p.advance_id===line.advance_id)) {
-        const target=targets.find(r=>r.locationId===previous.station_id);
-        if(!target || previous.amount>remaining+0.001 || previous.amount>target.netAmount+0.001)
-          throw new Error("An existing advance deduction no longer fits its payout. Review the changed payout before publishing.");
-        append(target,line.advance_id,previous.amount);remaining=round(remaining-previous.amount);
+        const target=targets.find(r=>r.locationId===previous.station_id) ?? [...targets].sort((a,b) => b.netAmount-a.netAmount)[0];
+        const existing = target.deductionBreakdown.filter(d => d.recoveryKey === key).reduce((sum, d) => sum + d.amount, 0);
+        const amount = round(Math.min(remaining, Math.max(0, previous.amount - existing)));
+        if (amount > 0) append(target,line.advance_id,amount);
+        remaining=round(remaining-amount);
       }
+      remainingByAdvance.set(line.advance_id, remaining);
     }
     for (const line of workerDue) {
-      if(processing || prior.some(p=>p.workforce_id===workerId && p.advance_id===line.advance_id)) continue;
-      let remaining=Number(line.amount);
-      let available = Math.max(0, round(targets.reduce((sum,r) => sum+r.netAmount,0)-paid));
+      if(processing) continue;
+      let remaining=remainingByAdvance.get(line.advance_id) ?? 0;
       for (const target of targets) {
-        const amount = round(Math.min(remaining,available,Math.max(0,target.netAmount)));
+        const amount = round(Math.min(remaining,Math.max(0,target.netAmount)));
         if (amount<=0) continue;
-        append(target,line.advance_id,amount); remaining=round(remaining-amount); available=round(available-amount);
+        append(target,line.advance_id,amount); remaining=round(remaining-amount);
+      }
+      if (remaining > 0) {
+        const priorStation = prior.find(p => p.workforce_id === workerId && p.advance_id === line.advance_id)?.station_id;
+        const target = targets.find(r => r.locationId === priorStation) ?? [...targets].sort((a,b) => b.netAmount-a.netAmount)[0];
+        append(target, line.advance_id, remaining);
       }
     }
   }

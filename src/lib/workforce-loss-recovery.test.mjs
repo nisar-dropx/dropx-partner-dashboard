@@ -37,12 +37,12 @@ test("adds each due line to the worker's largest payout row with its recovery ke
   assert.equal(rows[2].netAmount, 5000);
 });
 
-test("never part-recovers: a line larger than the remaining net moves to the next month", () => {
+test("due loss lines remain in full when they exceed the remaining net", () => {
   const rows = [row("a", "w1", 1000)];
   const { carried } = applyWorkforceLossRecoveries(rows, [line("A", 800), line("B", 300)]);
-  assert.deepEqual(rows[0].deductionBreakdown.map((l) => l.amount), [800]);
-  assert.deepEqual(carried.map((l) => l.case_key), ["B"]);
-  assert.equal(rows[0].netAmount, 200);
+  assert.deepEqual(rows[0].deductionBreakdown.map((l) => l.amount), [800,300]);
+  assert.deepEqual(carried, []);
+  assert.equal(rows[0].netAmount, -100);
 });
 
 test("a worker with no payout row this month carries every line", () => {
@@ -64,7 +64,8 @@ test("helper rows are never charged and a line is never added twice", () => {
 test("oldest salary month first", () => {
   const rows = [row("a", "w1", 500)];
   applyWorkforceLossRecoveries(rows, [line("NEW", 500, "w1", "2026-11"), line("OLD", 500, "w1", "2026-10")]);
-  assert.deepEqual(rows[0].deductionBreakdown.map((l) => l.recoveryKey), ["2026-09|OLD|workforce:w1"]);
+  assert.deepEqual(rows[0].deductionBreakdown.map((l) => l.recoveryKey), ["2026-09|OLD|workforce:w1", "2026-09|NEW|workforce:w1"]);
+  assert.equal(rows[0].netAmount,-500);
 });
 
 test("a database without the recovery function loads payouts without losses", () => {
@@ -73,7 +74,7 @@ test("a database without the recovery function loads payouts without losses", ()
   assert.equal(isMissingLossRecoveryFunction(null), false);
 });
 
-test("legacy percentage caps are ignored; available pay is still enforced", () => {
+test("due losses ignore legacy percentage and available-pay caps", () => {
   const capped = (key, amount, extra = {}) => ({ ...line(key, amount), cap_percent: "50", ...extra });
   const rows = [row("a", "w1", 1000)];
   const { carried } = applyWorkforceLossRecoveries(rows, [capped("A", 300), capped("B", 300)]);
@@ -84,7 +85,8 @@ test("legacy percentage caps are ignored; available pay is still enforced", () =
   applyWorkforceLossRecoveries(exemptRows, [capped("A", 300), capped("B", 600, { cap_exempt: true, final_settlement: true })]);
   assert.equal(exemptRows[0].netAmount, 100);
   const over = [row("a", "w1", 500)];
-  assert.equal(applyWorkforceLossRecoveries(over, [capped("A", 600, { cap_exempt: true })]).carried.length, 1);
+  assert.equal(applyWorkforceLossRecoveries(over, [capped("A", 600, { cap_exempt: true })]).carried.length, 0);
+  assert.equal(over[0].netAmount,-100);
 });
 
 test("an instalment line keeps its own recovery key", () => {
@@ -116,10 +118,10 @@ test("display groups shipment losses without modifying payroll keys or totals", 
   assert.equal(rows[0].netAmount, 1100);
 });
 
-test('part-paid workforce recovery uses only the unpaid balance',()=>{
+test('part-paid workforce still displays all due deductions',()=>{
   const rows=[row('a','w1',3000)];
   const result=applyWorkforceLossRecoveries(rows,[line('A',1500),line('B',600)],[{worker_id:'w1',paid:1000,processing:false}]);
-  assert.equal(rows[0].netAmount,1500);assert.equal(result.carried.length,1);
+  assert.equal(rows[0].netAmount,900);assert.equal(result.carried.length,0);
 });
 test('bank processing freezes new workforce deductions',()=>{
   const rows=[row('a','w1',3000)];
