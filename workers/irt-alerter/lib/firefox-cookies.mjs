@@ -60,12 +60,16 @@ async function openSqlite() {
 }
 
 /**
+ * @param host   cookie host (e.g. amazonnow-ops.tez.amazon.dev or grocerycentral.amazon.dev)
+ * @param names  cookie names to collect
+ * @param requiredNames  which of those must be present (defaults to IRT ALB pair)
  * @returns {{cookies: Record<string,string>, expiryMs: Record<string,number|null>, profile: string|null,
  *            found: string[], missingRequired: string[]}}
  */
-export async function readIrtCookies(host, names = IRT_COOKIE_NAMES) {
+export async function readIrtCookies(host, names = IRT_COOKIE_NAMES, requiredNames = REQUIRED_COOKIES) {
   const DatabaseSync = await openSqlite();
   const best = new Map(); // name -> { value, lastAccessedMs, expiryMs, profile }
+  const required = requiredNames?.length ? requiredNames : REQUIRED_COOKIES;
 
   for (const profilesDir of firefoxProfileRoots()) {
     const profiles = readdirSync(profilesDir, { withFileTypes: true })
@@ -129,13 +133,13 @@ export async function readIrtCookies(host, names = IRT_COOKIE_NAMES) {
     cookies[name] = v.value;
     expiryMs[name] = v.expiryMs;
   }
-  const first = best.get(REQUIRED_COOKIES[0]) ?? [...best.values()][0] ?? null;
+  const first = best.get(required[0]) ?? [...best.values()][0] ?? null;
   return {
     cookies,
     expiryMs,
     profile: first?.profile ?? null,
     found: Object.keys(cookies),
-    missingRequired: REQUIRED_COOKIES.filter((n) => !cookies[n]),
+    missingRequired: required.filter((n) => !cookies[n]),
   };
 }
 

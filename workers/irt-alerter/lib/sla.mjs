@@ -52,13 +52,15 @@ export function evaluateShipment(sh, nowMs, cfg = SLA_DEFAULTS) {
 
 /**
  * Shipments that should raise a Stow Pendency alert right now: still has pending units, SLA time reached,
- * and not already alerted.
+ * not already alerted, and not already reconciled on IRT or Grocery Central inbound tranship.
  */
 export function dueStowAlerts(shipments, nowMs, { alreadyAlerted = new Set(), minPending = 1, cfg = SLA_DEFAULTS } = {}) {
   const out = [];
   for (const sh of shipments) {
     if ((sh.pending ?? 0) < minPending) continue;
     if (alreadyAlerted.has(sh.refId)) continue;
+    // Reconciled / ARCHIVED inbound = stow finished (ticket closed). IRT pending can lag for hours.
+    if (sh.inboundStowComplete === true || sh.reconDone === true) continue;
     const ev = evaluateShipment(sh, nowMs, cfg);
     if (!ev || ev.status !== "breached") continue;
     out.push({ shipment: sh, ...ev });

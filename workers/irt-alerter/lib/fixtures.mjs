@@ -26,6 +26,10 @@ export function shipment(o = {}) {
     status: o.status ?? "clean",
     needsReason: o.needsReason ?? false,
     reconPct: 100,
+    reconDone: o.reconDone ?? false,
+    inboundStatus: o.inboundStatus ?? null,
+    inboundPct: o.inboundPct ?? null,
+    inboundStowComplete: o.inboundStowComplete ?? false,
   };
 }
 

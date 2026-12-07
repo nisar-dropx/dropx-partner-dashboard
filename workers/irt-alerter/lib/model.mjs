@@ -124,5 +124,11 @@ export function toShipment(r, ctx) {
     status: cls.status,
     needsReason: cls.needsReason,
     reconPct: cls.reconPct,
+    // IRT recon ticket closed — stow work is done even if unit maths still show a residual.
+    reconDone: Boolean(r.recon_done),
+    // Filled by attachInboundStatus() from Grocery Central getTransshipmentsV2 when available.
+    inboundStatus: null,
+    inboundPct: null,
+    inboundStowComplete: false,
   };
 }

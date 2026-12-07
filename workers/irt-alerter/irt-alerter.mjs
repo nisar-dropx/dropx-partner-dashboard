@@ -13,6 +13,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { GROUP_JID_RE, ROOT, envNum, loadEnv, loadStores } from "./lib/env.mjs";
 import { buildCookieHeader, earliestExpiryMs, readIrtCookies } from "./lib/firefox-cookies.mjs";
+import { GC_COOKIE_NAMES, GC_REQUIRED_COOKIES, gcApi, harGcFetcher, liveGcFetcher } from "./lib/gc-client.mjs";
 import { harFetcher, IrtSessionError, liveFetcher } from "./lib/irt-client.mjs";
 import { recordFreshness } from "./lib/freshness.mjs";
 import { scrapeAll } from "./scraper.mjs";
@@ -58,8 +59,11 @@ const nowMs = opt("--now") ? Date.parse(opt("--now")) : Date.now();
 if (!Number.isFinite(nowMs)) die("--now must be an ISO timestamp, e.g. 2026-12-03T06:30:00+05:30");
 
 const IRT_BASE = process.env.IRT_BASE || "https://amazonnow-ops.tez.amazon.dev";
+const GC_BASE = process.env.GC_BASE || "https://grocerycentral.amazon.dev";
 const HOST = new URL(IRT_BASE).host;
+const GC_HOST = new URL(GC_BASE).host;
 const WARN_HOURS = envNum("SESSION_WARN_HOURS", 24, { min: 1 });
+const inboundCheckOn = envNum("STOW_INBOUND_CHECK", 1, { min: 0, max: 1 }) === 1;
 
 function liveOpts() {
   return {
@@ -73,6 +77,27 @@ function liveOpts() {
 
 function fmtIst(ms) {
   return new Date(ms + 330 * 60_000).toISOString().replace("T", " ").slice(0, 16) + " IST";
+}
+
+async function buildInboundApi() {
+  if (!inboundCheckOn) return null;
+  if (harPath && /grocerycentral/i.test(harPath)) return gcApi(harGcFetcher(harPath));
+  if (harPath) return null; // IRT-only HAR replay: skip inbound cross-check
+
+  if (process.env.GC_COOKIE_HEADER) {
+    return gcApi(liveGcFetcher({ base: GC_BASE, cookieHeader: process.env.GC_COOKIE_HEADER, ...liveOpts() }));
+  }
+
+  const c = await readIrtCookies(GC_HOST, GC_COOKIE_NAMES, GC_REQUIRED_COOKIES);
+  if (c.missingRequired.length) {
+    console.warn(
+      `[irt] inbound tranship check skipped — missing Firefox cookies for ${GC_HOST}: ${c.missingRequired.join(", ")}. ` +
+        `Open ${GC_BASE}/ihm-transship-dashboards in Firefox once, then retry. Stow alerts will use IRT numbers only until then.`,
+    );
+    return null;
+  }
+  console.log(`[irt] grocery-central cookies from firefox: ${c.found.join(", ")}`);
+  return gcApi(liveGcFetcher({ base: GC_BASE, cookieHeader: buildCookieHeader(c.cookies), ...liveOpts() }));
 }
 
 async function buildFetcher() {
@@ -161,7 +186,14 @@ function printStore(s) {
     }
     const open = (s.shipments ?? []).filter((x) => x.pending > 0);
     for (const x of open) {
-      lines.push(`  pending units: ${x.refId.slice(0, 13)}… ${x.fc} arrived ${x.receivedOn} received ${x.received} stowed ${x.stow} pending ${x.pending}`);
+      const flags = [
+        x.reconDone ? "irt-recon-done" : null,
+        x.inboundStowComplete ? `inbound-${x.inboundStatus || "done"}` : null,
+      ].filter(Boolean);
+      lines.push(
+        `  pending units: ${x.refId.slice(0, 13)}… ${x.fc} arrived ${x.receivedOn} received ${x.received} stowed ${x.stow} pending ${x.pending}` +
+          (flags.length ? ` [${flags.join(", ")}]` : ""),
+      );
     }
   }
   if (s.summary?.[0]) {
@@ -234,6 +266,7 @@ async function tickRun() {
       scrape: async ({ stores: s, parts, shipmentDays, shipmentDaysByStore }) => {
         ({ fetcher, session } = await buildFetcher());
         reportSession(session);
+        const inboundApi = await buildInboundApi();
         const result = await scrapeAll({
           fetcher,
           stores: s,
@@ -244,10 +277,14 @@ async function tickRun() {
           storeGapMs: envNum("STORE_GAP_MS", 30000, { min: 0 }),
           // Normal hours take 5-12 minutes. 0 turns the cap off.
           budgetMs: envNum("SCRAPE_BUDGET_MS", 20 * 60_000, { min: 0 }),
+          inboundApi,
         });
         logFreshness(result, session, fetcher);
         logHttp(fetcher);
         for (const [k, msg] of Object.entries(result.errors)) console.warn(`[irt] run-level error ${k}: ${msg}`);
+        const inboundSkipped = (result.stores ?? []).filter((st) => st.errors?.inbound).length;
+        const inboundOk = (result.stores ?? []).filter((st) => st.inboundChecked).length;
+        if (inboundApi) console.log(`[irt] inbound tranship: checked ${inboundOk} store(s)${inboundSkipped ? `, ${inboundSkipped} failed (fail-open)` : ""}`);
         return result;
       },
       render: renderCardPng,

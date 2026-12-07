@@ -9,6 +9,7 @@
  *   iol        -> iol/pivot              (Inventory On Ground ageing)
  */
 import { IrtSessionError, irtApi } from "./lib/irt-client.mjs";
+import { attachInboundStatus } from "./lib/inbound-tranship.mjs";
 import { addDays, istDate, summarizeShipments, toShipment } from "./lib/model.mjs";
 
 export const ALL_PARTS = ["alerts", "summary", "shipments", "iol"];
@@ -77,7 +78,7 @@ export function skippedStoreSnapshot(store, { nowMs, parts, reason }) {
   };
 }
 
-export async function scrapeStore(api, store, { nowMs, parts, reconConfig, shipmentDays = BOTH_DAYS }) {
+export async function scrapeStore(api, store, { nowMs, parts, reconConfig, shipmentDays = BOTH_DAYS, inboundApi = null }) {
   const code = store.code;
   const today = istDate(nowMs);
   const yesterday = addDays(today, -1);
@@ -180,6 +181,21 @@ export async function scrapeStore(api, store, { nowMs, parts, reconConfig, shipm
 
         const ctx = { threshold, records };
         const shipments = okDays.flatMap((d) => d.rows).map((r) => toShipment(r, ctx));
+
+        // Cross-check Grocery Central inbound tranship: ARCHIVED / 100% complete = stow done.
+        // Fail open — if GC is unreachable, IRT pending still drives the alert.
+        if (inboundApi && store.gcStoreId) {
+          try {
+            const manifests = await inboundApi.transshipmentsV2(store.gcStoreId);
+            attachInboundStatus(shipments, manifests);
+            snap.inboundChecked = true;
+          } catch (err) {
+            if (err instanceof IrtSessionError) throw err;
+            errors.inbound = String(err?.message ?? err);
+            snap.inboundChecked = false;
+          }
+        }
+
         snap.shipments = shipments;
         snap.reconThreshold = threshold;
         if (reconReliable) {
@@ -234,6 +250,8 @@ export async function scrapeAll({
   // alert builder answers "retry" for them (never "all clean") and the next poll tries again.
   budgetMs = 0,
   clock = () => Date.now(),
+  // Optional Grocery Central API (inbound tranship reconcile). Null = skip cross-check.
+  inboundApi = null,
 }) {
   const startedAt = clock();
   const overBudget = () => budgetMs > 0 && clock() - startedAt >= budgetMs;
@@ -263,7 +281,13 @@ export async function scrapeAll({
       continue;
     }
     if (i > 0 && storeGapMs > 0) await sleep(storeGapMs);
-    snapshots[i] = await scrapeStore(api, stores[i], { nowMs, parts: wantParts, reconConfig, shipmentDays: daysFor(stores[i]) });
+    snapshots[i] = await scrapeStore(api, stores[i], {
+      nowMs,
+      parts: wantParts,
+      reconConfig,
+      shipmentDays: daysFor(stores[i]),
+      inboundApi,
+    });
   }
   if (wantParts.includes("shipments") && !budgetHit) {
     for (let i = 0; i < snapshots.length; i++) {
@@ -273,7 +297,13 @@ export async function scrapeAll({
         break;
       }
       if (storeGapMs > 0) await sleep(storeGapMs);
-      snapshots[i] = await scrapeStore(api, stores[i], { nowMs, parts: wantParts, reconConfig, shipmentDays: daysFor(stores[i]) });
+      snapshots[i] = await scrapeStore(api, stores[i], {
+        nowMs,
+        parts: wantParts,
+        reconConfig,
+        shipmentDays: daysFor(stores[i]),
+        inboundApi,
+      });
     }
   }
   if (budgetHit) runErrors.budget = `fetch stopped after ${Math.round((clock() - startedAt) / 1000)}s (limit ${Math.round(budgetMs / 1000)}s); stores not fetched will be retried at the next poll`;

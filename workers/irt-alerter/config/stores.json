@@ -1,11 +1,11 @@
 {
-  "_note": "WhatsApp groups are NOT stored here. They come from the Report Bot groups (same per-station war rooms PPI uses).",
+  "_note": "WhatsApp groups are NOT stored here. They come from AMAZON_STATION_GROUP_JIDS. gcStoreId is the Grocery Central storeId (getStores.warehouseId → storeId) used for inbound tranship reconcile checks.",
   "stores": [
-    { "code": "TCD4", "city": "Chennai" },
-    { "code": "TTA5", "city": "Hyderabad" },
-    { "code": "TTB3", "city": "Hyderabad" },
-    { "code": "TTG9", "city": "Hyderabad" },
-    { "code": "TCC3", "city": "Chennai" },
-    { "code": "TZC4", "city": "Kanpur" }
+    { "code": "TCD4", "city": "Chennai", "gcStoreId": "DU-AA-45" },
+    { "code": "TTA5", "city": "Hyderabad", "gcStoreId": "DU-AA-76" },
+    { "code": "TTB3", "city": "Hyderabad", "gcStoreId": "DU-AA-83" },
+    { "code": "TTG9", "city": "Hyderabad", "gcStoreId": "DU-AA-485" },
+    { "code": "TCC3", "city": "Chennai", "gcStoreId": "DU-AA-35" },
+    { "code": "TZC4", "city": "Kanpur", "gcStoreId": "DU-AA-533" }
   ]
 }

@@ -38,6 +38,18 @@ Go live: set `IRT_MODE=live` in `.env`. Until then the scheduled task only rende
 Useful: `Get-Content irt.log -Tail 40`, `state\health.json` (last run), `state\sent-alerts.json` (what was sent),
 `state\freshness.jsonl` (how often IRT data changes).
 
+## Update on the VM (inbound reconcile + code zip)
+
+1. Extract `irt-alerter-live.zip` over `D:\irt-alerter` (overwrite code + `.env`).
+2. **Keep** `D:\irt-alerter\.env.local` (portal URL/secret) — it is not in the zip.
+3. Do **not** re-run `schedule-windows.ps1` unless the scheduled task is missing.
+4. In Firefox on the VM, open once and finish Midway login:
+   - `https://amazonnow-ops.tez.amazon.dev/irt/my-stores` (IRT — already required)
+   - `https://grocerycentral.amazon.dev/ihm-transship-dashboards` (inbound tranship — **new**, needed for stow suppress)
+5. Confirm next tick log shows `grocery-central cookies from firefox` and `inbound tranship: checked N store(s)`.
+   If cookies are missing, log warns and stow falls back to IRT-only (fail-open).
+6. Optional smoke: `node irt-alerter.mjs --job stow --store TCD4 --group <test-jid>` — reconciled ARCHIVED shipments must not appear.
+
 ## Settings files
 
 - `.env` ships inside each deploy zip and is replaced on every update.
@@ -82,6 +94,11 @@ Useful: `Get-Content irt.log -Tail 40`, `state\health.json` (last run), `state\s
   open costs no extra call), so cards never show numbers from an earlier hour. Until 2026-12-04 they were only
   refreshed before 12:00, which left evening cards with stale stow counts (TTG9 showed 4,623 pending while IRT had 2,520).
   A failed yesterday read keeps the old cache and that store sends nothing that hour.
+- Stow Pendency cross-checks Grocery Central inbound tranship (`getTransshipmentsV2` via `GC_BASE`). If a shipment is
+  `ARCHIVED`, `percentageCompletion >= 100`, or IRT `recon_done`, it is **not** listed — even when IRT still shows
+  residual pending units (e.g. HCI2_TCD4_1459de9e was SHIPMENT_CLOSED on inbound while IRT still showed 308 pending).
+  Needs Midway cookies in Firefox for `grocerycentral.amazon.dev` (open `/ihm-transship-dashboards` once after login).
+  `STOW_INBOUND_CHECK=0` turns the cross-check off. If GC cookies/API fail, the run fails open (IRT-only).
 - If IRT stops refreshing shipment numbers, stow alerts wait; check `state\freshness.jsonl` (the `shipmentsStowTotal`
   column must keep changing).
 

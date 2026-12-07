@@ -1,11 +1,14 @@
 /**
- * Alert 2 - Stow Pendency. Polled hourly (:05 IST, 24/7). Each poll lists EVERY shipment still past its SLA with units
- * pending, including ones already posted on an earlier poll (STOW_REPEAT=0 restores once-per-shipment).
+ * Alert 2 - Stow Pendency. Polled hourly (:50 IST start, 24/7). Each poll lists EVERY shipment still past its SLA with
+ * units pending, including ones already posted on an earlier poll (STOW_REPEAT=0 restores once-per-shipment).
  *
  * The SLA is judged on the wall clock, but the IRT numbers lag it by hours (they refresh in batches). So a shipment
  * is only alerted from numbers that were first seen AFTER its SLA time: the batch carrying them was published after
  * the previous poll, and that poll was already past the SLA (confirmedAfterSla). Until such a batch arrives the
  * shipment waits; nothing is inferred from stale numbers.
+ *
+ * Cross-check: Grocery Central inbound tranship (ARCHIVED / 100% complete) or IRT recon_done means the receive/stow
+ * ticket is already closed — those shipments are never listed even if IRT still shows a residual pending count.
  */
 import { CATEGORY_LABEL, CATEGORY_ORDER, SLA_DEFAULTS, dueStowAlerts } from "../lib/sla.mjs";
 import { fmtIstArrival, fmtIstClock, fmtDuration, shortRef, subtitleLine } from "../lib/format.mjs";
