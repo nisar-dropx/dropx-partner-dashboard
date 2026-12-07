@@ -30,11 +30,11 @@ function load(publications, payments = []) {
 const row = () => ({id:'s',locationId:'s',reviewSubjectId:'w',reviewSubjectType:'workforce',netAmount:1000,deductions:0,deductionBreakdown:[]});
 const line = amount => ({code:'ADVANCE_RECOVERY',recoveryKey:'ADVANCE:old',amount});
 
-test('compact publication projection preserves latest revision allocation and paid salary',async()=>{
+test('compact publication projection preserves the latest allocation while bank processing is frozen',async()=>{
   const {apply,queries}=load([
     {workforce_id:'w',station_id:'s',revision:2,deduction_breakdown:[line(200)]},
     {workforce_id:'w',station_id:'s',revision:1,deduction_breakdown:[line(500)]}
-  ],[{workforce_id:'w',status:'paid',instruction_amount:800}]);
+  ],[{workforce_id:'w',status:'processing',instruction_amount:800}]);
   const result=await apply('company','2026-10-01','2026-10-31',[row()]);
   assert.equal(result[0].netAmount,800);
   assert.equal(result[0].deductionBreakdown[0].amount,200);
@@ -43,6 +43,13 @@ test('compact publication projection preserves latest revision allocation and pa
     assert.ok(queries.some(q=>q.table===table&&q.method==='eq'&&q.args[0]==='company_id'&&q.args[1]==='company'));
     assert.ok(queries.some(q=>q.table===table&&q.method==='eq'&&q.args[0]==='period_start'&&q.args[1]==='2026-10-01'));
   }
+});
+
+test('paid salary does not truncate the currently due deduction',async()=>{
+  const {apply}=load([{workforce_id:'w',station_id:'s',revision:2,deduction_breakdown:[line(200)]}], [{workforce_id:'w',status:'paid',instruction_amount:800}]);
+  const result=await apply('company','2026-10-01','2026-10-31',[{...row(),netAmount:100}]);
+  assert.equal(result[0].netAmount,-400);
+  assert.equal(result[0].deductionBreakdown[0].amount,500);
 });
 
 test('empty latest breakdown never revives an obsolete prior allocation',async()=>{
