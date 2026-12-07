@@ -21,7 +21,7 @@ create function payment_delivery_identity_guard() returns trigger language plpgs
 end$$;
 create trigger guard before update on payment_requests for each row execute function payment_delivery_identity_guard();
 insert into payment_heads values('${id(2)}','${id(1)}','van_execution');`);
-const migration=readFileSync(new URL('../supabase/migrations/20261207082149_adhoc_separate_da_payout_correction.sql',import.meta.url),'utf8');await db.exec(migration);await db.exec(migration);
+const migration=readFileSync(new URL('../supabase/migrations/20261207082334_adhoc_separate_da_payout_correction.sql',import.meta.url),'utf8');await db.exec(migration);await db.exec(migration);
 const insert=async(n)=>db.query(`insert into payment_requests values($1,$2,$3,$4,'processed',1950,1950,'BANK-UNCHANGED',true,'van_driver','full_day',$5,'2026-11-28',array[$3::uuid],'2026-12-01T00:00:00Z',$6)`,[id(n),id(1),id(3),id(2),id(n+100),id(4)]);
 for(const n of [10,11,12,13,14])await insert(n);
 const selection=(...ns)=>ns.map(n=>({id:id(n),updated_at:'2026-12-01T00:00:00Z'}));
@@ -44,4 +44,28 @@ await assert.rejects(()=>db.exec(`update payment_requests set delivery_performer
 await assert.rejects(()=>db.query('select correct_separate_da_payouts($1,$2,$3,$4)',[id(99),id(4),JSON.stringify(selection(13)),'Confirmed separate DA']),/not found/);
 for(const role of ['anon','authenticated']){await db.exec(`set role ${role}`);await assert.rejects(()=>correct(selection(13)),/permission denied/);await assert.rejects(()=>db.query('select * from payment_delivery_payout_corrections'),/permission denied/);await db.exec('reset role');}
 await db.exec('set role service_role');await assert.rejects(()=>db.exec('delete from payment_delivery_payout_corrections'),/permission denied/);await correct(selection(13));await db.exec('reset role');
-console.log('PASS audited corrections: idempotent migration/replay, frozen bank history, stale and cross-company rejection, atomic processing/paid locks, restricted immutable ledger, payout refresh.');await db.close();
+console.log('PASS audited corrections: idempotent migration/replay, frozen bank history, stale and cross-company rejection, atomic processing/paid locks, restricted immutable ledger, payout refresh.');
+await db.exec(`alter table payment_requests add column source_system text,add column adhoc_payout_policy text,add column adhoc_adjustment_id uuid,add column adhoc_workforce_id uuid,add column adhoc_work_date date;
+create function payment_adhoc_da_guard() returns trigger language plpgsql security definer set search_path='' as $$declare captured boolean:=false;begin
+  if tg_op='UPDATE' then
+    captured:=old.source_system='OPS_ADHOC_DA';
+    if captured and new.adhoc_payout_policy is distinct from old.adhoc_payout_policy then raise exception 'Adhoc payout policy is frozen';end if;
+    if captured and row(new.amount,new.status,new.adhoc_workforce_id) is distinct from row(old.amount,old.status,old.adhoc_workforce_id) then raise exception 'Paid identity frozen';end if;
+  end if;
+  if new.adhoc_payout_policy='work_day' then
+    if new.adhoc_adjustment_id is not null then raise exception 'No cash deduction';end if;return new;
+  end if;
+  return new;
+end$$;
+create trigger legacy_guard before update or insert on payment_requests for each row execute function payment_adhoc_da_guard();`);
+const legacy=readFileSync(new URL('../supabase/migrations/20261207083035_retain_confirmed_legacy_adhoc_da_pay.sql',import.meta.url),'utf8');await db.exec(legacy);await db.exec(legacy);
+await db.exec(`update payment_requests set source_system='OPS_ADHOC_DA',adhoc_payout_policy='work_day',adhoc_workforce_id=delivery_performer_workforce_id,adhoc_work_date=delivery_work_date,delivery_identity_confirmed=false where id='${id(14)}'`);
+const retain=()=>db.query('select retain_confirmed_legacy_adhoc_pay($1,$2,$3,$4,$5)',[id(1),id(4),id(14),'2026-12-01T00:00:00Z','Owner confirmed normal DA pay must be retained']);
+await assert.rejects(()=>db.exec(`update payment_requests set adhoc_payout_policy='retain_pay' where id='${id(14)}'`),/frozen/);
+await db.exec(`insert into processing_locks values('${id(114)}')`);await assert.rejects(retain,/Processing/);await db.exec('delete from processing_locks');
+await retain();await retain();row=(await db.query(`select * from payment_requests where id='${id(14)}'`)).rows[0];assert.equal(row.adhoc_payout_policy,'retain_pay');assert.equal(row.adhoc_adjustment_id,null);assert.equal(Number(row.amount),1950);assert.equal(row.bank_utr,'BANK-UNCHANGED');
+await db.exec(`update payment_requests set updated_at=clock_timestamp() where id='${id(14)}'`);
+await assert.rejects(()=>db.exec(`update payment_requests set amount=1 where id='${id(14)}'`),/frozen/);
+await assert.rejects(()=>db.exec(`insert into payment_requests(id,adhoc_payout_policy) values('${id(50)}','retain_pay')`),/audited correction/);
+await db.exec('set role authenticated');await assert.rejects(retain,/permission denied/);await db.exec('reset role');
+console.log('PASS legacy retained pay: no cash deduction, payment unchanged, frozen identity, processing lock, no unaudited inserts and idempotent replay.');await db.close();

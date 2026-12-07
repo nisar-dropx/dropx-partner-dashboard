@@ -39,8 +39,8 @@ export function adhocDaReport(payments: AdhocPayment[], shipments: AdhocShipment
       "Approved amount": row.amount_approved == null ? "" : n(row.amount_approved), "Paid amount": paid,
       "Paid / processed at": row.processed_at || row.paid_at || "", "Bank reference": row.utr_cin || "",
       "Deduction ID": row.adhoc_adjustment_id || "", "Deduction posting date": deduction?.effective_date || "",
-      "Workforce treatment": row.adhoc_payout_policy === "work_day" ? (paid ? "Paid work date excluded — no cash deduction" : "Work date excluded only after payment") : "Legacy cash recovery",
-      "Deduction status": row.adhoc_payout_policy === "work_day" ? "Not applicable — work-day policy" : deduction?.status || (row.adhoc_da_name ? (paid ? "Paid — awaiting identity reconciliation" : "Not paid") : "Historical — not linked; no automatic deduction"), "Payroll run ID": deduction?.payroll_run_id || ""
+      "Workforce treatment": row.adhoc_payout_policy === "retain_pay" ? "Normal DA pay retained — audited correction" : row.adhoc_payout_policy === "work_day" ? (paid ? "Paid work date excluded — no cash deduction" : "Work date excluded only after payment") : "Legacy cash recovery",
+      "Deduction status": row.adhoc_payout_policy === "retain_pay" ? "Not applicable — normal pay retained" : row.adhoc_payout_policy === "work_day" ? "Not applicable — work-day policy" : deduction?.status || (row.adhoc_da_name ? (paid ? "Paid — awaiting identity reconciliation" : "Not paid") : "Historical — not linked; no automatic deduction"), "Payroll run ID": deduction?.payroll_run_id || ""
     };
   });
   const summary = [...groups.values()].map(group => {

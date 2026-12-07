@@ -1578,6 +1578,13 @@ processing/finalized payroll locks. It changes only van_driver/full_day to
 bike_da/none, retains immutable before-selection history, leaves all bank fields
 untouched and queues normal payout refresh. Unknown historical performers must
 be confirmed first; payment-head wording is only a warning, never proof.
-Migration: `20261207082149_adhoc_separate_da_payout_correction.sql`.
+Migration: `20261207082334_adhoc_separate_da_payout_correction.sql`.
 Tests: `verify:adhoc-da` includes report, actual payout, API access and idempotent
 correction migration coverage.
+
+Legacy paid-work-day cases can use the separate service-only
+`retain_confirmed_legacy_adhoc_pay` function after explicit confirmation.
+`retain_pay` is audit-only: new requests cannot choose it. It stops both the
+work-day exclusion and any cash recovery, keeps paid bank/identity fields frozen,
+and uses the same immutable correction ledger and processing/finalized guards.
+Migration: `20261207083035_retain_confirmed_legacy_adhoc_da_pay.sql`.

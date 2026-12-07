@@ -90,3 +90,5 @@ test('old forms with conflicting displayed and hidden delivery modes cannot sile
  const ui=readFileSync(new URL('../components/adhoc-delivery-fields.tsx',import.meta.url),'utf8');
  assert.match(ui,/<select[^>]+name="delivery_performer_mode"/);assert.doesNotMatch(ui,/name="delivery_performer_mode_display"/);
 });
+
+test("audited legacy retain-pay policy never excludes the mapped provider day",()=>{assert.equal(paidAdhocDays([{...record,adhoc_payout_policy:"retain_pay"}]).size,0);});
