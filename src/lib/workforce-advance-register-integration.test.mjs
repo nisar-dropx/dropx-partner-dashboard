@@ -176,6 +176,18 @@ test("high-frequency attendance and shipment revisions are scoped to the payout 
 test("recovery hardening versions all loader inputs and preserves FIFO audit history", () => {
   const loaderTables = new Set([...payoutLoader.matchAll(/\.from\(["']([^"']+)["']\)/g)].map((match) => match[1]));
   for (const table of loaderTables) {
+    if (table === "workforce_payout_count_inclusions") {
+      // This newer input is versioned directly in the period snapshot hash,
+      // rather than the original company-wide dependency trigger migration.
+      const inclusion = source("../../supabase/migrations/20261207092434_payout_excluded_count_inclusions.sql");
+      assert.match(inclusion, /create or replace function public\.workforce_advance_recovery_snapshot_hash/);
+      assert.match(inclusion, /string_agg\(id::text\|\|':'\|\|included_units::text\|\|':'\|\|source_key/);
+      assert.match(inclusion, /company_id=p_company_id and work_date between p_period_start and p_period_end/);
+      assert.match(inclusion, /perform public\.lock_workforce_payment_allocation_company\(p_company\)/);
+      assert.match(inclusion, /p_expected_hash is distinct from public\.workforce_advance_recovery_snapshot_hash/);
+      assert.match(inclusion, /enqueue_workforce_payout_dependency_refresh\(p_company,p_worker,p_station,p_date,p_date,p_actor\)/);
+      continue;
+    }
     if (table === "workforce_worked_id_absent_days" || table === "workforce_reviewed_attendance_values" || table === "workforce_reviewed_attendance_overrides") {
       // These are private projections, not independently writable inputs. Review
       // saves version their work month; raw attendance keeps its existing triggers.
