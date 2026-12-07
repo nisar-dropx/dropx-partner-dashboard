@@ -53,3 +53,7 @@
 .overrideBox p { font-size:12px; margin:4px 0 8px; }
 .fullWidth { flex-basis:100%; }
 .payroll .detail { scroll-margin-top:90px; }
+.paymentSummary { display:grid; grid-template-columns:repeat(auto-fit,minmax(125px,1fr)); gap:8px; margin:14px 0; }
+.paymentSummary > div { border:1px solid #dce6eb; border-radius:8px; padding:12px; background:#f6fafb; }
+.paymentSummary strong { display:block; font-size:22px; color:#18566b; }
+.paymentSummary span { font-size:12px; color:#526578; }

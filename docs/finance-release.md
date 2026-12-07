@@ -1,5 +1,28 @@
 # Finance deployment
 
+## Partial People salary bank files — 7 December 2026
+
+Person-level bank/name errors and overlapping payroll instructions exclude only
+that person. Eligible people at the same location can be approved and downloaded.
+The issuer uses the same per-person preview and verifies its final count/amount;
+combined downloads bind an eligibility fingerprint as well as salary hash and
+version. Existing company/location permissions, independent Finance approval,
+loss clearance, processing locks and operation replay remain enforced.
+
+The list separates ready, correction, processing, paid in full, held and no-balance
+counts. Review people exposes masked bank details, paid/unpaid amounts and next
+steps with search and dependent status options. Processing/held/correction locations
+stay visible. Fixing bank details still requires People resubmission and Finance
+review; the next file contains only newly eligible unpaid people.
+
+Apply only `20261207122516_people_payroll_partial_bank_files.sql` before this
+Finance app release. Old clients must refresh: combined downloads now require
+`eligibilityHash`. The migration replaces four service-only functions, retains
+their ACLs and does not rewrite approvals, salary amounts or bank history.
+Tests: `scripts/test-people-payroll-bulk.mjs` (real SQL, applied twice, actual XLSX,
+correction cycle, unchanged prior instructions and replay), `scripts/test-people-payroll-api.mjs`,
+`src/lib/people-payroll-finance.test.mjs`, and Finance portal checks.
+
 ## Full-product release — 30 October 2026
 
 The Finance release branch is `fix/fin-full-dashboard-20261030`. It combines
