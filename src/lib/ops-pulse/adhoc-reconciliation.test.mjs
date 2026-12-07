@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {buildAdhocAudit,filterAdhocAudit,adhocAuditExport,adhocAuditSummary,validAuditDates} from './adhoc-reconciliation.ts';
+import {auditDaIdentity,buildAdhocAudit,filterAdhocAudit,adhocAuditExport,adhocAuditSummary,validAuditDates} from './adhoc-reconciliation.ts';
 const payment={id:'p',request_no:'REQ',location_id:'station',work_date:'2026-11-01',delivery_work_date:'2026-11-28',adhoc_client:'Amazon',payment_head_id:'head',status:'processed',bank_status:'Paid',delivery_identity_confirmed:true,delivery_performer_mode:'bike_da',adhoc_payout_effect:'none',delivery_provider_employee_id:'00123',delivery_performer_workforce_id:'worker',delivery_performer_name:'DA',delivery_payout_station_ids:['station'],amount:1950,amount_requested:2000,amount_approved:null,created_at:'2026-11-28T10:00:00Z',updated_at:'2026-12-01T10:00:00Z',processed_at:'2026-12-01T10:00:00Z'};
 const fixture=(payments=[payment],extra={})=>({payments,stations:[{id:'station',station_code:'KOZA',region:'KL',cluster:'Manager'},{id:'other',station_code:'OTHER',region:'AP',cluster:'Another'}],heads:[{id:'head',name:'Ad hoc Van (Separate DA does delivery)'}],workers:[{id:'worker',full_name:'DA',dropx_id:'DF123'}],publications:[],absences:[],reviewedAbsences:[],...extra});
 test('separate DA report distinguishes missing publications from zero and retains provider IDs as text',()=>{const [r]=buildAdhocAudit(fixture());assert.equal(r.applied,'No exclusion from this request');assert.equal(r.publishedAmount,null);assert.equal(r.published,'Not published');assert.equal(r.settled,null);assert.equal(r.date,'2026-11-28');assert.equal(adhocAuditExport([r])[0]['ID used'],'00123');});
@@ -11,3 +11,21 @@ test('latest publication wins, only authorized station evidence is exposed, no f
 test('conflicting stored effect is flagged and cannot be represented as an ordinary exclusion',()=>{const [r]=buildAdhocAudit(fixture([{...payment,adhoc_payout_effect:'full_day'}]));assert.match(r.attention,/Selection mismatch/);assert.equal(r.applied,'Selection mismatch');});
 test('filters use all other dimensions, retain zero matches, and export every matching row beyond pagination',()=>{const rows=buildAdhocAudit(fixture([payment,{...payment,id:'p2',request_no:'SECOND',location_id:'other'}]));let f=filterAdhocAudit(rows,{region:['KL']});assert.deepEqual(f.values('station'),['KOZA']);f=filterAdhocAudit(rows,{region:['KL'],station:['OTHER']});assert.equal(f.rows.length,0);assert.ok(f.values('station').includes('OTHER'));assert.ok(f.values('station').includes('KOZA'));assert.equal(filterAdhocAudit(rows,{},'00123').rows.length,2);assert.equal(adhocAuditExport(Array.from({length:120},()=>rows[0])).length,120);assert.equal(adhocAuditSummary(rows)[0]['Expense amount'],1950);});
 test('strict calendar dates and bounded year range',()=>{assert.equal(validAuditDates('2026-11-01','2026-11-30'),true);for(const pair of [['2026-02-30','2026-03-01'],['2026-12-01','2026-11-01'],['2024-01-01','2026-12-01']])assert.equal(validAuditDates(...pair),false);});
+
+test('DA choices search names and both IDs, distinguish namesakes and cascade with station and review',()=>{
+ const base=buildAdhocAudit(fixture())[0];
+ const rows=[{...base,id:'a',da:'MUHAMMED AFSAL',providerId:'00123',dropxId:'DF123',station:'KOZA',review:'Reviewed'},
+ {...base,id:'b',da:'MUHAMMED AFSAL',providerId:'00456',dropxId:'DF456',station:'TLPB',review:'Reviewed'},
+ {...base,id:'c',da:'OTHER DA',providerId:'00789',dropxId:'DF789',station:'KOZA',review:'Pending review'}];
+ const f=filterAdhocAudit(rows,{review:['Reviewed']});
+ const choices=f.values('daIdentity');
+ for(const search of ['af','00123','df123'])assert.ok(choices.some(v=>v.toLowerCase().includes(search)));
+ assert.equal(choices.length,2);
+ assert.deepEqual(filterAdhocAudit(rows,{station:['KOZA'],review:['Reviewed']}).values('daIdentity'),[auditDaIdentity(rows[0])]);
+ const selected=filterAdhocAudit(rows,{daIdentity:[auditDaIdentity(rows[0])],review:['Reviewed']});
+ assert.deepEqual(selected.rows.map(r=>r.id),['a']);assert.deepEqual(selected.values('station'),['KOZA']);
+ assert.equal(filterAdhocAudit(rows,{daIdentity:choices,review:['Reviewed']}).rows.length,2);
+ const conflicting=filterAdhocAudit(rows,{daIdentity:[auditDaIdentity(rows[0])],station:['TLPB'],review:['Reviewed']});
+ assert.equal(conflicting.rows.length,0);assert.ok(conflicting.values('daIdentity').includes(auditDaIdentity(rows[0])));
+ assert.deepEqual(filterAdhocAudit(rows,{},'df789').values('daIdentity'),[auditDaIdentity(rows[2])]);
+});

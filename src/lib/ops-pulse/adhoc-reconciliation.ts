@@ -121,11 +121,14 @@ export function buildAdhocAudit(input: {
       published:evidence.join('; ')||'Not published',publishedAmount:amounts.length?Math.round(amounts.reduce((a,b)=>a+b,0)*100)/100:null,publishedAt:dates.sort().at(-1)||'',createdAt:p.created_at,processedAt:p.processed_at||p.paid_at||'',remarks:p.remarks||''};
   });
 }
-export const auditDimensions = ['region','cluster','station','head','mode','provider','status','bankStatus','treatment','applied','attention','reason','review'] as const;
+export const auditDimensions = ['region','cluster','station','head','mode','daIdentity','provider','status','bankStatus','treatment','applied','attention','reason','review'] as const;
 export type AuditDimension=typeof auditDimensions[number];
 export type AuditFilters=Partial<Record<AuditDimension,string[]>>;
+export function auditDaIdentity(row: AuditRow) {
+  return [row.da, row.dropxId, row.providerId ? `${row.provider}: ${row.providerId}` : row.workforceId].filter(Boolean).join(' · ');
+}
 export function filterAdhocAudit(rows: AuditRow[], filters: AuditFilters, search='') {
-  const dimensions=Object.fromEntries(auditDimensions.map(k=>[k,{selected:filters[k]||[],values:(r:AuditRow)=>k==='attention'?r.attention.split('; '):r[k]}])) as Record<AuditDimension,{selected:string[];values:(r:AuditRow)=>string|string[]}>;
+  const dimensions=Object.fromEntries(auditDimensions.map(k=>[k,{selected:filters[k]||[],values:(r:AuditRow)=>k==='attention'?r.attention.split('; '):k==='daIdentity'?auditDaIdentity(r):r[k]}])) as Record<AuditDimension,{selected:string[];values:(r:AuditRow)=>string|string[]}>;
   const needle=search.trim().toLowerCase();
   return facetRows(rows,dimensions,r=>!needle||[r.request,r.providerId,r.da,r.dropxId,r.station,r.notes,r.remarks].join(' ').toLowerCase().includes(needle));
 }
