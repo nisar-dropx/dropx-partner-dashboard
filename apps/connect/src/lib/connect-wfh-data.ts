@@ -258,6 +258,56 @@ export async function createConnectWfhRequest(input: {
         original_approver_person_id: step.original_approver_person_id,
         fallback_reason: step.fallback_reason
       }));
+    } else {
+      // No configured route for this designation — fall back to the immediate reporting
+      // manager so the request goes through approval instead of jumping straight to HR.
+      const rel = await db().from("hr_reporting_relationships")
+        .select("manager_assignment_id")
+        .eq("company_id", input.companyId)
+        .eq("subject_assignment_id", access.context.assignment.id)
+        .eq("relationship_type", "solid_line")
+        .eq("is_primary", true)
+        .lte("effective_from", today)
+        .or(`effective_to.is.null,effective_to.gte.${today}`)
+        .order("effective_from", { ascending: false })
+        .limit(1)
+        .maybeSingle();
+      if (!rel.error && rel.data) {
+        const mgr = await db().from("hr_work_assignments")
+          .select("id,position_title,engagement_id")
+          .eq("company_id", input.companyId)
+          .eq("id", rel.data.manager_assignment_id)
+          .maybeSingle();
+        const eng = mgr.data ? await db().from("hr_engagements")
+          .select("id,person_id,status")
+          .eq("company_id", input.companyId)
+          .eq("id", mgr.data.engagement_id)
+          .eq("status", "active")
+          .maybeSingle() : null;
+        const person = eng?.data ? await db().from("hr_people")
+          .select("display_name,status")
+          .eq("company_id", input.companyId)
+          .eq("id", eng.data.person_id)
+          .maybeSingle() : null;
+        const link = person?.data?.status === "active" ? await db().from("hr_user_person_links")
+          .select("user_id,status")
+          .eq("company_id", input.companyId)
+          .eq("person_id", eng!.data!.person_id)
+          .maybeSingle() : null;
+        if (link?.data?.status === "active" && link.data.user_id) {
+          routeName = "Reporting manager (WFH)";
+          steps = [{
+            step_name: "Reporting manager approval",
+            approver_user_id: link.data.user_id,
+            approver_person_id: eng!.data!.person_id,
+            approver_name: String(person!.data!.display_name ?? ""),
+            route_id: "",
+            resolved_via: "configured_designation" as const,
+            original_approver_person_id: null,
+            fallback_reason: null
+          }];
+        }
+      }
     }
   } else {
     routeName = "Managing partner / top-level";
