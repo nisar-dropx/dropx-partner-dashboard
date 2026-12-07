@@ -221,4 +221,3 @@ const correctedWorkbook=XLSX.read(buildWorkforceFedOneWorkbook({debitAccountNumb
 assert.equal(XLSX.utils.sheet_to_json(correctedWorkbook.Sheets[correctedWorkbook.SheetNames[0]]).length,1);
 console.log('PASS: mixed bank errors, missing names, overlaps, whitespace normalization, partial file amounts, corrected-person-only next file, unchanged original instructions, eligibility fingerprint and approval guards.');
 await db.close();
-

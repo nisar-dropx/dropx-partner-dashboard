@@ -247,4 +247,3 @@ begin
  return public.people_finance_issue_many(p_company,p_requests,p_actor,p_operation,p_bank,p_value_date,updated_expected);
 end $function$;
 
-

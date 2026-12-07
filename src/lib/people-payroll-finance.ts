@@ -64,4 +64,3 @@ export function payrollCanProcess(r: Pick<FinanceSubmission, 'status' | 'changed
 export function payrollHasPendingPeople(r: Pick<FinanceSubmission, 'amountPaise' | 'paymentSummary'>) {
   return r.amountPaise > 0 || r.paymentSummary.correction > 0 || r.paymentSummary.held > 0 || r.paymentSummary.processing > 0;
 }
-

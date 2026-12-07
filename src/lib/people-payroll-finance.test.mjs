@@ -20,4 +20,3 @@ test('breakdown distinguishes partial pay, processing, holds and fully paid peop
 test('selection binds person eligibility as well as salary totals',()=>{
  assert.deepEqual(selectionExpected([{id:'r',version:2,hash:'salary',eligibilityHash:'people',readyCount:15,amountPaise:12300}]),{r:{version:2,hash:'salary',eligibilityHash:'people',readyCount:15,amountPaise:12300}});
 });
-

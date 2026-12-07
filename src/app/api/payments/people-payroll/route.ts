@@ -106,4 +106,3 @@ export async function POST(request: Request) {
     return Response.json({ ok: true }, { headers });
   } catch (e) { return Response.json({ error: e instanceof Error ? e.message : "Finance action failed." }, { status: 409, headers }); }
 }
-
