@@ -1,4 +1,5 @@
 import { indexPayoutNilMaps } from "@/lib/workforce-payout-nil-map";
+import { applyCountInclusions } from "@/lib/payout-count-inclusion";
 import { driverAbsentDayBreakdown } from "@/lib/adhoc-driver";
 import { workedIdAbsenceDays, workedIdAbsenceReason, workedIdAbsentBreakdown } from './worked-id-absence';
 import { applyWorkforcePaidAdvances } from "@/lib/workforce-paid-advances";
@@ -147,6 +148,10 @@ export async function loadWorkforcePayoutRows(
     return { ...result, rows: result.rows.filter(row => row.locationId && visible.has(row.locationId)) };
   }
   const admin = supabaseAdmin;
+  const inclusionsResult = await readAllRows(admin.from("workforce_payout_count_inclusions")
+    .select("workforce_id,station_id,work_date,field_code,rate,source_key,included_units")
+    .eq("company_id", companyId).gte("work_date", fromDate).lte("work_date", toDate).order("id"));
+  if (inclusionsResult.error && !["42P01", "PGRST205"].includes(inclusionsResult.error.code ?? "")) return { rows: [], error: inclusionsResult.error.message };
   const conversionRulesResult = await readAllRows(admin.from("payment_conversion_rate_rules")
     .select("id,company_id,payment_method_id,payment_field_id,provider_id,location_model_id,station_id,numerator_source,denominator_source,effective_from,effective_to,tiers")
     .eq("company_id", companyId).lte("effective_from", toDate).gte("effective_to", workforcePaymentMonthStart(fromDate)).order("id"));
@@ -1411,6 +1416,14 @@ export async function loadWorkforcePayoutRows(
         methodAmounts: summarizePaymentMethodAmounts([{ methodId: paymentMethodId, label: paymentMethodName, amount: baseAmount }])
       };
     });
+    for (let i = 0; i < dailyBreakdown.length; i++) {
+      const day = dailyBreakdown[i];
+      const overrides = (inclusionsResult.data ?? []).filter((entry: any) => entry.workforce_id === String(worker.id) && entry.station_id === String(mapping.station_id));
+      const templates = day.exclusion ? productionRules.map(rule => ({ code: rule.code, label: rule.label, componentType: rule.componentType,
+        rate: day.exclusion?.production.find(p => p.code === rule.code)?.rate ?? 0, count: 0, amount: 0, sortOrder: rule.sortOrder })) : day.lines.filter(line => line.componentType === "production");
+      dailyBreakdown[i] = applyCountInclusions(day, templates, overrides);
+      if (day.exclusion && !dailyBreakdown[i].methodAmounts.length && dailyBreakdown[i].baseAmount > 0) dailyBreakdown[i].methodAmounts = summarizePaymentMethodAmounts([{ methodId: paymentMethodId, label: paymentMethodName, amount: dailyBreakdown[i].baseAmount }]);
+    }
     const productionBreakdown: WorkforcePayoutRow["productionBreakdown"] = orderPayoutLines(
       summarizePayoutBreakdownLines(dailyBreakdown.flatMap((day) => day.lines)),
       configuredComponentOrder

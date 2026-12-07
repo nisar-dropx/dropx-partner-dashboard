@@ -14,7 +14,10 @@ test('day-wise count isolates field and rate, includes missing days and sorts da
 test('threshold reported, excluded and payable reconcile without mixing other thresholds', () => {
   const threshold = { ...line, reportedCount: 12, thresholdDeducted: 3, thresholdPeriod: 'month', thresholdMinimum: 3 };
   const result = payoutDailyCounts([{ date: '2026-11-01', lines: [threshold, { ...threshold, thresholdMinimum: 5, count: 88 }, line] }], threshold);
-  assert.deepEqual(result[0], { date: '2026-11-01', available: true, count: 9, reported: 12, excluded: 3 });
+  const {sourceDay,sourceLine,minimumCount,...counts}=result[0];
+  assert.deepEqual(counts, { date: '2026-11-01', available: true, count: 9, reported: 12, excluded: 3 });
+  assert.equal(sourceLine,threshold);
+  assert.equal(minimumCount,9);
 });
 test('zero count is available and distinct from missing details', () => {
   assert.equal(payoutDailyCounts([{ date: '2026-11-01', lines: [{ ...line, count: 0 }] }], line)[0].available, true);

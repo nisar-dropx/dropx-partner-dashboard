@@ -78,6 +78,7 @@ export type WorkforcePayoutLine = {
   thresholdPeriod?: "day" | "month" | null;
   thresholdMinimum?: number | null;
   thresholdConfigurationMissing?: boolean;
+  inclusionBaseCount?: number;
 };
 
 export type WorkforcePayoutAttendanceRange = {
@@ -1413,7 +1414,7 @@ export function WorkforcePayoutTable({ audience = "workforce", banks = [], canDe
                                     <span><small>Reported Units</small><strong>{units(item.reportedCount)}</strong></span>
                                     <span><small>Threshold / Excluded Units</small><strong>{units(item.thresholdDeducted ?? 0)}</strong></span>
                                     <span><small>Payable Units</small><strong>{units(item.count)}</strong></span>
-                                  </span>}{item.componentType === "production" ? <PayoutCountDetails row={row} item={item} /> : null}</td>
+                                  </span>}{item.componentType === "production" ? <PayoutCountDetails row={row} item={item} canEdit={canEdit} /> : null}</td>
                                 <td className="payout-money">{rateMoney(item.rate)}</td>
                                 <td className="payout-money"><strong>{money(item.amount)}</strong></td>
                               </tr>)}

@@ -1,3 +1,17 @@
+## Explicit excluded-count inclusion — 7 December 2026
+
+The day-wise exclusion popup can replace the payable production count for one
+worker, station, date and field/rate, including a partial count. The original
+exclusion and source count remain intact; attendance and other components stay
+excluded. Source identity, count bounds, location edit permissions and the monthly
+bank-processing lock are checked server-side. Each save requires a remark and
+retains an immutable before/after audit. Saved overrides contribute to the payout
+dependency hash and enqueue publication refresh; a changed exclusion/source/rate
+invalidates the old override. No override means the prior dependency hash remains
+unchanged. Migration: `20261207092434_payout_excluded_count_inclusions.sql`.
+Checks: `scripts/test-payout-count-inclusion.mjs`, count-inclusion calculation and
+API tests. This does not modify the separate ad hoc payment request.
+
 ## Negative Workforce payout net — 7 December 2026
 
 The user's updated policy keeps due advance and shipment-loss deductions in full,
