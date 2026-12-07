@@ -81,7 +81,7 @@ export async function readAssistantData(auth: AuthorizationContext, locations: C
   }
   if (name === "ops_business_documents") {
     const [documents, roles, stationMetadata] = await Promise.all([
-      supabaseAdmin.from("business_document_records").select("id,document_type_id,scope_type,scope_id,additional_scope_ids,scope_label,document_type_code,expiry_date,status,document_types(name,doc_access_mode)").eq("company_id", companyId).eq("is_active", true).order("expiry_date").limit(1000),
+      supabaseAdmin.from("business_document_records").select("id,document_type_id,scope_type,scope_id,additional_scope_ids,scope_label,document_type_code,expiry_date,status,document_types(name,doc_access_mode)").eq("company_id", companyId).eq("is_active", true).neq("status", "inactive").order("expiry_date").limit(1000),
       supabaseAdmin.from("document_type_role_access").select("document_type_id,role_id").eq("company_id", companyId),
       supabaseAdmin.from("stations").select("id,state,provider_id").eq("company_id", companyId).in("id", scoped.locationScopeIds)
     ]);

@@ -111,7 +111,7 @@ export function startCommandAttention(a:AuthorizationContext,locations:CodLocati
     check(has('business_documents')&&ids.length>0,'documents','Location documents',`/business-documents?location=${encodeURIComponent(ids.join(','))}`,async()=>{
       if(!supabaseAdmin)throw Error('Unavailable');
       const [docs,roles]=await Promise.all([
-        readAllRows(supabaseAdmin.from('business_document_records').select('id,document_type_id,scope_type,scope_id,additional_scope_ids,expiry_date,track_expiry,document_types(doc_access_mode)').eq('company_id',company).eq('is_active',true).eq('scope_type','location').lte('expiry_date',addAuditDays(today,30)).order('id')),
+        readAllRows(supabaseAdmin.from('business_document_records').select('id,document_type_id,scope_type,scope_id,additional_scope_ids,expiry_date,track_expiry,status,document_types(doc_access_mode)').eq('company_id',company).eq('is_active',true).neq('status','inactive').eq('scope_type','location').lte('expiry_date',addAuditDays(today,30)).order('id')),
         readAllRows(supabaseAdmin.from('document_type_role_access').select('document_type_id,role_id').eq('company_id',company).order('document_type_id').order('role_id'))
       ]);
       if(docs.error||roles.error)throw Error('Unavailable');

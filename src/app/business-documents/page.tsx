@@ -12,7 +12,7 @@ import { requirePagePermission } from "@/lib/authorization";
 import { requireCompanyId } from "@/lib/company-scope";
 import { formatDashboardDate } from "@/lib/date-format";
 import { isSupabaseAdminConfigured, supabaseAdmin } from "@/lib/supabase-admin";
-import { createBusinessDocument, deleteBusinessDocument, updateBusinessDocument } from "./actions";
+import { createBusinessDocument, deleteBusinessDocument, updateBusinessDocument, setBusinessDocumentActivity } from "./actions";
 
 type DocumentTypeRow = {
   id: string;
@@ -289,7 +289,7 @@ export default async function BusinessDocumentsPage({ searchParams }: { searchPa
     return textMatches && documentMatches && (locationMatches || locationAccessMatches) && stateMatches && providerMatches && modelMatches;
   });
   const filteredDocuments = baseFilteredDocuments.filter((document) => {
-    const expiryMatches = !expiryFilters.length || expiryFilters.includes(expiryBucket(document.expiry_date));
+    const expiryMatches = !expiryFilters.length || (document.status !== "inactive" && expiryFilters.includes(expiryBucket(document.expiry_date)));
     return expiryMatches;
   });
   const requestedPage = Number(searchParams?.page ?? "1");
@@ -305,9 +305,9 @@ export default async function BusinessDocumentsPage({ searchParams }: { searchPa
     reference: document.reference_no ?? "-",
     issue: formatDate(document.issue_date),
     expiry: formatDate(document.expiry_date),
-    expiryClassName: expiryClassName(document.expiry_date),
+    expiryClassName: document.status === "inactive" ? "" : expiryClassName(document.expiry_date),
     status: statusLabel(document),
-    days: daysLabel(document.expiry_date),
+    days: document.status === "inactive" ? "—" : daysLabel(document.expiry_date),
     signedUrl: document.signed_url ?? null,
     fileName: document.file_name,
     canDownload: Boolean(document.storage_bucket && document.storage_path),
@@ -449,6 +449,17 @@ export default async function BusinessDocumentsPage({ searchParams }: { searchPa
               states={states}
               submitLabel="Save changes"
             />
+            <form action={setBusinessDocumentActivity} className="danger-form">
+              <input name="id" type="hidden" value={editDocument.id} />
+              <input name="expected_status" type="hidden" value={editDocument.status} />
+              <input name="activity_action" type="hidden" value={editDocument.status === "inactive" ? "reactivate" : "inactivate"} />
+              <p className="subtle">{editDocument.status === "inactive" ? "This document is inactive and excluded from expiry and renewal tracking. Its file and dates are retained." : "Inactivate this document to exclude it from expiry and renewal tracking while retaining its file and dates."}</p>
+              <SubmitButton className="button secondary" confirmTitle={editDocument.status === "inactive" ? "Reactivate document?" : "Inactivate document?"}
+                confirmMessage={editDocument.status === "inactive" ? "Resume expiry and renewal tracking for this document?" : "Exclude this document from expiry and renewal tracking?"}
+                confirmSubmitText={editDocument.status === "inactive" ? "Reactivate" : "Inactivate"} pendingText="Updating">
+                {editDocument.status === "inactive" ? "Reactivate document" : "Inactivate document"}
+              </SubmitButton>
+            </form>
             <form action={deleteBusinessDocument} className="danger-form">
               <input name="id" type="hidden" value={editDocument.id} />
               <SubmitButton
@@ -468,6 +479,7 @@ export default async function BusinessDocumentsPage({ searchParams }: { searchPa
 }
 
 function statusLabel(document: BusinessDocumentRow) {
+  if (document.status === "inactive") return "Inactive";
   if (!document.file_name) return "Pending";
   if (!document.expiry_date) return "Active";
   const expiry = new Date(`${document.expiry_date}T00:00:00`);
@@ -490,6 +502,7 @@ function SummaryCard({ active, href, label, value, tone }: { active?: boolean; h
 function expirySummaryCounts(documents: BusinessDocumentRow[]) {
   return documents.reduce((counts, document) => {
     counts.all += 1;
+    if (document.status === "inactive") return counts;
     const days = daysUntil(document.expiry_date);
     if (days === null || days > 30) counts.active += 1;
     else if (days < 0) counts.expired += 1;

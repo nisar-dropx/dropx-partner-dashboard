@@ -13,7 +13,7 @@ test('audit priorities include overdue responses, today, upcoming and exclude cl
 });
 test('document renewals keep selected location and role access; no company-wide leakage',()=>{
  const row={document_type_id:'d',scope_type:'location',scope_id:'A',expiry_date:'2026-10-14',document_types:{doc_access_mode:'role_based'}};
- const rows=[row,{...row,scope_id:'B'},{...row,expiry_date:'2026-10-15'},{...row,expiry_date:'2026-11-15'},{...row,scope_type:'company'},{...row,track_expiry:false}];
+ const rows=[row,{...row,scope_id:'B'},{...row,expiry_date:'2026-10-15'},{...row,expiry_date:'2026-11-15'},{...row,scope_type:'company'},{...row,track_expiry:false},{...row,status:'inactive'},{...row,status:'inactive',expiry_date:'2026-10-20'}];
  assert.deepEqual(domain.documentAttention(rows,[{document_type_id:'d',role_id:'r'}],['A'],'r',false,today),{expired:1,soon:1});
  assert.deepEqual(domain.documentAttention(rows,[{document_type_id:'d',role_id:'r'}],['A'],'other',false,today),{expired:0,soon:0});
  assert.deepEqual(domain.documentAttention(rows,[],[],null,true,today),{expired:0,soon:0});

@@ -48,7 +48,7 @@ export function storeAuditAttention(rows:Pick<StoreAudit,'id'|'status'|'schedule
   const focus=[...action].sort((a,b)=>Number(late(b))-Number(late(a))||a.scheduled_for.localeCompare(b.scheduled_for))[0];
   return{count:action.length,overdue,upcoming:open.filter(r=>!r.completed_at&&day(r)>today&&day(r)<=addAuditDays(today,7)).length,focus};
 }
-export type AttentionDocument={document_type_id:string;scope_type:string;scope_id:string|null;additional_scope_ids?:string[]|null;expiry_date:string|null;track_expiry?:boolean|null;document_types?:{doc_access_mode:string|null}|{doc_access_mode:string|null}[]|null};
+export type AttentionDocument={document_type_id:string;scope_type:string;scope_id:string|null;additional_scope_ids?:string[]|null;expiry_date:string|null;track_expiry?:boolean|null;status?:string;document_types?:{doc_access_mode:string|null}|{doc_access_mode:string|null}[]|null};
 // Only location documents appear here. Broader company/state records remain in Business Docs.
 // Keep the same role restriction as that workspace; failure to load role rules must fail closed.
 export function documentAttention(rows:AttentionDocument[],roleRules:{document_type_id:string;role_id:string}[],ids:string[],roleId:string|null,all:boolean,today:string) {
@@ -58,6 +58,6 @@ export function documentAttention(rows:AttentionDocument[],roleRules:{document_t
     const type=Array.isArray(r.document_types)?r.document_types[0]:r.document_types;
     const roles=roleRules.filter(x=>x.document_type_id===r.document_type_id).map(x=>x.role_id);
     return all||type?.doc_access_mode!=='role_based'||!roles.length||Boolean(roleId&&roles.includes(roleId));
-  }).filter(r=>r.track_expiry!==false&&r.expiry_date&&r.expiry_date<=end);
+  }).filter(r=>r.status!=='inactive'&&r.track_expiry!==false&&r.expiry_date&&r.expiry_date<=end);
   return {expired:visible.filter(r=>r.expiry_date!<today).length,soon:visible.filter(r=>r.expiry_date!>=today).length};
 }

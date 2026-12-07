@@ -6,6 +6,10 @@ import ts from "typescript";
 const routeSource = readFileSync(new URL("./route.ts", import.meta.url), "utf8");
 const source = readFileSync(new URL("../../../../lib/business-document-expiry-email.ts", import.meta.url), "utf8");
 
+test("expiry reminders exclude inactive business documents while retaining expiry tracking checks", () => {
+  assert.match(routeSource, /from\("business_document_records"\)[\s\S]*?\.eq\("is_active", true\)[\s\S]*?\.neq\("status", "inactive"\)[\s\S]*?\.eq\("track_expiry", true\)/);
+});
+
 function fixture({ managerId = "manager-1", settingsError = null } = {}) {
   const calls = [];
   const supabaseAdmin = {

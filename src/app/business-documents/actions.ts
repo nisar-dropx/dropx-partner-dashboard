@@ -179,7 +179,7 @@ export async function updateBusinessDocument(formData: FormData) {
   try {
     if (!supabaseAdmin) throw new Error("Supabase service role key is not configured.");
     const id = required(formData.get("id"), "Business document");
-    const current = await supabaseAdmin.from("business_document_records").select("scope_type,scope_id,additional_scope_ids").eq("company_id", companyId).eq("id", id).eq("is_active", true).maybeSingle();
+    const current = await supabaseAdmin.from("business_document_records").select("scope_type,scope_id,additional_scope_ids,status").eq("company_id", companyId).eq("id", id).eq("is_active", true).maybeSingle();
     if (current.error || !current.data || !(await documentMatchesWorkspace(authorization, current.data))) throw new Error("Document is outside the selected workspace.");
     const documentType = await loadDocumentType(companyId, required(formData.get("document_type_id"), "Document type"));
     const proposedScope = parseScope(formData, documentType.business_scope_mode);
@@ -196,20 +196,81 @@ export async function updateBusinessDocument(formData: FormData) {
       additional_scope_ids: parseAdditionalScopeIds(formData, documentType.business_scope_mode, Boolean(documentType.enable_scope_access)),
       ...parseDates(formData, Boolean(documentType.requires_expiry)),
       ...(filePayload ?? {}),
+      status: current.data.status === "inactive" ? "inactive" : filePayload?.status ?? current.data.status,
       updated_at: new Date().toISOString()
     };
 
-    const { error } = await (supabaseAdmin.from("business_document_records") as any)
+    const { data: saved, error } = await (supabaseAdmin.from("business_document_records") as any)
       .update(payload)
       .eq("company_id", companyId)
-      .eq("id", id);
+      .eq("id", id)
+      .eq("is_active", true)
+      .eq("status", current.data.status)
+      .select("id").maybeSingle();
     if (error) throw new Error(error.message);
+    if (!saved) throw new Error("Document status changed. Reload the document and try again.");
     revalidatePath("/business-documents");
     flash({ notice: "Business document updated." });
   } catch (error) {
     if (isNextRedirectError(error)) throw error;
     flash({ error: error instanceof Error ? error.message : "Unable to update business document." });
   }
+}
+
+export async function setBusinessDocumentActivity(formData: FormData) {
+  const authorization = await requirePagePermission("business_documents", "edit");
+  const companyId = requireCompanyId(authorization);
+  try {
+    if (!supabaseAdmin) throw new Error("Database configuration is unavailable.");
+    const id = required(formData.get("id"), "Business document");
+    const expected = required(formData.get("expected_status"), "Current status");
+    const action = required(formData.get("activity_action"), "Action");
+    if (!["inactivate", "reactivate"].includes(action)) throw new Error("Choose Inactivate or Reactivate.");
+    const current = await supabaseAdmin.from("business_document_records")
+      .select("document_type_id,scope_type,scope_id,additional_scope_ids,status,file_name,document_types(doc_access_mode)")
+      .eq("company_id", companyId).eq("id", id).eq("is_active", true).maybeSingle();
+    if (current.error) throw new Error(current.error.message);
+    if (!current.data || !(await documentMatchesWorkspace(authorization, current.data))) throw new Error("Document is outside the selected workspace.");
+    if (!(await canChangeDocumentActivity(authorization, current.data))) throw new Error("You do not have access to this document.");
+    if (current.data.status !== expected || (action === "reactivate") !== (current.data.status === "inactive")) throw new Error("Document status changed. Reload and try again.");
+    const status = action === "inactivate" ? "inactive" : current.data.file_name ? "active" : "pending";
+    const saved = await supabaseAdmin.from("business_document_records")
+      .update({ status, updated_at: new Date().toISOString() })
+      .eq("company_id", companyId).eq("id", id).eq("is_active", true).eq("status", expected).select("id").maybeSingle();
+    if (saved.error) throw new Error(saved.error.message);
+    if (!saved.data) throw new Error("Document status changed. Reload and try again.");
+    revalidatePath("/business-documents");
+    revalidatePath("/ops-pulse");
+    flash({ notice: action === "inactivate" ? "Document inactivated. It is excluded from expiry tracking and renewal reminders." : "Document reactivated. Expiry tracking resumes according to its saved settings." });
+  } catch (error) {
+    if (isNextRedirectError(error)) throw error;
+    flash({ error: error instanceof Error ? error.message : "Unable to change document status." });
+  }
+}
+
+async function canChangeDocumentActivity(auth: Awaited<ReturnType<typeof requirePagePermission>>, document: {
+  document_type_id: string; scope_type: string; scope_id: string | null; additional_scope_ids: string[] | null;
+  document_types?: { doc_access_mode: string | null } | { doc_access_mode: string | null }[] | null;
+}) {
+  if (auth.hasAllLocationAccess || auth.isMasterOwner) return true;
+  if (!supabaseAdmin) return false;
+  const type = Array.isArray(document.document_types) ? document.document_types[0] : document.document_types;
+  if (type?.doc_access_mode === "role_based") {
+    const access = await supabaseAdmin.from("document_type_role_access").select("role_id")
+      .eq("company_id", requireCompanyId(auth)).eq("document_type_id", document.document_type_id);
+    if (access.error) throw new Error("Unable to verify document access.");
+    if (access.data?.length && !access.data.some(row => row.role_id === auth.roleId)) return false;
+  }
+  const scopes = [document.scope_id, ...(document.additional_scope_ids ?? [])].filter(Boolean) as string[];
+  if (document.scope_type === "location") return scopes.some(id => auth.locationScopeIds.includes(id));
+  if (document.scope_type === "state") {
+    const stations = await supabaseAdmin.from("stations").select("state").eq("company_id", requireCompanyId(auth))
+      .eq("is_active", true).in("id", auth.locationScopeIds);
+    if (stations.error) throw new Error("Unable to verify document location access.");
+    const states = new Set((stations.data ?? []).map(station => String(station.state ?? "").trim().toUpperCase()));
+    return scopes.some(state => states.has(state.trim().toUpperCase()));
+  }
+  return document.scope_type === "company";
 }
 
 export async function deleteBusinessDocument(formData: FormData) {

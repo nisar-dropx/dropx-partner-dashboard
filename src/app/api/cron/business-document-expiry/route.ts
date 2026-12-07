@@ -172,6 +172,7 @@ async function processCompany(company: CompanyRow, today: string) {
       .select("id, document_type_code, scope_type, scope_id, scope_label, reference_no, expiry_date, track_expiry, document_types (name)")
       .eq("company_id", company.id)
       .eq("is_active", true)
+      .neq("status", "inactive")
       .eq("track_expiry", true)
       .not("expiry_date", "is", null)
   ]);
