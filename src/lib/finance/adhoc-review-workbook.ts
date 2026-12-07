@@ -1,11 +1,11 @@
 import type {AuditRow} from '../ops-pulse/adhoc-reconciliation';
 export const decisions={'Retain DA pay':'none','Exclude full day':'full_day','Exclude rent/base only':'base_only'} as const;
 export type ReviewItem={id:string;updated_at:string;effect:string;reason:string};
-const columns=['Request ID','Work date','Station','DA name','ID used','Payment head','Deployment reason','Vehicle','Vendor / partner','Expense amount','Current DA treatment','Finance review','DA payout decision','Review reason','Record ID','Record version'];
+const columns=['Request ID','Work date','Station','Region','Cluster / AOM','DA name','ID used','Payment head','Deployment reason','Vehicle','Vendor / partner','Expense amount','Current DA treatment','Finance review','DA payout decision','Review reason','Record ID','Record version'];
 export async function buildAdhocReviewWorkbook(rows:AuditRow[]){
  const XLSX=await import('xlsx');const book=XLSX.utils.book_new();
- const sheet=XLSX.utils.aoa_to_sheet([columns,...rows.map(r=>[r.request,r.date,r.station,r.da,r.providerId,r.head,r.reason,r.vehicle,r.vendor,r.amount,r.applied,r.review,'','',r.id,r.updatedAt])]);
- sheet['!autofilter']={ref:`A1:P${rows.length+1}`};sheet['!cols']=columns.map((_,i)=>({wch:i===13?60:26,hidden:i>=14}));
+ const sheet=XLSX.utils.aoa_to_sheet([columns,...rows.map(r=>[r.request,r.date,r.station,r.region,r.cluster,r.da,r.providerId,r.head,r.reason,r.vehicle,r.vendor,r.amount,r.applied,r.review,'','',r.id,r.updatedAt])]);
+ sheet['!autofilter']={ref:`A1:R${rows.length+1}`};sheet['!cols']=columns.map((_,i)=>({wch:i===15?60:26,hidden:i>=16}));
  XLSX.utils.book_append_sheet(book,sheet,'Payout review');
  XLSX.utils.book_append_sheet(book,XLSX.utils.aoa_to_sheet([
  ['Instruction','Details'],['Scope',`${rows.length} matching requests, all pages. No bank account information included.`],
@@ -14,10 +14,10 @@ export async function buildAdhocReviewWorkbook(rows:AuditRow[]){
  ['Limits','Upload up to 100 filled decisions. Keep Request ID, Record ID and Record version unchanged.'],
  ['Safety','Preview checks current station scope, record versions, mapping locks, payment processing and finalized payroll. Confirm applies the whole batch atomically.'],
  ['Bank / vendor payments','This changes the captured DA’s payout treatment only. It does not cancel an expense, reverse a bank payment, change vendor rent or reverse a separate cash recovery.'],
- ['History','Completed reviews leave the pending list and remain under Reviewed / All. Original performer, reason and payment records remain visible.']
+ ['History','Completed reviews leave the pending list and remain under Updated entries / All entries. Original performer, reason and payment records remain visible.']
  ]),'README');
  const {default:JSZip}=await import('jszip');const zip=await JSZip.loadAsync(XLSX.write(book,{type:'array',compression:true}));let xml=await zip.file('xl/worksheets/sheet1.xml')!.async('string');
- const validation=`<dataValidations count="1"><dataValidation type="list" errorStyle="stop" allowBlank="1" showErrorMessage="1" errorTitle="Choose payout treatment" error="Use a dropdown value or leave blank." sqref="M2:M${Math.max(2,rows.length+1)}"><formula1>"${Object.keys(decisions).join(',')}"</formula1></dataValidation></dataValidations>`;
+ const validation=`<dataValidations count="1"><dataValidation type="list" errorStyle="stop" allowBlank="1" showErrorMessage="1" errorTitle="Choose payout treatment" error="Use a dropdown value or leave blank." sqref="O2:O${Math.max(2,rows.length+1)}"><formula1>"${Object.keys(decisions).join(',')}"</formula1></dataValidation></dataValidations>`;
  xml=xml.replace(/(<ignoredErrors|<pageMargins|<\/worksheet>)/,validation+'$1');zip.file('xl/worksheets/sheet1.xml',xml);return zip.generateAsync({type:'uint8array',compression:'DEFLATE'});
 }
 export function parseAdhocReviewRows(rows:Record<string,unknown>[],current:AuditRow[]):ReviewItem[]{
