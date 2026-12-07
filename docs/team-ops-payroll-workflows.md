@@ -1315,9 +1315,21 @@ alter loss, payroll, approval or collection records.
 
 ### Publish-time dispute hours — 5 November 2026
 
+Update, 7 December: Workforce Payouts also provides **Extend dispute window** for
+selected published worksheet rows. Publishing permission and station scope are
+required. The confirmed operation adds 1–720 hours to each current deadline, or
+starts from now for an expired deadline. Only the latest revision is editable;
+mixed periods and unavailable rows reject the entire batch. Operation IDs make
+retries idempotent. A service-only immutable audit records actor, reason, original
+and new deadlines. The publication guard permits only this audited deadline
+extension in the same transaction; amount/snapshot fields remain immutable.
+No messages are sent by this action. Existing Connect intake uses the updated
+`review_until`. Migration: `20261207113507_extend_workforce_dispute_window.sql`;
+checks: `scripts/test-extend-payout-dispute-window.mjs` and extension API tests.
+
 - Publish Payment offers 12/24/48-hour presets (48 selected on each opening) and custom whole hours from 1 to 720. The explicit choice applies to every new Workforce or Helper publication in the selected batch, independently of WhatsApp opt-in.
 - The server validates `disputeWindowHours` before publication and passes the resulting timestamp through the existing atomic publication RPC and notification snapshot. One and dispute intake use that same saved `review_until`. Requests from older clients that omit hours retain the company default in days.
-- Existing publication deadlines are not edited. Notification retries and automatic input refresh retain the saved deadline; the separate explicit mapping-unlock/relock correction workflow keeps its existing review policy. This change requires no database migration and does not change payout amounts, mapping locks, dispute processing, or payment eligibility.
+- The initial publish-time controls do not edit existing publication deadlines; use the explicit extension action above. Notification retries and automatic input refresh retain the saved deadline; the separate explicit mapping-unlock/relock correction workflow keeps its existing review policy. The original publish-time controls required no database migration and did not change payout amounts, mapping locks, dispute processing, or payment eligibility.
 - Regression coverage: `payout-dispute-window.test.mjs`, `send-review/route.test.mjs`, and the existing publication, refresh, WhatsApp and dispute-intake suites. Do not publish real payouts merely to test the dialog.
 
 ### Adhoc Driver replacement attendance — 4 November 2026

@@ -3,6 +3,7 @@ import { facetRows } from "@/lib/dependent-filters";
 import { validPayoutPublicationPeriod, validPayoutSelectionPeriod, payoutPublicationPeriodLabel } from "@/lib/payout-publication-period";
 import { ReportTable } from "@/components/report-table";
 import { PayoutCountDetails } from "@/components/payout-count-details";
+import { ExtendPayoutDisputeWindow } from "@/components/extend-payout-dispute-window";
 import { DEFAULT_PAYOUT_DISPUTE_HOURS, MAX_PAYOUT_DISPUTE_HOURS, PAYOUT_DISPUTE_HOUR_PRESETS, payoutDisputeHours } from "@/lib/payout-dispute-window";
 
 
@@ -474,6 +475,7 @@ export function WorkforcePayoutTable({ audience = "workforce", banks = [], canDe
   const [whatsappStatuses, setWhatsappStatuses] = useState<string[]>([]);
   const [resendDialog,setResendDialog]=useState<{ids:string[];recipients:number;operationId:string}|null>(null);
   const [resendState,setResendState]=useState({busy:false,error:"",notice:""});
+  const [extensionBusy, setExtensionBusy] = useState(false);
   const resendDialogRef=useRef<HTMLElement>(null);
   const [page, setPage] = useState(1);
   const [size, setSize] = useState("50");
@@ -572,6 +574,7 @@ export function WorkforcePayoutTable({ audience = "workforce", banks = [], canDe
   const relockableWorkforceIds = useMemo(() => new Set(mappingUnlocks.flatMap((entry) => [entry.workforceId, ...(entry.impactedWorkforceIds ?? [])])), [mappingUnlocks]);
   const selectable = useMemo(() => filtered.filter((row) => (canPublish && canSendPayoutForReview(row, audience))
     || (canResendWhatsapp && row.whatsappCanResend === true)
+    || (audience === "workforce" && canPublish && Boolean(row.whatsappPublicationId))
     || (canDeductAdvances && canDeductAdvanceFromPayout(row))
     || (canManuallyEdit && canManuallyEditPayout(row))
     || (canManageLocks && row.paymentSummary?.status !== "Payment Processing"
@@ -683,7 +686,7 @@ export function WorkforcePayoutTable({ audience = "workforce", banks = [], canDe
   const actionSelectionFull = selectable.length > 0 && selectable.every((row) => selected.has(row.id));
   const activeFilterCount = locations.length + designations.length + providers.length + methods.length + mappingStatuses.length + statuses.length + paymentStatuses.length + holds.length + readiness.length + profiles.length + models.length + bankFiles.length + whatsappStatuses.length;
   const tableColumnCount = showSelection ? 11 : 10;
-  const actionBusy = reviewState.busy || advanceState.busy || mappingState.busy || bankBusy || redownloadBusy || cancellationBusy || holdBusy || individualHoldBusy || resendState.busy;
+  const actionBusy = reviewState.busy || advanceState.busy || mappingState.busy || bankBusy || redownloadBusy || cancellationBusy || holdBusy || individualHoldBusy || resendState.busy || extensionBusy;
 
   useEffect(() => {
     setSelected((current) => new Set([...current].filter((id) => selectableIds.has(id))));
@@ -1249,6 +1252,7 @@ export function WorkforcePayoutTable({ audience = "workforce", banks = [], canDe
         {canEdit && !(canManageLocks && relockTargets.length && !reviewSelectedRows.length) ? <button className="button" disabled={!canPublish || !reviewSelectedRows.length || actionBusy} onClick={(event) => openPublishDialog(event.currentTarget)} title={!canPublishNotifications ? "Publish Payment is unavailable for this account." : !canPublishPeriod ? "Choose a valid payout date range." : skippedReviewSelectionCount ? `${skippedReviewSelectionCount} selected payout${skippedReviewSelectionCount === 1 ? " is" : "s are"} available for manual editing but not eligible for publishing; only the eligible count will be submitted.` : undefined} type="button">{reviewState.busy ? "Publishing…" : `Publish Payment${reviewSelectedRows.length ? ` (${reviewSelectedRows.length})` : ""}`}</button> : null}
         {canResendWhatsapp ? <button className="button secondary" type="button" disabled={actionBusy || !resendSelectedRows.length || resendSelectedRows.length>200 || new Set(resendSelectedRows.map(r=>r.reviewSubjectId)).size>100} title="Select up to 100 recipients and 200 published rows" onClick={()=>{setResendState({busy:false,error:"",notice:""});setResendDialog({ids:[...new Set(resendSelectedRows.map(r=>r.whatsappPublicationId!))],recipients:new Set(resendSelectedRows.map(r=>r.reviewSubjectId)).size,operationId:crypto.randomUUID()});}}>Resend WhatsApp</button> : null}
         <button className="button secondary" disabled={actionBusy} onClick={() => setSelected(new Set())} type="button">Clear selection</button>
+        {audience === "workforce" && canPublish ? <ExtendPayoutDisputeWindow publicationIds={[...new Set(selectedRows.flatMap(row => row.whatsappPublicationId ? [row.whatsappPublicationId] : []))]} disabled={actionBusy} onBusyChange={setExtensionBusy} /> : null}
       </div>
     </div> : showSelection ? <div className="payout-selection-hint">
       <span>Select one or more rows to edit, publish, hold or prepare payments.</span>
