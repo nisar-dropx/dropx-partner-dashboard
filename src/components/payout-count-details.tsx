@@ -1,16 +1,27 @@
 "use client";
 
 import { Info } from "lucide-react";
-import { useId, useRef } from "react";
+import { useEffect, useId, useRef } from "react";
 import { ReportTable } from "@/components/report-table";
 import type { WorkforcePayoutLine, WorkforcePayoutRow } from "@/components/workforce-payout-table";
 import { payoutDailyCounts } from "@/lib/payout-daily-counts";
+import { attachCloseButtonOnlyDialog } from "@/lib/close-button-dialog";
 import styles from "./payout-count-details.module.css";
 
 const units = (value: number) => value.toLocaleString("en-IN", { maximumFractionDigits: 2 });
 
-export function PayoutCountDetails({ row, item }: { row: WorkforcePayoutRow; item: WorkforcePayoutLine }) {
+function useCloseButtonDialog() {
   const dialog = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    const node = dialog.current;
+    if (!node) return;
+    return attachCloseButtonOnlyDialog(node);
+  }, []);
+  return dialog;
+}
+
+export function PayoutCountDetails({ row, item }: { row: WorkforcePayoutRow; item: WorkforcePayoutLine }) {
+  const dialog = useCloseButtonDialog();
   const titleId = useId();
   const days = payoutDailyCounts(row.dailyBreakdown, item);
   const threshold = item.reportedCount !== undefined;
@@ -37,7 +48,7 @@ export function PayoutCountDetails({ row, item }: { row: WorkforcePayoutRow; ite
 }
 
 function PayoutExclusionDetails({ day, row, item }: { day: ReturnType<typeof payoutDailyCounts>[number]; row: WorkforcePayoutRow; item: WorkforcePayoutLine }) {
-  const dialog = useRef<HTMLDialogElement>(null);
+  const dialog = useCloseButtonDialog();
   const titleId = useId();
   const sourceCount = day.exclusion ? day.exclusion.sourceCount : day.reported;
   const excludedCount = day.exclusion ? day.exclusion.sourceCount : day.excluded;
