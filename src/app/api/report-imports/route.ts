@@ -467,8 +467,28 @@ function readHawkeyeLongFormatRows(rows: SheetRow[]): HawkeyeDateBatch[] | null 
 
 function readHawkeyeDailyRows(buffer: ArrayBuffer, fileName?: string): { headers: string[]; dates: HawkeyeDateBatch[] } {
   const workbook = XLSX.read(buffer, { type: "array", raw: true, cellDates: true });
-  const sheetName = workbook.SheetNames.find((name) => key(name).includes("stationlevelview")) ?? workbook.SheetNames[0];
-  if (!sheetName) throw new Error("The Hawkeye workbook has no station-level sheet.");
+  if (!workbook.SheetNames.length) throw new Error("The Hawkeye workbook has no station-level sheet.");
+
+  // Prefer the sheet named with "stationlevelview"; otherwise try every sheet in order and use the
+  // first one that parses as the long (tall) format — covers multi-sheet exports from Amazon's
+  // secure-relay download (e.g. "Metric_Value__by_Del_..." as the data sheet, with a pivot sheet first).
+  const preferredName = workbook.SheetNames.find((name) => key(name).includes("stationlevelview"));
+  const sheetsToTry = preferredName
+    ? [preferredName, ...workbook.SheetNames.filter((n) => n !== preferredName)]
+    : workbook.SheetNames;
+
+  for (const sheetName of sheetsToTry) {
+    const rows = XLSX.utils.sheet_to_json<SheetRow>(workbook.Sheets[sheetName], { header: 1, raw: true, defval: "" });
+    if (!rows.length) continue;
+    const longFormatBatches = readHawkeyeLongFormatRows(rows);
+    if (longFormatBatches) {
+      const headers = [...new Set(longFormatBatches.flatMap((batch) => batch.rows.flatMap((row) => Object.keys(row.metrics))))];
+      return { headers, dates: longFormatBatches };
+    }
+  }
+
+  // No sheet produced long-format batches — fall through to the wide-format reader on the first sheet.
+  const sheetName = preferredName ?? workbook.SheetNames[0];
   const rows = XLSX.utils.sheet_to_json<SheetRow>(workbook.Sheets[sheetName], { header: 1, raw: true, defval: "" });
   if (!rows.length) throw new Error("The Hawkeye station-level sheet is empty.");
 
