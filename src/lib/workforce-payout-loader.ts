@@ -202,9 +202,9 @@ export async function loadWorkforcePayoutRows(
     mapping.field_executive_id
   ].some((identity) => identity && scopedIdentityIds.has(String(identity)));
   const paidDaysResult = await readAllRows(admin.from("payment_requests")
-    .select("location_id,adhoc_client,adhoc_provider_employee_id,adhoc_work_date,status,adhoc_payout_policy,request_no,delivery_payout_station_ids,delivery_identity_confirmed,delivery_provider_employee_id,delivery_work_date,delivery_performer_workforce_id,delivery_performer_mode,adhoc_payout_effect")
+    .select("location_id,adhoc_client,adhoc_provider_employee_id,adhoc_work_date,status,adhoc_payout_policy,request_no,delivery_payout_station_ids,delivery_identity_confirmed,delivery_provider_employee_id,delivery_work_date,delivery_performer_workforce_id,delivery_performer_mode,adhoc_payout_effect,adhoc_finance_payout_effect")
     .eq("company_id", companyId)
-    .or("and(source_system.eq.OPS_ADHOC_DA,adhoc_payout_policy.eq.work_day),delivery_identity_confirmed.eq.true")
+    .or("and(source_system.eq.OPS_ADHOC_DA,adhoc_payout_policy.in.(work_day,retain_pay)),delivery_identity_confirmed.eq.true")
     .in("status", ["processed", "paid"])
     .or(`and(adhoc_work_date.gte.${workforcePaymentMonthStart(fromDate)},adhoc_work_date.lte.${toDate}),and(delivery_work_date.gte.${workforcePaymentMonthStart(fromDate)},delivery_work_date.lte.${toDate})`));
   if (paidDaysResult.error) return { rows: [] as WorkforcePayoutRow[], error: "Unable to verify paid ad hoc work. Retry before calculating payouts." };

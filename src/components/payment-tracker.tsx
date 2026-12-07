@@ -8,6 +8,7 @@ import { paymentTrackingEventTone, type PaymentTrackingProgress } from '@/lib/pa
 import type { PaymentRequestFact } from '@/lib/payment-request-facts';
 
 type Tracking = {
+  payout?: {id?:string;updatedAt?:string;status:string;selected?:string;date?:string;da?:string;providerId?:string;evidence?:string;other?:string;notes?:string;canRevoke:boolean}|null;
   requestNo: string; location: string; head: string; amount: number | null;
   progress: PaymentTrackingProgress; status: string; owner: string; reference: string | null; facts: PaymentRequestFact[];
   answers: { id: string; label: string; stage: string; value: string | null; attachments: { name: string; url: string }[] }[];
@@ -21,6 +22,8 @@ export function PaymentTracker() {
   const [result, setResult] = useState<Tracking | null>(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const [revokeReason,setRevokeReason]=useState('');const [revokePreview,setRevokePreview]=useState(false);const [revokeConfirmed,setRevokeConfirmed]=useState(false);
+  useEffect(()=>{setRevokeReason('');setRevokePreview(false);setRevokeConfirmed(false);},[result]);
   const dialog = useRef<HTMLDialogElement>(null);
   const input = useRef<HTMLInputElement>(null);
   const controller = useRef<AbortController | null>(null);
@@ -54,6 +57,13 @@ export function PaymentTracker() {
       if (!request.signal.aborted) setError(err instanceof Error ? err.message : 'Unable to load payment history.');
     } finally { if (!request.signal.aborted) setBusy(false); }
   }
+  async function revoke(apply=false){
+    if(!result?.payout?.canRevoke)return;
+    setBusy(true);setError('');
+    try{const response=await fetch('/api/payments/adhoc-review',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:apply?'apply':'preview',confirmed:apply&&revokeConfirmed,items:[{id:result.payout.id,updated_at:result.payout.updatedAt,effect:'none',reason:revokeReason}]})});const body=await response.json();if(!response.ok)throw new Error(body.error||'Could not update DA payout.');
+      if(apply){const refresh=await fetch(`/api/payments/track?q=${encodeURIComponent(result.requestNo)}`,{cache:'no-store'});if(!refresh.ok){setResult(null);throw new Error('Exclusion revoked. Track the request again to verify the refreshed history.');}setResult(await refresh.json());}else setRevokePreview(true);
+    }catch(e){setRevokePreview(false);setError(e instanceof Error?e.message:'Could not update. Track again before retrying an uncertain save.');}finally{setBusy(false);}
+  }
   return <>
     <button type="button" className="payment-track-launch" onClick={() => setOpen(true)}><Route size={16} aria-hidden="true" /> Track payment</button>
     <dialog ref={dialog} className="payment-track-drawer" aria-labelledby={titleId} onCancel={event => { event.preventDefault(); close(); }} onClick={event => { if (event.target === event.currentTarget) close(); }}>
@@ -79,6 +89,8 @@ export function PaymentTracker() {
               <p className={`payment-track-next payment-track-tone-${result.progress.tone}`}><strong>{result.progress.tone === 'done' ? 'Complete' : result.progress.tone === 'issue' ? 'Action / status' : 'Next'}</strong> · {result.progress.next}</p>
               <ol>{result.progress.milestones.map(step => <li key={step.label} data-state={step.state} aria-current={step.state === 'current' ? 'step' : undefined}><span aria-hidden="true">{step.state === 'done' ? '✓' : step.state === 'issue' ? '!' : step.state === 'current' ? '●' : '○'}</span><span>{step.label}</span><small>{({done: 'Done', current: 'Pending', upcoming: 'Upcoming', issue: 'Action needed', stopped: 'Not proceeding'})[step.state]}</small></li>)}</ol>
             </section>
+            {result.payout?<section className="payment-track-summary" aria-label="DA payout treatment"><strong>DA payout · {result.payout.status}</strong><p>{result.payout.da} {result.payout.providerId?`· ${result.payout.providerId}`:''} {result.payout.date?`· ${result.payout.date}`:''}</p><details><summary>Payout details</summary><p>Latest published evidence: {result.payout.evidence||'Unavailable'}</p><p>Other day exclusions: {result.payout.other||'Unavailable'}</p><p>{result.payout.notes}</p><small>This is the DA payout treatment from this request, separate from the expense payment’s bank status.</small></details>
+            {result.payout.canRevoke?<details><summary>Revoke DA exclusion</summary><form onSubmit={e=>{e.preventDefault();void revoke(false);}}><input aria-label="Reason to revoke exclusion" placeholder="Reason for retaining DA pay" minLength={10} maxLength={1000} value={revokeReason} onChange={e=>{setRevokeReason(e.target.value);setRevokePreview(false);setRevokeConfirmed(false);}} required disabled={busy}/><button disabled={busy}>Check & preview</button></form>{revokePreview?<div><p>Retain normal DA pay for this request. Other independent exclusions remain. Expense payment stays unchanged.</p><label><input type="checkbox" checked={revokeConfirmed} onChange={e=>setRevokeConfirmed(e.target.checked)}/> I verified this correction.</label><button disabled={busy||!revokeConfirmed} onClick={()=>revoke(true)}>Confirm revoke</button></div>:null}</details>:null}</section>:null}
             <PaymentRequestFacts facts={result.facts} />
             {result.answers.length ? <details className="payment-track-fields"><summary>Submitted fields & attachments ({result.answers.length})</summary><dl>{result.answers.map(answer => <div key={answer.id} className={isLongPaymentDetail(answer.value || "") ? "payment-detail-wide" : undefined}><dt>{answer.label}<small>{answer.stage}</small></dt><dd><PaymentDetailValue value={answer.value || '—'} label={answer.label} />{answer.attachments.map(file => <a key={file.url} href={file.url} target="_blank" rel="noreferrer">{file.name} ↗</a>)}</dd></div>)}</dl></details> : null}
             <h3 className="payment-track-history-title">Request history</h3>

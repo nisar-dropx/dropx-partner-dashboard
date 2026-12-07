@@ -15,6 +15,7 @@ export type AdhocPaidDay = {
   delivery_work_date?: string | null;
   delivery_performer_workforce_id?: string | null;
   adhoc_payout_effect?: string | null;
+  adhoc_finance_payout_effect?: string | null;
   delivery_performer_mode?: string | null;
 };
 export function deliveryModeEffect(mode: string | null | undefined): "none" | AdhocPayoutEffect | null {
@@ -27,6 +28,11 @@ export function deliveryModeEffect(mode: string | null | undefined): "none" | Ad
 /** Both provider-mapped and direct payouts must use exactly the same paid-only rule. */
 export function paidAdhocEffect(row: AdhocPaidDay): AdhocPayoutEffect | null {
   if (!["processed", "paid"].includes(row.status.toLowerCase())) return null;
+  if (row.adhoc_finance_payout_effect != null) {
+    if (row.adhoc_finance_payout_effect === 'none') return null;
+    if (row.adhoc_finance_payout_effect === 'full_day' || row.adhoc_finance_payout_effect === 'base_only') return row.adhoc_finance_payout_effect;
+    throw new Error(`Ad hoc ${row.request_no}: invalid Finance payout decision.`);
+  }
   if (!row.delivery_identity_confirmed) return row.adhoc_payout_policy === "work_day" ? "full_day" : null;
   const expected = deliveryModeEffect(row.delivery_performer_mode);
   if (row.delivery_performer_mode && (expected === null || expected !== row.adhoc_payout_effect)) {

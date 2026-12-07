@@ -1,6 +1,6 @@
 import { AppShell } from '@/components/app-shell';
 import { PageHead } from '@/components/page-head';
-import { hasPermission, requirePagePermission } from '@/lib/authorization';
+import { requirePagePermission } from '@/lib/authorization';
 import { requireCompanyId } from '@/lib/company-scope';
 import { loadCodLocations } from '@/lib/ops-pulse/cod';
 import { resolveReportScope } from '@/lib/ops-pulse/report-scope';
@@ -20,5 +20,5 @@ export default async function Page({searchParams}:{searchParams?:Record<string,s
   let error=locations.error || (scope.workspace!=='lm'?'This report is available in Last Mile.':'') || (!validAuditDates(from,to)?'Choose a valid date range of up to 366 days.':'');
   let rows:AuditRow[]=[];
   if(!error)try {if(!supabaseAdmin)throw new Error('Database unavailable.');rows=await loadAdhocAudit(supabaseAdmin,companyId,scope.locations,from,to);}catch(e){error=e instanceof Error?e.message:'Report could not be loaded.';}
-  return <AppShell active="Reports" pageCode="ops_reports"><PageHead eyebrow="OpsPulse · Reports" title="Ad hoc payout reconciliation" subtitle="Delivery ID, selected performer, payout treatment and published evidence for each request."/><AdhocReconciliationReport canCorrect={!auth.isPreview&&!auth.readOnly&&hasPermission(auth,"ops_workforce_payouts","edit")} rows={rows} from={from} to={to} loadedAt={new Date().toISOString()} error={error||null}/></AppShell>;
+  return <AppShell active="Reports" pageCode="ops_reports"><PageHead eyebrow="OpsPulse · Reports" title="Ad hoc payout reconciliation" subtitle="Delivery ID, selected performer, payout treatment and published evidence for each request."/><AdhocReconciliationReport canCorrect={false} rows={rows} from={from} to={to} loadedAt={new Date().toISOString()} error={error||null}/></AppShell>;
 }

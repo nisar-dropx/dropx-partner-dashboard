@@ -92,3 +92,11 @@ test('old forms with conflicting displayed and hidden delivery modes cannot sile
 });
 
 test("audited legacy retain-pay policy never excludes the mapped provider day",()=>{assert.equal(paidAdhocDays([{...record,adhoc_payout_policy:"retain_pay"}]).size,0);});
+
+test('Finance review overrides only the request effect and remains paid-only',()=>{
+ const base={location_id:'station',status:'processed',request_no:'reviewed',delivery_identity_confirmed:true,delivery_performer_mode:'van_driver',adhoc_payout_effect:'full_day'};
+ assert.equal(paidAdhocEffect({...base,adhoc_finance_payout_effect:'none'}),null);
+ assert.equal(paidAdhocEffect({...base,adhoc_finance_payout_effect:'base_only'}),'base_only');
+ assert.equal(paidAdhocEffect({...base,status:'processing',adhoc_finance_payout_effect:'full_day'}),null);
+ assert.equal(paidAdhocEffect({...base,delivery_identity_confirmed:false,adhoc_payout_policy:'retain_pay',adhoc_finance_payout_effect:'full_day'}),'full_day');
+});

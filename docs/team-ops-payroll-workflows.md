@@ -1588,3 +1588,30 @@ Legacy paid-work-day cases can use the separate service-only
 work-day exclusion and any cash recovery, keeps paid bank/identity fields frozen,
 and uses the same immutable correction ledger and processing/finalized guards.
 Migration: `20261207083035_retain_confirmed_legacy_adhoc_da_pay.sql`.
+
+### Finance ad hoc payout validation and tracking — 7 December 2026
+
+OpsPulse Reports is read-only. Finance > Ad hoc payout review has dependent station/region/cluster,
+reason, performer, payment and review filters. Pending review excludes completed Finance reviews and
+previous audited corrections; Reviewed/All retain them. Download includes all matching rows, a blank
+DA payout decision dropdown and README. Upload ignores blank decisions, validates immutable IDs and
+versions, previews up to 100 explicit decisions and confirms atomically. Reference columns never write
+payment data. Original performer and bank-payment facts remain unchanged.
+
+Only active Finance Accounts (`FINANCE_ACCOUNTS`/`FINANCE_ACE`), Finance Manager (`FINANCE_FINMGR`)
+memberships and the explicitly authorized Jamsheer account may edit; preview/read-only sessions cannot.
+Both Finance membership scope and current portal scope must cover every affected linked station.
+Payment tracking shows this request's DA effect separately from its bank status, published evidence,
+other exclusion sources, and an authorized Revoke action. The same API handles tracking and Finance.
+
+`20261207084255_finance_adhoc_payout_review.sql` adds a guarded nullable Finance effect and immutable
+review history. The service-only RPC checks company, exact request version, mapped DA/date, supported
+workday policy, mapping-month locks, processing allocations and finalized payroll under the allocation
+company lock. Preview is read-only. Apply queues normal payout refresh only when treatment changes.
+Paid-only application remains centralized in `paidAdhocEffect`, including mapped and direct payouts.
+Independent absence/Worked ID decisions, vendor rent and cash-recovery adjustments are NOT revoked by
+this DA-request review. Legacy cash recovery and missing identities require their existing workflows.
+The old Ops correction API returns 410 rather than permitting general Ops edit roles to change pay.
+
+Tests: `verify:adhoc-da`, including actual PGlite migrations twice, preview/no-write and all-or-nothing
+locks, Finance access/API restrictions, Excel dropdown/leading-zero IDs, stale and duplicate rows.

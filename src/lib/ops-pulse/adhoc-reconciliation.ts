@@ -9,6 +9,7 @@ export const performerLabels: Record<string, string> = {
 };
 export const effectLabels: Record<string, string> = { none: 'Retain normal DA pay', full_day: 'Exclude full day', base_only: 'Exclude rent/base only' };
 export type AdhocAuditPayment = AdhocPaidDay & {
+  adhoc_reason_key?: string | null; adhoc_vehicle_snapshot?: Record<string,any> | null;
   id: string; work_date: string | null; adhoc_deployment_date?: string | null; payment_head_id: string | null;
   amount: number | string | null; amount_requested: number | string | null; amount_approved: number | string | null;
   bank_paid_amount?: number | string | null; bank_status?: string | null;
@@ -20,7 +21,7 @@ export type AuditStation = { id: string; station_code: string; region?: string |
 export type AuditPublication = { id: string; workforce_id: string; station_id: string; period_start: string; period_end: string; published_at: string; daily: unknown };
 export type AuditAbsence = { workforce_id: string; work_date: string; request_no?: string | null };
 export type AuditRow = {
-  id: string; updatedAt: string; correctable: boolean; request: string; date: string; month: string; station: string; region: string; cluster: string; head: string;
+  id: string; updatedAt: string; correctable: boolean; reason: string; vehicle: string; vendor: string; review: string; reviewAt: string; effect: string; request: string; date: string; month: string; station: string; region: string; cluster: string; head: string;
   mode: string; provider: string; providerId: string; da: string; dropxId: string; workforceId: string;
   status: string; bankStatus: string; requested: number | null; amount: number | null; settled: number | null;
   treatment: string; applied: string; related: string; payoutStations: string; attention: string; notes: string;
@@ -36,6 +37,8 @@ export function validAuditDates(from: string, to: string) {
 export function buildAdhocAudit(input: {
   payments: AdhocAuditPayment[]; stations: AuditStation[]; heads: { id: string; name: string }[];
   workers: { id: string; full_name: string; dropx_id: string }[];
+  reasons?: {reason_key:string;label:string}[];
+  reviews?: {request_id:string;effect:string;reason:string;created_at:string}[];
   corrections?: {request_id:string;original_mode:string;reason:string;created_at:string}[];
   publications: AuditPublication[]; absences: AuditAbsence[]; reviewedAbsences: AuditAbsence[];
 }) {
@@ -46,7 +49,7 @@ export function buildAdhocAudit(input: {
   const valid = input.payments.filter(p=>{
     if (!p.delivery_identity_confirmed) return true;
     const expected = deliveryModeEffect(p.delivery_performer_mode);
-    const okay = expected !== null && expected === p.adhoc_payout_effect;
+    const okay = p.adhoc_finance_payout_effect != null || (expected !== null && expected === p.adhoc_payout_effect);
     if (!okay) malformed.add(p.id);
     return okay;
   });
@@ -65,7 +68,7 @@ export function buildAdhocAudit(input: {
     const worker=workers.get(workerId); const providerId=p.delivery_provider_employee_id || p.adhoc_provider_employee_id || '';
     const scope=deliveryPayoutStations(p).filter(id=>stations.has(id));
     const mode=p.delivery_performer_mode || (p.source_system === 'OPS_ADHOC_DA' ? 'legacy' : 'unrecorded');
-    const effect=p.delivery_identity_confirmed ? p.adhoc_payout_effect : p.adhoc_payout_policy === 'work_day' ? 'full_day' : 'none';
+    const effect=p.adhoc_finance_payout_effect ?? (p.delivery_identity_confirmed ? p.adhoc_payout_effect : p.adhoc_payout_policy === 'work_day' ? 'full_day' : 'none');
     const legacyRecovery=!p.delivery_identity_confirmed && p.adhoc_payout_policy==='cash_recovery' && p.source_system==='OPS_ADHOC_DA';
     const treatment=legacyRecovery?'Legacy cash recovery':effectLabels[String(effect)] || 'Not recorded';
     const isPaid=['paid','processed'].includes(p.status.toLowerCase());
@@ -76,8 +79,10 @@ export function buildAdhocAudit(input: {
     });
     const notes:string[]=[]; const flags:string[]=[];
     const correction=input.corrections?.find(c=>c.request_id===p.id);
+    const review=input.reviews?.filter(r=>r.request_id===p.id).sort((a,b)=>b.created_at.localeCompare(a.created_at))[0];
+    if(review) notes.push(`Finance reviewed ${review.created_at}: ${review.reason}`);
     if(correction) notes.push(`Corrected from ${performerLabels[correction.original_mode]||correction.original_mode} on ${correction.created_at}: ${correction.reason}`);
-    if (mode==='van_driver' && /separate.*DA/i.test(heads.get(p.payment_head_id||'')||'')) { flags.push('Head / performer differ'); notes.push('The payment head says separate DA, but the saved performer is van driver: full-day exclusion applies. Confirm the actual performer before any correction.'); }
+    if (!review && !correction && mode==='van_driver' && /separate.*DA/i.test(heads.get(p.payment_head_id||'')||'')) { flags.push('Head / performer differ'); notes.push('The payment head says separate DA, but the saved performer is van driver: full-day exclusion applies. Confirm the actual performer before any correction.'); }
     if (malformed.has(p.id)) { flags.push('Selection mismatch'); notes.push('Saved delivery option and exclusion rule disagree; payout calculation requires correction.'); }
     const absenceKey=`${workerId}|${date}`;
     if (reviewed.has(absenceKey)) { flags.push('Reviewed absence'); notes.push('Worked ID review marks the mapped ID owner absent, including an alternative-worker allocation. Separate DA selection does not reverse that review.'); }
@@ -107,7 +112,7 @@ export function buildAdhocAudit(input: {
     if(stale) { flags.push('Publication predates payment'); notes.push('Latest publication predates the ad hoc processing date; refresh through the normal payout workflow.'); }
     if(unpublished) notes.push(`${unpublished} linked station(s) have no published daily line for this date.`);
     if(legacyRecovery) notes.push(p.adhoc_adjustment_id?`Legacy cash deduction reference: ${p.adhoc_adjustment_id}`:'Legacy recovery has no linked adjustment recorded.');
-    return {id:p.id,updatedAt:p.updated_at,correctable:mode==='van_driver'&&p.delivery_identity_confirmed===true&&['approved','processed','paid'].includes(p.status.toLowerCase()),request:p.request_no,date,month:date.slice(0,7),station:station.station_code,region:station.region||'Unassigned',cluster:station.cluster||'Unassigned',head:heads.get(p.payment_head_id||'')||'Unspecified',
+    return {id:p.id,updatedAt:p.updated_at,correctable:Boolean(workerId&&date&&!p.adhoc_adjustment_id&&(p.delivery_identity_confirmed||(p.source_system==='OPS_ADHOC_DA'&&['work_day','retain_pay'].includes(p.adhoc_payout_policy||'')))&&['approved','processed','paid'].includes(p.status.toLowerCase())),reason:input.reasons?.find(r=>r.reason_key===p.adhoc_reason_key)?.label||p.adhoc_reason_key?.replaceAll('_',' ')||'Not recorded',vehicle:String(p.adhoc_vehicle_snapshot?.number||p.adhoc_vehicle_snapshot?.vehicle_number||''),vendor:String(p.adhoc_vehicle_snapshot?.partner||''),review:review||correction?'Reviewed':'Pending review',reviewAt:review?.created_at||correction?.created_at||'',effect:effect||'none',request:p.request_no,date,month:date.slice(0,7),station:station.station_code,region:station.region||'Unassigned',cluster:station.cluster||'Unassigned',head:heads.get(p.payment_head_id||'')||'Unspecified',
       mode:performerLabels[mode]||mode,provider:p.adhoc_client||'Unrecorded',providerId,da:p.delivery_performer_name||p.adhoc_da_name||worker?.full_name||'Not recorded',dropxId:worker?.dropx_id||'',workforceId:workerId,
       status:p.status,bankStatus:p.bank_status||'Unrecorded',requested:numberOrNull(p.amount_requested),amount:numberOrNull(p.amount??p.amount_approved),settled:numberOrNull(p.bank_paid_amount),
       treatment,applied:malformed.has(p.id)?'Selection mismatch':legacyRecovery?'Cash recovery · see reference':requestEffect,
@@ -116,7 +121,7 @@ export function buildAdhocAudit(input: {
       published:evidence.join('; ')||'Not published',publishedAmount:amounts.length?Math.round(amounts.reduce((a,b)=>a+b,0)*100)/100:null,publishedAt:dates.sort().at(-1)||'',createdAt:p.created_at,processedAt:p.processed_at||p.paid_at||'',remarks:p.remarks||''};
   });
 }
-export const auditDimensions = ['region','cluster','station','head','mode','provider','status','bankStatus','treatment','applied','attention'] as const;
+export const auditDimensions = ['region','cluster','station','head','mode','provider','status','bankStatus','treatment','applied','attention','reason','review'] as const;
 export type AuditDimension=typeof auditDimensions[number];
 export type AuditFilters=Partial<Record<AuditDimension,string[]>>;
 export function filterAdhocAudit(rows: AuditRow[], filters: AuditFilters, search='') {
@@ -125,7 +130,7 @@ export function filterAdhocAudit(rows: AuditRow[], filters: AuditFilters, search
   return facetRows(rows,dimensions,r=>!needle||[r.request,r.providerId,r.da,r.dropxId,r.station,r.notes,r.remarks].join(' ').toLowerCase().includes(needle));
 }
 export function adhocAuditExport(rows: AuditRow[]) {
-  return rows.map(r=>({'Work date':r.date,'Month':r.month,'Region':r.region,'Cluster / AOM':r.cluster,'Station':r.station,'Request ID':r.request,'Payment head':r.head,'Delivery performer':r.mode,'Provider':r.provider,'ID used':r.providerId,'DA name':r.da,'DropX ID':r.dropxId,'Requested amount':r.requested,'Expense amount':r.amount,'Bank paid amount (recorded)':r.settled,'Payment status':r.status,'Bank status':r.bankStatus,'Selected treatment':r.treatment,'This request effect now':r.applied,'Linked payout stations':r.payoutStations,'Other / effective day exclusion sources':r.related,'Latest publication evidence':r.published,'Published daily earnings (not additive)':r.publishedAmount,'Published at':r.publishedAt,'Attention':r.attention,'Explanation':r.notes,'Created at':r.createdAt,'Processed / paid at':r.processedAt,'Remarks':r.remarks}));
+  return rows.map(r=>({'Work date':r.date,'Month':r.month,'Region':r.region,'Cluster / AOM':r.cluster,'Station':r.station,'Request ID':r.request,'Payment head':r.head,'Deployment reason':r.reason,'Vehicle':r.vehicle,'Vendor / partner':r.vendor,'Finance review':r.review,'Reviewed at':r.reviewAt,'Delivery performer':r.mode,'Provider':r.provider,'ID used':r.providerId,'DA name':r.da,'DropX ID':r.dropxId,'Requested amount':r.requested,'Expense amount':r.amount,'Bank paid amount (recorded)':r.settled,'Payment status':r.status,'Bank status':r.bankStatus,'Selected treatment':r.treatment,'This request effect now':r.applied,'Linked payout stations':r.payoutStations,'Other / effective day exclusion sources':r.related,'Latest publication evidence':r.published,'Published daily earnings (not additive)':r.publishedAmount,'Published at':r.publishedAt,'Attention':r.attention,'Explanation':r.notes,'Created at':r.createdAt,'Processed / paid at':r.processedAt,'Remarks':r.remarks}));
 }
 export function adhocAuditSummary(rows:AuditRow[]) {
   const groups=new Map<string,{Station:string;Month:string;Requests:number;'Expense amount':number;'Full-day exclusions':number;'Base-only exclusions':number;'Retain DA pay':number;'Need checking':number}>();
