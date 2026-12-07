@@ -1,5 +1,28 @@
 # Finance deployment
 
+## Partial People salary bank files — 7 December 2026
+
+Person-level bank/name errors and overlapping payroll instructions exclude only
+that person. Eligible people at the same location can be approved and downloaded.
+The issuer uses the same per-person preview and verifies its final count/amount;
+combined downloads bind an eligibility fingerprint as well as salary hash and
+version. Existing company/location permissions, independent Finance approval,
+loss clearance, processing locks and operation replay remain enforced.
+
+The list separates ready, correction, processing, paid in full, held and no-balance
+counts. Review people exposes masked bank details, paid/unpaid amounts and next
+steps with search and dependent status options. Processing/held/correction locations
+stay visible. Fixing bank details still requires People resubmission and Finance
+review; the next file contains only newly eligible unpaid people.
+
+Apply only `20261207122516_people_payroll_partial_bank_files.sql` before this
+Finance app release. Old clients must refresh: combined downloads now require
+`eligibilityHash`. The migration replaces four service-only functions, retains
+their ACLs and does not rewrite approvals, salary amounts or bank history.
+Tests: `scripts/test-people-payroll-bulk.mjs` (real SQL, applied twice, actual XLSX,
+correction cycle, unchanged prior instructions and replay), `scripts/test-people-payroll-api.mjs`,
+`src/lib/people-payroll-finance.test.mjs`, and Finance portal checks.
+
 ## Full-product release — 30 October 2026
 
 The Finance release branch is `fix/fin-full-dashboard-20261030`. It combines
@@ -170,3 +193,4 @@ Release branch: `fix/finance-adhoc-review-20261207`, based on the live Finance r
 Finance has a filtered ad hoc payout review register, blank-decision Excel upload/download, and payment tracking with current DA treatment. Only active Finance Accounts/Finance Manager memberships and the company owner allowlisted in the access helper may change treatment. Other viewers are read-only. Decisions are previewed, explicitly confirmed and audited; payment-processing, mapping locks and settled payroll block changes. The shared database migration `20261207084255_finance_adhoc_payout_review.sql` was applied from main. The existing expense/bank record and original delivery choice are preserved.
 
 The Finance payout reader respects the finance override, full-day versus base-only treatment, linked station snapshots, and independent replacement-driver/Worked ID absences. Existing Finance P&L, treasury and payroll screens are retained. `test:adhoc-finance-review` verifies these semantics and is part of the release gate.
+

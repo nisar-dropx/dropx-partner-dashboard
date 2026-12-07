@@ -129,6 +129,8 @@ console.log('PASS: atomic combined files, full rollback, stable retries, same-op
 
 const simplifySql=fs.readFileSync('supabase/migrations/20261110082411_people_payroll_approve_download.sql','utf8');
 await db.exec(simplifySql);await db.exec(simplifySql);
+const partialSql=fs.readFileSync('supabase/migrations/20261207122516_people_payroll_partial_bank_files.sql','utf8');
+await db.exec(partialSql);await db.exec(partialSql);
 const resetForDownload=async()=>{
  await db.exec("select set_config('app.people_finance_issue','allowed',false)");
  await db.query("delete from hr_payroll_bank_lines where reference<>'EXISTING'");
@@ -139,7 +141,7 @@ const resetForDownload=async()=>{
 };
 const reviewed=async()=>Object.fromEntries(await Promise.all([[station,requestA],[otherStation,requestB]].map(async([st,req])=>{
  const p=await preview(st),r=(await db.query('select version from people_finance_requests where id=$1',[req])).rows[0];
- return [req,{hash:p.hash,version:r.version,amountPaise:p.amountPaise,readyCount:p.readyCount}];
+ return [req,{hash:p.hash,eligibilityHash:p.eligibilityHash,version:r.version,amountPaise:p.amountPaise,readyCount:p.readyCount}];
 })));
 const download=async({actor=manager,op=id(70),debitBank=bank,reason=null,expected,selected=ids}={})=>
  db.query("select people_finance_approve_and_issue($1,$2,$3,$4,$5,'2026-11-10',$6,$7) r",[company,selected,actor,op,debitBank,expected??await reviewed(),reason]).then(r=>r.rows[0].r);
@@ -180,4 +182,43 @@ for(const f of ['people_finance_approve_and_issue(uuid,uuid[],uuid,uuid,uuid,dat
 }
 console.log('PASS: one-step approval/download, all-location rollback, idempotent replay, MP-only explicit override, previous decision preserved, XLSX contents and service-only grants.');
 
+// A mixed location pays only eligible people, including on later correction cycles.
+await db.query('update profiles set is_active=true where id=$1',[submitter]);
+await resetForDownload();
+const badAccount=id(101),badIfsc=id(102),badName=id(103),overlapping=id(104),spacedAccount=id(105),overlapRun=id(106);
+for(const [w,name,account,ifsc] of [[badAccount,'Invalid account','12','FDRL0001234'],[badIfsc,'Invalid IFSC','1234567890','BAD'],[badName,'','1234567890','FDRL0001234'],[overlapping,'Other run','1234567890','FDRL0001234'],[spacedAccount,'Spaced account','1234 567890','FDRL0001234']]) {
+ await db.query("insert into hr_payroll_run_people values($1,$2,$3,$4,'employee',$1,$5,$5,'ready',500,500)",[w,company,run,station,name]);
+ await db.query('insert into employees values($1,$2,$3,$4)',[w,company,account,ifsc]);
+}
+await db.query("insert into hr_payroll_runs values($1,$2,'2026-10-01','2026-10-31','approved',false)",[overlapRun,company]);
+await db.exec("select set_config('app.people_finance_issue','allowed',false)");
+await db.query("insert into hr_payroll_bank_lines(company_id,run_id,worker_type,worker_id,reference,amount,status) values($1,$2,'employee',$3,'OVERLAP',500,'paid')",[company,overlapRun,overlapping]);
+await db.exec("select set_config('app.people_finance_issue','',false)");
+await submit(station);await approveLoss(station,'exception','Finance manager',tomorrow);
+const mixed=await preview(station);
+assert.equal(mixed.readyCount,2);assert.equal(mixed.issues.length,4);assert.equal(mixed.amountPaise,150000);
+const stale=await reviewed();stale[requestA].eligibilityHash='stale-person-selection';
+await assert.rejects(()=>download({op:id(110),expected:stale}),/figures changed/);
+const firstPartial=await download({op:id(110)});
+assert.equal(firstPartial.instructions.length,3);assert.equal(firstPartial.instructions.reduce((n,i)=>n+i.amountPaise,0),350000);
+const firstRows=(await db.query("select worker_id,reference,amount,credit_account from hr_payroll_bank_lines where reference not in ('EXISTING','OVERLAP') order by reference")).rows;
+assert.deepEqual(new Set(firstRows.map(p=>p.worker_id)),new Set([worker,workerB,spacedAccount]));
+assert.equal((await download({op:id(110)})).replayed,true);
+assert.equal((await preview(station)).readyCount,0);
+await assert.rejects(()=>download({op:id(111),selected:[requestA]}),/no unpaid people/);
+// Fixing the bank never silently bypasses the existing resubmission/approval guard.
+await db.query("update employees set bank_account_no='5555555555' where id=$1",[badAccount]);
+assert.equal((await preview(station)).changed,true);
+await assert.rejects(()=>download({op:id(112),selected:[requestA]}),/People must approve and resubmit/);
+await submit(station);await approveLoss(station,'exception','Finance manager',tomorrow);
+const nextFile=await download({op:id(112),selected:[requestA]});
+assert.equal(nextFile.instructions.length,1);assert.equal(nextFile.instructions[0].beneficiaryAccountNumber,'5555555555');
+assert.equal(nextFile.instructions[0].amountPaise,50000);
+assert.deepEqual((await db.query("select worker_id,reference,amount,credit_account from hr_payroll_bank_lines where reference=any($1) order by reference",[firstRows.map(p=>p.reference)])).rows,firstRows);
+const afterCorrection=await preview(station);assert.equal(afterCorrection.readyCount,0);assert.equal(afterCorrection.issues.length,3);
+assert.equal(afterCorrection.people.filter(p=>p.processing>0).length,4);
+const correctedWorkbook=XLSX.read(buildWorkforceFedOneWorkbook({debitAccountNumber:nextFile.instructions[0].debitAccountNumber,valueDate:nextFile.instructions[0].valueDate,referencePrefix:'HR',instructions:nextFile.instructions}),{type:'buffer'});
+assert.equal(XLSX.utils.sheet_to_json(correctedWorkbook.Sheets[correctedWorkbook.SheetNames[0]]).length,1);
+console.log('PASS: mixed bank errors, missing names, overlaps, whitespace normalization, partial file amounts, corrected-person-only next file, unchanged original instructions, eligibility fingerprint and approval guards.');
 await db.close();
+

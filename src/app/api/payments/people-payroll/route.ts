@@ -2,7 +2,7 @@ import { assertReleaseStation, paymentReleaseAccess } from "@/lib/payment-releas
 import { hasPermission } from "@/lib/authorization";
 import { readAllRows } from "@/lib/supabase-pagination";
 import { buildWorkforceFedOneWorkbook } from "@/lib/workforce-payout-bank-file";
-import { payrollNextStep, type PayrollPreview } from "@/lib/people-payroll-finance";
+import { payrollNextStep, payrollCanProcess, payrollPaymentSummary, type PayrollPreview } from "@/lib/people-payroll-finance";
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 export const maxDuration = 60;
@@ -65,10 +65,10 @@ export async function GET(request: Request) {
           if (allowed.error) throw Error("Payroll override access could not be checked.");
           canOverride = allowed.data === true;
         }
-        const canProcess = canEdit && !row.changed && row.runApproved && (row.clearance || !clearanceRequired) && row.readyCount > 0 && !row.issues.length && (!requiresOverride || canOverride);
-        return { ...row, requiresOverride, canOverride, canProcess, nextStep: canProcess ? requiresOverride ? 'Managing Partner override available — reason required' : r.status === 'approved' ? 'Ready to download' : 'Approve and download together' : payrollNextStep(row, auth.userId),
+        const canProcess = payrollCanProcess({ ...row, requiresOverride, canOverride }, canEdit);
+        return { ...row, paymentSummary: payrollPaymentSummary(_people), requiresOverride, canOverride, canProcess, nextStep: canProcess ? requiresOverride ? 'Managing Partner override available — reason required' : row.issues.length ? `${row.readyCount} ready to pay · corrections stay pending` : r.status === 'approved' ? 'Ready to download' : 'Approve and download together' : payrollNextStep(row, auth.userId),
           canApprove: canEdit && !row.changed && row.runApproved && r.status === "submitted" && r.submitted_by !== auth.userId && (row.clearance || !clearanceRequired),
-          canDownload: canEdit && !row.changed && row.runApproved && r.status === "approved" && (row.clearance || !clearanceRequired) && row.readyCount > 0 && !row.issues.length };
+          canDownload: canProcess && r.status === "approved" };
       })));
     }
     const permitted = new Set(rows.map(r => r.id));
@@ -106,3 +106,4 @@ export async function POST(request: Request) {
     return Response.json({ ok: true }, { headers });
   } catch (e) { return Response.json({ error: e instanceof Error ? e.message : "Finance action failed." }, { status: 409, headers }); }
 }
+
