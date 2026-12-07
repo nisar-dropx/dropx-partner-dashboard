@@ -4,7 +4,7 @@ import { workedIdAbsenceDays, workedIdAbsenceReason, workedIdAbsentBreakdown } f
 import { applyWorkforcePaidAdvances } from "@/lib/workforce-paid-advances";
 import "server-only";
 import { conversionMetricSources, resolveConversionRate, type ConversionRateRule } from "@/lib/conversion-rate-rules";
-import { deliveryPayoutStations, baseOnlyAdhocLine, paidAdhocDays, paidAdhocDayBreakdown, type AdhocPaidDayTreatment } from "@/lib/adhoc-paid-days";
+import { deliveryPayoutStations, baseOnlyAdhocLine, paidAdhocEffect, paidAdhocDays, paidAdhocDayBreakdown, type AdhocPaidDayTreatment } from "@/lib/adhoc-paid-days";
 import { adhocPaidDayKey } from "@/lib/adhoc-da-identity";
 import { loadRouteDistanceContext } from "@/lib/workforce-route-distance-data";
 import { isKilometreField, kilometreRate, routeFuelForDay, type RouteDistanceContext } from "@/lib/workforce-route-distance";
@@ -202,7 +202,7 @@ export async function loadWorkforcePayoutRows(
     mapping.field_executive_id
   ].some((identity) => identity && scopedIdentityIds.has(String(identity)));
   const paidDaysResult = await readAllRows(admin.from("payment_requests")
-    .select("location_id,adhoc_client,adhoc_provider_employee_id,adhoc_work_date,status,adhoc_payout_policy,request_no,delivery_payout_station_ids,delivery_identity_confirmed,delivery_provider_employee_id,delivery_work_date,delivery_performer_workforce_id,adhoc_payout_effect")
+    .select("location_id,adhoc_client,adhoc_provider_employee_id,adhoc_work_date,status,adhoc_payout_policy,request_no,delivery_payout_station_ids,delivery_identity_confirmed,delivery_provider_employee_id,delivery_work_date,delivery_performer_workforce_id,delivery_performer_mode,adhoc_payout_effect")
     .eq("company_id", companyId)
     .or("and(source_system.eq.OPS_ADHOC_DA,adhoc_payout_policy.eq.work_day),delivery_identity_confirmed.eq.true")
     .in("status", ["processed", "paid"])
@@ -220,7 +220,9 @@ export async function loadWorkforcePayoutRows(
   for (const [key, reason] of workedIdAbsenceDays(reviewAbsenceResult.data || [])) absentDays.set(key, reason);
   const absentDay = (workerId: string, date: string) => absentDays.get(`${workerId}|${date}`);
   const absentBreakdown = (date:string, reason:string) => reason===workedIdAbsenceReason ? workedIdAbsentBreakdown(date) : driverAbsentDayBreakdown(date,reason);
-  const paidDays = paidAdhocDays(paidDaysResult.data ?? []);
+  let paidDays: ReturnType<typeof paidAdhocDays>;
+  try { paidDays = paidAdhocDays(paidDaysResult.data ?? []); }
+  catch (error) { return { rows: [] as WorkforcePayoutRow[], error: error instanceof Error ? error.message : "Unable to verify ad hoc payout treatment." }; }
   const paidDayForMapping = (mapping: any, date: string) => {
     const provider = Array.isArray(mapping.providers) ? mapping.providers[0] : mapping.providers;
     return paidDays.get(adhocPaidDayKey(String(mapping.station_id), `${provider?.code ?? ""} ${provider?.name ?? ""}`, String(mapping.provider_member_id ?? ""), date));
@@ -307,8 +309,9 @@ export async function loadWorkforcePayoutRows(
   // payout evidence even when the linked profile is no longer active.
   for (const payment of paidDaysResult.data ?? []) {
     const paymentDate = String(payment.delivery_work_date ?? payment.adhoc_work_date ?? "");
-    const directTreatment = payment.delivery_identity_confirmed && payment.delivery_performer_workforce_id && payment.adhoc_payout_effect !== "none"
-      ? { requestNo: String(payment.request_no), effect: payment.adhoc_payout_effect as "full_day" | "base_only", workforceId: String(payment.delivery_performer_workforce_id) }
+    const effect = paidAdhocEffect(payment);
+    const directTreatment = payment.delivery_identity_confirmed && payment.delivery_performer_workforce_id && effect
+      ? { requestNo: String(payment.request_no), effect, workforceId: String(payment.delivery_performer_workforce_id) }
       : null;
     if (directTreatment && paymentDate) {
       for (const stationId of deliveryPayoutStations(payment)) {
@@ -322,7 +325,10 @@ export async function loadWorkforcePayoutRows(
       && paidDayForMapping(mapping, paymentDate)?.requestNo === payment.request_no);
     const identities = [...new Set(matches.map((mapping: any) => workerBySource.get(mapping.workforce_id || mapping.contractor_id || mapping.employee_id || mapping.field_executive_id)?.id).filter(Boolean))];
     const treatment = matches.length ? paidDayForMapping(matches[0], paymentDate) : null;
-    if (identities.length === 1 && treatment) paidWorkforceDays.set(`${identities[0]}|${payment.location_id}|${paymentDate}`, treatment);
+    if (identities.length === 1 && treatment) {
+      const key = `${identities[0]}|${payment.location_id}|${paymentDate}`;
+      if (paidWorkforceDays.get(key)?.effect !== "full_day") paidWorkforceDays.set(key, treatment);
+    }
   }
   const directAllocationProfileIsVisible = (allocation: any) => directPaymentProfileIsVisible(
     workerBySource.get(String(allocation.workforce_id)) ?? {},

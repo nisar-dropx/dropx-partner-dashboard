@@ -6,16 +6,18 @@ import type { DeliveryIdentityPolicy, DeliveryPerformerMode } from "@/lib/adhoc-
 
 type RosterResponse = { options?: SearchableSelectOption[]; manualWorkforce?: SearchableSelectOption[]; client?: string; error?: string };
 
-const modeCopy: Record<Exclude<DeliveryPerformerMode, "standalone_odcd">, { label: string; effect: string }> = {
-  van_driver: { label: "Van driver delivered · exclude normal DA pay", effect: "Once paid, this request excludes normal pay for the selected delivery ID on this date, including base and linked XPT mappings." },
-  bike_da: { label: "Separate DA delivered · retain normal DA pay", effect: "The van payment is separate. The selected DA’s normal payout remains." },
-  existing_odcd: { label: "Existing ODCD DA delivered · exclude rent/base only", effect: "Once paid, this request excludes this date’s rent/base component. Variable delivery pay remains." }
+const modeCopy: Record<Exclude<DeliveryPerformerMode, "standalone_odcd">, { label: string; badge: string; effect: string }> = {
+  van_driver: { label: "Van driver delivered", badge: "DA pay excluded", effect: "Once paid, this request excludes normal pay for the selected delivery ID on this date, including base and linked XPT mappings." },
+  bike_da: { label: "Separate DA delivered", badge: "DA pay retained", effect: "The van payment is separate. The selected DA’s normal payout remains." },
+  existing_odcd: { label: "Existing ODCD DA delivered", badge: "Rent/base excluded", effect: "Once paid, this request excludes this date’s rent/base component. Variable delivery pay remains." }
 };
 
 export function AdhocDeliveryFields({ locationId, policy, initialWorkDate }: { locationId: string; policy: DeliveryIdentityPolicy; initialWorkDate?: string | null }) {
   const [workDate, setWorkDate] = useState(() => initialWorkDate || new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" }).format(new Date()));
   const [vanMode, setVanMode] = useState<Exclude<DeliveryPerformerMode, "standalone_odcd"> | "">("");
   const mode = policy === "paid_associate_day" ? "standalone_odcd" : vanMode;
+  const [confirmed, setConfirmed] = useState(false);
+  useEffect(() => { setVanMode(""); setConfirmed(false); }, [locationId, workDate, policy]);
   const [options, setOptions] = useState<SearchableSelectOption[]>([]);
   const [manualWorkforce, setManualWorkforce] = useState<SearchableSelectOption[]>([]);
   const [selected, setSelected] = useState("");
@@ -49,12 +51,12 @@ export function AdhocDeliveryFields({ locationId, policy, initialWorkDate }: { l
   return (
     <fieldset className="panel-body adhoc-da-fields">
       <legend>{policy === "van_execution" ? "Who performed the van deliveries?" : "Ad hoc ODCD delivery identity"}</legend>
-      <input name="delivery_performer_mode" type="hidden" value={mode} />
+      {policy === "paid_associate_day" ? <input name="delivery_performer_mode" type="hidden" value={mode} /> : null}
       <div className="form-grid two">
         {policy === "van_execution" ? (
           <label>
             Delivery performer *
-            <select className="field" name="delivery_performer_mode_display" onChange={(event) => setVanMode(event.target.value as typeof vanMode)} value={vanMode} required>
+            <select className="field" name="delivery_performer_mode" onChange={(event) => { setVanMode(event.target.value as typeof vanMode); setConfirmed(false); }} value={vanMode} required>
               <option value="" disabled>Choose who delivered</option>
               {Object.entries(modeCopy).map(([value, copy]) => <option key={value} value={value}>{copy.label}</option>)}
             </select>
@@ -67,12 +69,12 @@ export function AdhocDeliveryFields({ locationId, policy, initialWorkDate }: { l
         {!manual ? (
           <label>
             ID used / mapped owner *
-            <SearchableSelect disabled={!locationId || loading} name="delivery_provider_employee_id" onValueChange={setSelected} options={options} placeholder={loading ? "Loading mapped IDs…" : "Search ID, name or DropX ID"} required value={selected} />
+            <SearchableSelect disabled={!locationId || loading} name="delivery_provider_employee_id" onValueChange={value => { setSelected(value); setConfirmed(false); }} options={options} placeholder={loading ? "Loading mapped IDs…" : "Search ID, name or DropX ID"} required value={selected} />
           </label>
         ) : (
           <label>
             {manualWorkforce.length ? "HBSC Workforce person *" : "Exact provider ID *"}
-            {manualWorkforce.length ? <SearchableSelect name="delivery_provider_employee_id" onValueChange={setProviderId} options={manualWorkforce} placeholder="Search name or DropX ID" required value={providerId} /> : <input className="field" maxLength={40} name="delivery_provider_employee_id" onChange={(event) => setProviderId(event.target.value.trim())} pattern="[A-Za-z0-9_-]{2,40}" required value={providerId} />}
+            {manualWorkforce.length ? <SearchableSelect name="delivery_provider_employee_id" onValueChange={value => { setProviderId(value); setConfirmed(false); }} options={manualWorkforce} placeholder="Search name or DropX ID" required value={providerId} /> : <input className="field" maxLength={40} name="delivery_provider_employee_id" onChange={(event) => setProviderId(event.target.value.trim())} pattern="[A-Za-z0-9_-]{2,40}" required value={providerId} />}
           </label>
         )}
       </div>
@@ -81,10 +83,20 @@ export function AdhocDeliveryFields({ locationId, policy, initialWorkDate }: { l
         {manual ? "Choose mapped ID" : manualWorkforce.length ? "Use HBSC Workforce person" : "Enter exact ID"}
       </button>
       <label className="check-row payment-head-option" style={{ marginTop: 12 }}>
-        <input name="delivery_identity_confirmed" required type="checkbox" value="yes" />
+        <input name="delivery_identity_confirmed" required type="checkbox" value="yes" checked={confirmed} onChange={e => setConfirmed(e.target.checked)} />
         <span>I confirm this person used their own listed delivery ID.</span>
       </label>
-      <p className="subtle">{effect} Unmapped, borrowed or ambiguous IDs cannot be cleared.</p>
+      <details className="adhoc-pay-info" key={mode || "unselected"}>
+        <summary><span aria-hidden="true">ⓘ</span> {policy === "paid_associate_day" ? "DA pay excluded" : vanMode ? modeCopy[vanMode].badge : "Choose delivery performer"}</summary>
+        <p>{effect}</p>
+      </details>
+      <style jsx>{`
+        .adhoc-pay-info { margin-top: 10px; max-width: 540px; font-size: 13px; }
+        .adhoc-pay-info summary { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; list-style: none; border: 1px solid #ccd7e4; border-radius: 20px; padding: 5px 10px; color: #294668; background: #f4f7fb; font-weight: 600; }
+        .adhoc-pay-info summary::-webkit-details-marker { display: none; }
+        .adhoc-pay-info summary:focus-visible { outline: 2px solid #e85420; outline-offset: 2px; }
+        .adhoc-pay-info p { margin: 8px 0 0; color: #52637a; line-height: 1.5; }
+      `}</style>
     </fieldset>
   );
 }

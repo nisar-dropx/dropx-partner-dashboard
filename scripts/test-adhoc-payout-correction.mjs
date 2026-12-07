@@ -1,0 +1,47 @@
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {PGlite} from '@electric-sql/pglite';
+const db=new PGlite();const id=n=>`00000000-0000-0000-0000-${String(n).padStart(12,'0')}`;
+await db.exec(`create role anon;create role authenticated;create role service_role;
+create table payment_heads(id uuid,company_id uuid,delivery_identity_policy text);
+create table payment_requests(id uuid primary key,company_id uuid,location_id uuid,payment_head_id uuid,status text,amount numeric,bank_paid_amount numeric,bank_utr text,delivery_identity_confirmed boolean,delivery_performer_mode text,adhoc_payout_effect text,delivery_performer_workforce_id uuid,delivery_work_date date,delivery_payout_station_ids uuid[],updated_at timestamptz,updated_by uuid);
+create table workforce_payout_effective_paid_allocations(company_id uuid,credited_workforce_id uuid,period_start date,period_end date);
+create table workforce_payroll_runs(id uuid,company_id uuid,status text,period_start date,period_end date);
+create table workforce_payroll_items(payroll_run_id uuid,company_id uuid,workforce_id uuid,status text);
+create table processing_locks(worker uuid);create table refreshed(worker uuid,station uuid);
+create function lock_workforce_payment_allocation_company(uuid) returns void language sql as $$select pg_advisory_xact_lock(1)$$;
+create function workforce_assert_payout_not_processing(uuid,uuid,date,date) returns void language plpgsql as $$begin if exists(select 1 from public.processing_locks where worker=$2) then raise exception 'Payment Processing';end if;end$$;
+create function workforce_bump_payout_period_dependency_revision(uuid,date) returns void language sql as $$select$$;
+create function enqueue_workforce_payout_dependency_refresh(uuid,uuid,uuid,date,date,uuid) returns void language sql as $$insert into public.refreshed values($2,$3)$$;
+create function payment_delivery_identity_guard() returns trigger language plpgsql security definer set search_path='' as $$begin
+  if tg_op = 'UPDATE' and old.delivery_identity_confirmed then
+   if row(old.delivery_performer_mode,old.adhoc_payout_effect) is distinct from row(new.delivery_performer_mode,new.adhoc_payout_effect) then raise exception 'Delivery identity is frozen';end if;
+  end if;
+  return new;
+end$$;
+create trigger guard before update on payment_requests for each row execute function payment_delivery_identity_guard();
+insert into payment_heads values('${id(2)}','${id(1)}','van_execution');`);
+const migration=readFileSync(new URL('../supabase/migrations/20261207082149_adhoc_separate_da_payout_correction.sql',import.meta.url),'utf8');await db.exec(migration);await db.exec(migration);
+const insert=async(n)=>db.query(`insert into payment_requests values($1,$2,$3,$4,'processed',1950,1950,'BANK-UNCHANGED',true,'van_driver','full_day',$5,'2026-11-28',array[$3::uuid],'2026-12-01T00:00:00Z',$6)`,[id(n),id(1),id(3),id(2),id(n+100),id(4)]);
+for(const n of [10,11,12,13,14])await insert(n);
+const selection=(...ns)=>ns.map(n=>({id:id(n),updated_at:'2026-12-01T00:00:00Z'}));
+const correct=rows=>db.query('select correct_separate_da_payouts($1,$2,$3,$4) result',[id(1),id(4),JSON.stringify(rows),'Station confirmed separate DA performed delivery.']);
+await assert.rejects(()=>db.exec(`update payment_requests set delivery_performer_mode='bike_da',adhoc_payout_effect='none' where id='${id(10)}'`),/frozen/);
+await assert.rejects(()=>correct([{id:id(10),updated_at:'2026-11-01'}]),/changed/);
+await db.exec(`insert into processing_locks values('${id(111)}')`);
+await assert.rejects(()=>correct(selection(10,11)),/Processing/);
+assert.equal((await db.query('select count(*)::int n from payment_delivery_payout_corrections')).rows[0].n,0,'Atomic rollback when one request is locked');
+await db.exec('delete from processing_locks');
+await db.exec(`insert into workforce_payout_effective_paid_allocations values('${id(1)}','${id(112)}','2026-11-01','2026-11-30')`);
+await assert.rejects(()=>correct(selection(12)),/Finalized payroll/);
+await db.exec('delete from workforce_payout_effective_paid_allocations');
+await correct(selection(10,11));
+let row=(await db.query(`select * from payment_requests where id='${id(10)}'`)).rows[0];
+assert.equal(row.delivery_performer_mode,'bike_da');assert.equal(row.adhoc_payout_effect,'none');assert.equal(row.status,'processed');assert.equal(Number(row.amount),1950);assert.equal(Number(row.bank_paid_amount),1950);assert.equal(row.bank_utr,'BANK-UNCHANGED');
+await correct(selection(10,11));assert.equal((await db.query('select count(*)::int n from payment_delivery_payout_corrections')).rows[0].n,2);assert.equal((await db.query('select count(*)::int n from refreshed')).rows[0].n,2,'Replay does not requeue');
+await assert.rejects(()=>db.exec('delete from payment_delivery_payout_corrections'),/immutable/);
+await assert.rejects(()=>db.exec(`update payment_requests set delivery_performer_mode='van_driver',adhoc_payout_effect='full_day' where id='${id(10)}'`),/frozen/);
+await assert.rejects(()=>db.query('select correct_separate_da_payouts($1,$2,$3,$4)',[id(99),id(4),JSON.stringify(selection(13)),'Confirmed separate DA']),/not found/);
+for(const role of ['anon','authenticated']){await db.exec(`set role ${role}`);await assert.rejects(()=>correct(selection(13)),/permission denied/);await assert.rejects(()=>db.query('select * from payment_delivery_payout_corrections'),/permission denied/);await db.exec('reset role');}
+await db.exec('set role service_role');await assert.rejects(()=>db.exec('delete from payment_delivery_payout_corrections'),/permission denied/);await correct(selection(13));await db.exec('reset role');
+console.log('PASS audited corrections: idempotent migration/replay, frozen bank history, stale and cross-company rejection, atomic processing/paid locks, restricted immutable ledger, payout refresh.');await db.close();

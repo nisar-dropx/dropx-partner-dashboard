@@ -18,6 +18,10 @@ export function deliveryIdentityFields(formData: FormData, rawPolicy: unknown) {
     throw new Error("Choose the delivery work date.");
   }
   const mode = (policy === "paid_associate_day" ? "standalone_odcd" : value(formData, "delivery_performer_mode")) as DeliveryPerformerMode;
+  const displayedMode = value(formData, "delivery_performer_mode_display");
+  if (policy === "van_execution" && displayedMode && displayedMode !== mode) {
+    throw new Error("Delivery selection changed. Choose who delivered again before saving.");
+  }
   if (policy === "van_execution" && !["van_driver", "bike_da", "existing_odcd"].includes(mode)) {
     throw new Error("Choose who performed the van deliveries.");
   }

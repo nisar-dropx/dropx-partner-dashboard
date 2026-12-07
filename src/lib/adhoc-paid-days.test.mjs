@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { adhocDaIdentityFields, adhocPaidDayKey } from './adhoc-da-identity.ts';
-import { paidAdhocDays, paidAdhocDayBreakdown } from './adhoc-paid-days.ts';
+import { paidAdhocDays, paidAdhocDayBreakdown, paidAdhocEffect } from './adhoc-paid-days.ts';
 import { deliveryIdentityFields, normalizeDeliveryIdentityPolicy } from './adhoc-delivery-identity.ts';
 const record={location_id:'CHM-ID',adhoc_client:'Flipkart',adhoc_provider_employee_id:'001234567890',adhoc_work_date:'2026-10-12',status:'paid',adhoc_payout_policy:'work_day',request_no:'TEST-1'};
 test('only bank-processed or paid work days exclude payroll, with no second cash deduction',()=>{
@@ -71,4 +71,22 @@ test('confirmed station snapshots expand only their mapped ID/date; full-day win
  }
  assert.equal(paidAdhocDays([{...linked,delivery_payout_station_ids:[]}]).size,1,'Legacy confirmed rows preserve their original station');
  assert.equal(paidAdhocDays([{...linked,delivery_identity_confirmed:false}]).size,1,'Unconfirmed snapshots cannot expand a legacy deduction');
+});
+
+test('explicit separate DA cannot inherit an exclusion; all delivery modes validate the saved rule',()=>{
+ const base={...record,delivery_identity_confirmed:true,delivery_provider_employee_id:'001234567890',delivery_work_date:'2026-10-12'};
+ for (const [mode,effect] of [['bike_da','none'],['van_driver','full_day'],['existing_odcd','base_only'],['standalone_odcd','full_day']]) {
+   const row={...base,delivery_performer_mode:mode,adhoc_payout_effect:effect};
+   assert.equal(paidAdhocEffect(row),effect==='none'?null:effect);
+   for(const status of ['approved','processing','returned','rejected','cancelled']) assert.equal(paidAdhocEffect({...row,status}),null);
+   assert.throws(()=>paidAdhocEffect({...row,adhoc_payout_effect:effect==='none'?'full_day':'none'}),/disagree/);
+ }
+ assert.throws(()=>paidAdhocEffect({...base,adhoc_payout_effect:'unknown'}),/unavailable/);
+ assert.equal(paidAdhocDayBreakdown('2026-10-12',{effect:'base_only',requestNo:'BASE'}).lines[0].code,'ADHOC_BASE_EXCLUDED');
+});
+test('old forms with conflicting displayed and hidden delivery modes cannot silently save',()=>{
+ const form=new FormData();form.set('delivery_work_date','2026-11-28');form.set('delivery_performer_mode','van_driver');form.set('delivery_performer_mode_display','bike_da');
+ assert.throws(()=>deliveryIdentityFields(form,'van_execution'),/selection changed/);
+ const ui=readFileSync(new URL('../components/adhoc-delivery-fields.tsx',import.meta.url),'utf8');
+ assert.match(ui,/<select[^>]+name="delivery_performer_mode"/);assert.doesNotMatch(ui,/name="delivery_performer_mode_display"/);
 });

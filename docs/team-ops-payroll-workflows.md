@@ -1560,3 +1560,24 @@ Validation: `scripts/verify-workforce-payout-bulk-import.mjs` runs real import a
 revoke SQL in PGlite, applies the migration twice, and covers source restoration,
 exclusion provenance, CLEAR, superseding uploads, atomic rollback, processing
 locks, scope, tenant isolation, immutable history and queued refresh.
+
+## Ad hoc delivery selection audit — 7 December 2026
+
+OpsPulse Reports → Ad hoc payout reconciliation compares the saved performer,
+paid-only exclusion, independent absence sources and latest published daily
+breakup. Region/cluster/station/date and treatment filters apply to the full
+scoped export. Publication amounts are evidence, never additive request totals.
+The van performer starts blank; station/date/type changes clear it and its
+confirmation. Compact payout badges expand for detail. Native select submission
+and legacy hidden/display disagreement checks prevent a split form value.
+
+Confirmed separate-DA corrections use `correct_separate_da_payouts` (up to 100,
+atomic) with Workforce Payouts edit permission, Reports access and all affected
+station scopes. The service-only function checks saved versions, company and
+processing/finalized payroll locks. It changes only van_driver/full_day to
+bike_da/none, retains immutable before-selection history, leaves all bank fields
+untouched and queues normal payout refresh. Unknown historical performers must
+be confirmed first; payment-head wording is only a warning, never proof.
+Migration: `20261207082149_adhoc_separate_da_payout_correction.sql`.
+Tests: `verify:adhoc-da` includes report, actual payout, API access and idempotent
+correction migration coverage.

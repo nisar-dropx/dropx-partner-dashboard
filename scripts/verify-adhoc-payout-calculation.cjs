@@ -58,5 +58,19 @@ for(const effect of ['full_day','base_only']) {
 }
 console.log('PASS Workforce variable incentives: driver day excluded, ODCD production retained.');
 
+
+// Separate DA must retain all normal pay under every request status, including stale legacy fields.
+for(const status of ['approved','processing','processed','paid','returned','rejected','cancelled']) {
+ fixture('Amazon');
+ data.payment_requests=[{company_id:'company',location_id:'station',adhoc_client:'Amazon',delivery_identity_confirmed:true,delivery_performer_mode:'bike_da',delivery_work_date:'2026-10-12',delivery_provider_employee_id:'001234567890',delivery_performer_workforce_id:'worker',delivery_payout_station_ids:['station'],adhoc_payout_effect:'none',adhoc_payout_policy:'work_day',adhoc_provider_employee_id:'001234567890',adhoc_work_date:'2026-10-12',request_no:'SEPARATE-DA',status}];
+ let row=await calculate();assert.equal(row.baseAmount,3060,'Separate DA retains production under '+status);assert.equal(row.production,180);
+ data.field_executive_provider_mappings=[];
+ data.workforce_payment_allocations=[{id:'direct',company_id:'company',workforce_id:'worker',station_id:'station',payment_method_id:'method',payment_values:{FIXED:1000},payment_components:[{component_code:'FIXED',component_type:'amount',pay_schedule:'per_day',calculation_type:'fixed_daily',calculation_source:'attendance_eligibility'}],effective_from:'2026-10-01',status:'active',payment_methods:{name:'Fixed'}}];
+ data.workforce_attendance=[{company_id:'company',workforce_id:'worker',punch_date:'2026-10-12',status:'P'},{company_id:'company',workforce_id:'worker',punch_date:'2026-10-13',status:'P'}];
+ // Compare with a no-request baseline so independent attendance configuration cannot mask a difference.
+ const payment=data.payment_requests; data.payment_requests=[];const baseline=await calculate();data.payment_requests=payment;row=await calculate();assert.equal(row.baseAmount,baseline.baseAmount,'Separate DA retains direct allocation under '+status);
+}
+console.log('PASS separate DA production and direct allocation across paid, processing and cancelled states.');
+
 paymentsError=true;const failed=await loadWorkforcePayoutRows('company',{hasAllLocationAccess:true,locationScopeIds:[]},'2026-10-12','2026-10-13',{includeLossRecoveries:false});assert.match(failed.error,/verify paid ad hoc/);assert.equal(failed.rows.length,0);
 console.log('PASS actual Workforce loader: Amazon and Flipkart amounts/counts, paid-only date isolation, daily and monthly MG across EDSP/ODH/MDH, legacy safety, fail closed on exclusion lookup failure.');})().catch(e=>{console.error(e);process.exitCode=1});
