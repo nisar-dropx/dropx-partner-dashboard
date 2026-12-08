@@ -168,7 +168,7 @@ const REQUIRE_GROUP_DELIVERY = /^(1|true|yes)$/i.test(String(process.env.REQUIRE
  * Hard cap for sock.sendMessage (hung companion / slow media upload).
  * Screenshots often need 20–40s on free Render; 20s caused Site Summary 504s.
  */
-const SEND_ACCEPT_TIMEOUT_MS = Math.max(5_000, Number(process.env.SEND_ACCEPT_TIMEOUT_MS || (REQUIRE_GROUP_DELIVERY ? 60_000 : 45_000)));
+const SEND_ACCEPT_TIMEOUT_MS = Math.max(5_000, Number(process.env.SEND_ACCEPT_TIMEOUT_MS || (REQUIRE_GROUP_DELIVERY ? 75_000 : 60_000)));
 /** Reuse announce/admin metadata briefly — groupMetadata on every image send stacked with upload and timed out. */
 const GROUP_META_TTL_MS = Math.max(30_000, Number(process.env.GROUP_META_TTL_MS || 180_000));
 const groupMetaCache = new Map(); // jid -> { at, metadata }
@@ -545,9 +545,13 @@ async function startSocket({ method, phone = null }) {
       session.reconnectFailures = 0;
       session.pairingPhone = null;
       session.connectedAt = Date.now();
+      groupMetaCache.clear();
       setState("open");
       sock.sendPresenceUpdate("available").catch(() => {});
-      refreshGroups().catch((error) => logger.warn({ err: error }, "group refresh failed"));
+      // Warm the companion after deploy/reconnect — cold sockets often need 30–50s on the first send.
+      refreshGroups()
+        .then(() => sock.sendPresenceUpdate("available").catch(() => {}))
+        .catch((error) => logger.warn({ err: error }, "group refresh failed"));
       logger.info({ me: sock.user?.id }, "whatsapp connected");
     }
     if (connection === "close") {
@@ -803,35 +807,46 @@ async function sendToGroup(body) {
       } else {
         payload = { text: body.text, ...(mentions.length ? { mentions } : {}) };
       }
+      const raceAccept = (promise) => Promise.race([
+        promise,
+        new Promise((_, reject) => setTimeout(
+          () => reject(Object.assign(new Error("WhatsApp send timed out before the socket accepted the message."), { status: 504 })),
+          SEND_ACCEPT_TIMEOUT_MS
+        ))
+      ]);
+      const rememberLateAccept = (promise) => {
+        promise.then(async (late) => {
+          const lateId = late?.key?.id;
+          if (!lateId) return;
+          botMessageIds.set(lateId, true);
+          messageCache.set(lateId, late);
+          if (late.status != null) noteMessageStatus(lateId, late.status);
+          const existing = sentRefs.get(body.client_ref);
+          if (!existing || existing.pending || !existing.id) {
+            sentRefs.set(body.client_ref, { id: lateId });
+            await writeJsonAtomic(SENT_FILE, sentRefs.entries()).catch(() => {});
+          }
+          logger.warn({ client_ref: body.client_ref, messageId: lateId, to: body.to }, "send finished after accept timeout");
+        }).catch(() => {});
+      };
       const sendPromise = session.sock.sendMessage(body.to, payload, quoted ? { quoted } : {});
       let sent;
       try {
-        sent = await Promise.race([
-          sendPromise,
-          new Promise((_, reject) => setTimeout(
-            () => reject(Object.assign(new Error("WhatsApp send timed out before the socket accepted the message."), { status: 504 })),
-            SEND_ACCEPT_TIMEOUT_MS
-          ))
-        ]);
+        sent = await raceAccept(sendPromise);
       } catch (acceptError) {
-        // Upload may still finish after our timeout — remember the id so the same client_ref
-        // does not double-post when Site Summary retries.
-        if (acceptError?.status === 504) {
-          sendPromise.then(async (late) => {
-            const lateId = late?.key?.id;
-            if (!lateId) return;
-            botMessageIds.set(lateId, true);
-            messageCache.set(lateId, late);
-            if (late.status != null) noteMessageStatus(lateId, late.status);
-            const existing = sentRefs.get(body.client_ref);
-            if (!existing || existing.pending || !existing.id) {
-              sentRefs.set(body.client_ref, { id: lateId });
-              await writeJsonAtomic(SENT_FILE, sentRefs.entries()).catch(() => {});
-            }
-            logger.warn({ client_ref: body.client_ref, messageId: lateId, to: body.to }, "send finished after accept timeout");
-          }).catch(() => {});
+        if (acceptError?.status !== 504) throw acceptError;
+        // Do not open a second sendMessage (that double-posts). Give the in-flight upload
+        // more time — cold sockets after deploy often finish just after the first cap.
+        logger.warn({ client_ref: body.client_ref, to: body.to, graceMs: 30_000 }, "accept timeout; waiting on in-flight send");
+        try {
+          sent = await Promise.race([
+            sendPromise,
+            new Promise((_, reject) => setTimeout(() => reject(acceptError), 30_000))
+          ]);
+        } catch (graceError) {
+          rememberLateAccept(sendPromise);
+          throw graceError;
         }
-        throw acceptError;
       }
       session.sock.sendPresenceUpdate("paused", body.to).catch(() => {});
       const messageId = sent?.key?.id ?? null;

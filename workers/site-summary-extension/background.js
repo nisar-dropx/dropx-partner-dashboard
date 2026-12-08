@@ -458,7 +458,22 @@ async function sendWhatsApp(stationCode, breachingRows, { overrideGroup, tabId }
     lastBody = r ? await r.text() : lastErr;
     if (r && isSuspendedHostResponse(r.status, lastBody)) {
       addLog(`⚠ ${usedUrl} suspended — skipping`);
-    } else if (r && ![404, 502, 503, 504].includes(r.status)) {
+    } else if (r && r.status === 504) {
+      // Cold WhatsApp socket after worker deploy — one same-host retry often succeeds.
+      addLog(`⚠ ${usedUrl} accept timeout — retrying once`);
+      await sleep(1500);
+      try {
+        r = await postSend(usedUrl);
+        lastBody = "";
+        if (r.ok) break;
+        lastBody = await r.text();
+      } catch (e) {
+        r = null;
+        lastErr = e?.message || "network error";
+        lastBody = lastErr;
+      }
+      if (r && r.ok) break;
+    } else if (r && ![404, 502, 503].includes(r.status)) {
       break;
     } else if (!r) {
       addLog(`⚠ ${usedUrl} ${lastErr}`);
