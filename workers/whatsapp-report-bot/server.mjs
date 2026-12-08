@@ -462,18 +462,51 @@ function closeSocket(graceful = false) {
   }
 }
 
+let groupsRefresh = null;
 async function refreshGroups() {
   if (!session.sock || session.state !== "open") return [];
-  const all = await session.sock.groupFetchAllParticipating();
-  session.groups.clear();
-  session.groupMetadata.clear();
-  for (const group of Object.values(all)) {
-    // Keep the full object for makeWASocket({ cachedGroupMetadata }) — without it Baileys
-    // fetches groupMetadata on every sendMessage (~40–90s on large war rooms).
-    session.groupMetadata.set(group.id, group);
-    session.groups.set(group.id, { subject: group.subject ?? "", size: Array.isArray(group.participants) ? group.participants.length : 0, announce: Boolean(group.announce) });
+  // Deduplicate — parallel groupFetchAllParticipating calls wedge the companion.
+  if (groupsRefresh) return groupsRefresh;
+  groupsRefresh = (async () => {
+    const all = await session.sock.groupFetchAllParticipating();
+    session.groups.clear();
+    session.groupMetadata.clear();
+    let withParticipants = 0;
+    for (const group of Object.values(all)) {
+      // Keep the full object for makeWASocket({ cachedGroupMetadata }) — without it Baileys
+      // fetches groupMetadata on every sendMessage (~40–90s on large war rooms).
+      session.groupMetadata.set(group.id, group);
+      const size = Array.isArray(group.participants) ? group.participants.length : 0;
+      if (size > 0) withParticipants += 1;
+      session.groups.set(group.id, { subject: group.subject ?? "", size, announce: Boolean(group.announce) });
+    }
+    // groupFetchAllParticipating sometimes omits participants — Baileys then ignores the
+    // cache and IQs groupMetadata on every send. Warm enabled groups once up front.
+    for (const jid of config.groups) {
+      if (!GROUP_JID.test(jid) || !session.groups.has(jid)) continue;
+      const hit = session.groupMetadata.get(jid);
+      if (hit && Array.isArray(hit.participants) && hit.participants.length > 0) continue;
+      try {
+        const meta = await session.sock.groupMetadata(jid);
+        session.groupMetadata.set(jid, meta);
+        session.groups.set(jid, {
+          subject: meta.subject ?? session.groups.get(jid)?.subject ?? "",
+          size: Array.isArray(meta.participants) ? meta.participants.length : 0,
+          announce: Boolean(meta.announce)
+        });
+        withParticipants += 1;
+      } catch (error) {
+        logger.warn({ jid, err: error?.message || String(error) }, "could not warm group metadata for send cache");
+      }
+    }
+    logger.info({ groups: session.groups.size, withParticipants }, "refreshed participating groups for send cache");
+    return [...session.groups.entries()].map(([id, group]) => ({ id, ...group }));
+  })();
+  try {
+    return await groupsRefresh;
+  } finally {
+    groupsRefresh = null;
   }
-  return [...session.groups.entries()].map(([id, group]) => ({ id, ...group }));
 }
 
 async function forwardMessage(msg) {
@@ -587,7 +620,12 @@ async function startSocket({ method, phone = null }) {
       return undefined;
     },
     // Prevent per-send groupMetadata IQ (war rooms were 40–90s; Testing ~1s).
-    cachedGroupMetadata: async (jid) => session.groupMetadata.get(jid),
+    // Baileys only uses this when participants[] is present — otherwise it still IQs.
+    cachedGroupMetadata: async (jid) => {
+      const hit = session.groupMetadata.get(jid);
+      if (hit && Array.isArray(hit.participants) && hit.participants.length > 0) return hit;
+      return undefined;
+    },
   });
   session.sock = sock;
   setState("connecting");
@@ -622,11 +660,15 @@ async function startSocket({ method, phone = null }) {
       session.connectedAt = Date.now();
       setState("open");
       sock.sendPresenceUpdate("available").catch(() => {});
-      // Warm the companion after deploy/reconnect — cold sockets often need 30–50s on the first send.
-      refreshGroups()
-        .then(() => sock.sendPresenceUpdate("available").catch(() => {}))
-        .catch((error) => logger.warn({ err: error }, "group refresh failed"));
-      logger.info({ me: sock.user?.id }, "whatsapp connected");
+      // Await participating groups before the first /send so Baileys cachedGroupMetadata
+      // is warm — otherwise the first war-room post blocks on groupFetchAllParticipating.
+      try {
+        await refreshGroups();
+        sock.sendPresenceUpdate("available").catch(() => {});
+      } catch (error) {
+        logger.warn({ err: error }, "group refresh failed");
+      }
+      logger.info({ me: sock.user?.id, groups: session.groups.size }, "whatsapp connected");
     }
     if (connection === "close") {
       const code = lastDisconnect?.error?.output?.statusCode;
@@ -886,7 +928,11 @@ async function sendToGroup(body) {
           logger.warn({ client_ref: body.client_ref, messageId: lateId, to: body.to }, "send finished after accept timeout (not claimed as success)");
         }).catch(() => {});
       };
-      const sendPromise = session.sock.sendMessage(body.to, payload, quoted ? { quoted } : {});
+      const sendPromise = session.sock.sendMessage(body.to, payload, {
+        ...(quoted ? { quoted } : {}),
+        // Force the socket-level cache path; without participants Baileys still IQs metadata.
+        useCachedGroupMetadata: true
+      });
       let sent;
       try {
         sent = await raceAccept(sendPromise);
