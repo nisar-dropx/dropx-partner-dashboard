@@ -16,7 +16,7 @@ export const STATION_BOARD_REGIONS: readonly StationBoardRegion[] = [
   {
     id: "AP",
     label: "AP",
-    stations: ["GNTI", "GNTF", "NLRF", "XAPL", "XAPH", "GYMC", "TIRC", "XAPI"],
+    stations: ["GNTI", "GNTF", "NLRF", "XAPL", "GYMC", "TIRC", "XAPI"],
   },
   {
     id: "ODCG",
