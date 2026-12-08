@@ -410,8 +410,8 @@ async function sendWhatsApp(stationCode, breachingRows, { overrideGroup, tabId, 
     : `ssmon_${stationCode}_${windowId}`;
 
   const buildBody = (ref) => JSON.stringify({ client_ref: ref, to, image_base64: imageBase64, mime: "image/jpeg", caption });
-  // Worker accept+grace can reach ~65s on a cold socket; keep client headroom above that.
-  const SEND_TIMEOUT_MS = 80_000;
+  // Accept + group-delivery wait can approach ~90s on a cold socket; keep headroom above that.
+  const SEND_TIMEOUT_MS = 120_000;
   const postSend = async (url, ref) => fetchWithTimeout(`${url}/send`, {
     method: "POST",
     headers: { "Authorization": `Bearer ${CONFIG.WA_TOKEN}`, "Content-Type": "application/json" },

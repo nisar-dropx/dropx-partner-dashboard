@@ -172,17 +172,15 @@ const SEND_ACK_TIMEOUT_MS = Math.max(5_000, Number(process.env.SEND_ACK_TIMEOUT_
 /** Groups need longer: media upload + receipt fan-out is slower than DM SERVER_ACK. */
 const GROUP_DELIVERY_TIMEOUT_MS = Math.max(SEND_ACK_TIMEOUT_MS, Number(process.env.GROUP_DELIVERY_TIMEOUT_MS || 45_000));
 /**
- * Fast path (default): return as soon as Baileys accepts the outbound id (~1–3s), like the
- * older sender. Set REQUIRE_GROUP_DELIVERY=1 to wait for war-room receipts (can take 30–75s).
+ * Group sends must wait for a receipt / server ack before ✅.
+ * Returning on Baileys accept-id alone logged success while war rooms stayed empty.
+ * Set REQUIRE_GROUP_DELIVERY=0 only for emergency fast-fail probing.
  */
-const REQUIRE_GROUP_DELIVERY = /^(1|true|yes)$/i.test(String(process.env.REQUIRE_GROUP_DELIVERY || ""));
+const REQUIRE_GROUP_DELIVERY = !/^(0|false|no)$/i.test(String(process.env.REQUIRE_GROUP_DELIVERY ?? "1"));
 /**
- * Hard cap for sock.sendMessage. Keep near the old fast sender (~12–25s) so a hung
- * companion fails closed instead of blocking the Site Summary cycle for a minute.
+ * Hard cap for sock.sendMessage. Cold linked-device sockets often need 30–40s after idle.
  */
-// Cold linked-device sockets often need 30–40s on the first post after idle/deploy.
-// Keep the default above that so Site Summary gets a real id instead of 504→false ✅.
-const SEND_ACCEPT_TIMEOUT_MS = Math.max(5_000, Number(process.env.SEND_ACCEPT_TIMEOUT_MS || (REQUIRE_GROUP_DELIVERY ? 60_000 : 45_000)));
+const SEND_ACCEPT_TIMEOUT_MS = Math.max(5_000, Number(process.env.SEND_ACCEPT_TIMEOUT_MS || 45_000));
 /** One WhatsApp outbound at a time so a hung upload cannot starve the next Site Summary send. */
 let sendChain = Promise.resolve();
 function withSendLock(work) {
@@ -871,6 +869,9 @@ async function sendToGroup(body) {
       session.sock.sendPresenceUpdate("paused", body.to).catch(() => {});
       const messageId = sent?.key?.id ?? null;
       if (!messageId) throw Object.assign(new Error("WhatsApp did not return a message id."), { status: 502 });
+      if (sent.status === ERROR_STATUS) {
+        throw Object.assign(new Error("WhatsApp rejected the message (group may be admin-only or the bot was removed)."), { status: 502 });
+      }
       // Stub without mediaKey/directPath → chats show "Waiting for this message" and never load.
       if ((hasImage || hasDocument) && !mediaUploadComplete(sent.message)) {
         logger.error({ messageId, to: body.to, client_ref: body.client_ref }, "media upload incomplete after sendMessage");
@@ -979,6 +980,8 @@ async function handle(req, res) {
       mode: config.mode,
       wa_version: session.waVersion,
       wa_version_source: session.waVersionSource,
+      require_group_delivery: REQUIRE_GROUP_DELIVERY,
+      send_accept_ms: SEND_ACCEPT_TIMEOUT_MS,
       build: "wa-version-pin-2026-12-01"
     });
   }
