@@ -1641,3 +1641,21 @@ The old Ops correction API returns 410 rather than permitting general Ops edit r
 
 Tests: `verify:adhoc-da`, including actual PGlite migrations twice, preview/no-write and all-or-nothing
 locks, Finance access/API restrictions, Excel dropdown/leading-zero IDs, stale and duplicate rows.
+
+## Contained-period bank settlement credits — 8 December 2026
+
+Workforce bank balances deduct settled payments for the same worker and station
+whose entire paid period is inside the selected payout period. For example,
+1–30 November net of Rs 30,000 less Rs 27,000 settled for 1–27 November creates
+only a Rs 3,000 instruction. Subsequent expanded-period top-ups are incremental
+settlements and accumulate once. Both row and legacy profile bank APIs use the
+effective allocation ledger, retaining transferred ownership, reversals, partial
+settlements and paise allocation. New instructions retain the selected period
+and immutable target/paid-before amounts; existing bank rows are never rewritten.
+
+Publication and review checks remain exact-period. Processing overlaps still
+block creation. A paid period extending outside the selected interval remains
+blocked because aggregate settlements cannot safely be prorated by date. Helpers
+retain their existing overlap rule. Migration:
+`20261208052842_contained_period_payment_credits.sql`; isolated real-function
+regressions: `scripts/test-contained-period-bank-credits.mjs` (in the bank suite).
