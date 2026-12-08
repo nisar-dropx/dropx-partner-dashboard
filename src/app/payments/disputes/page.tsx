@@ -9,16 +9,17 @@ export const dynamic = "force-dynamic";
 export const maxDuration = 300;
 
 type SearchParams = {
+  view?: string;
   error?: string;
   notice?: string;
   q?: string;
   run?: string;
-  status?: string;
+  status?: string | string[];
   page?: string;
   size?: string;
-  station?: string;
-  category?: string;
-  month?: string;
+  station?: string | string[];
+  category?: string | string[];
+  month?: string | string[];
 };
 
 export default async function WorkforcePayoutDisputesPage({

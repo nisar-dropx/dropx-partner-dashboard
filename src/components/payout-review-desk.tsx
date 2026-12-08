@@ -12,6 +12,8 @@ import guide from "./guided-dispute.module.css";
 import { attendanceLabel } from "../lib/dispute-presentation";
 import { DisputeBalanceChoice } from "./dispute-balance-choice";
 import { DisputeBulkApproval } from "./dispute-bulk-approval";
+import { AttendanceMultiSelect } from "./attendance-multi-select";
+import { disputeSelections, disputeStatuses, disputeFilterOptions, matchesDisputeFilters } from "@/lib/payout-dispute-filters";
 
 type Row = Record<string, any>;
 type WorkflowRoleKey = "initial_approver_role_ids" | "final_approver_role_ids" | "processor_role_ids";
@@ -19,25 +21,6 @@ type WorkflowStage = "initial" | "final" | "processor";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-const NONTERMINAL = [
-  "open",
-  "in_review",
-  "pending_final_approval",
-  "approved_for_processing",
-  "processing",
-  "processing_blocked"
-];
-const STATUS_FILTERS: Record<string, string[] | null> = {
-  mine: NONTERMINAL,
-  active: NONTERMINAL,
-  initial: ["open"],
-  final: ["in_review", "pending_final_approval"],
-  processing: ["approved_for_processing", "processing", "processing_blocked"],
-  resolved: ["resolved"],
-  closed: ["resolved", "rejected"],
-  rejected: ["rejected"],
-  all: null
-};
 const STATUS: Record<string, { label: string; cls: string }> = {
   open: { label: "Initial review", cls: styles.warn },
   in_review: { label: "Final approval", cls: styles.info },
@@ -70,14 +53,6 @@ const record = (value: unknown): Row => value && typeof value === "object" && !A
 const roleIds = (value: unknown, key: WorkflowRoleKey) => {
   const ids = record(value)[key];
   return Array.isArray(ids) ? ids.map(String).filter((id) => UUID.test(id)).map((id) => id.toLowerCase()) : [];
-};
-const monthRange = (month?: string) => {
-  if (!month || !/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) return null;
-  const [year, numericMonth] = month.split("-").map(Number);
-  return {
-    from: new Date(Date.UTC(year, numericMonth - 1, 1) - 5.5 * 3600000).toISOString(),
-    to: new Date(Date.UTC(year, numericMonth, 1) - 5.5 * 3600000).toISOString()
-  };
 };
 const when = (value: string | null | undefined) => value
   ? new Date(value).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" })
@@ -119,7 +94,7 @@ export async function PayoutReviewDesk({
   auth: AuthorizationContext;
   pageCode?: string;
   action: (form: FormData) => Promise<void>;
-  params?: { view?: string; status?: string; q?: string; run?: string; page?: string; size?: string; station?: string; category?: string; month?: string };
+  params?: { view?: string; status?: string | string[]; q?: string; run?: string; page?: string; size?: string; station?: string | string[]; category?: string | string[]; month?: string | string[] };
 }) {
   if (!supabaseAdmin) return <p role="alert">Payout disputes are unavailable.</p>;
 
@@ -127,14 +102,13 @@ export async function PayoutReviewDesk({
   const financeAccess = pageCode === "workforce_payout_disputes" ? await loadDisputeFinanceAccess(auth) : null;
   const scope = auth.hasAllLocationAccess ? null : auth.locationScopeIds;
   const view = params.view === "team" || (params.status && params.status !== "mine" && !params.view) ? "team" : "mine";
-  const requestedStatus = params.status && params.status !== "mine" && params.status in STATUS_FILTERS ? params.status : "active";
-  const filteredStatuses = STATUS_FILTERS[requestedStatus];
+  const selectedStatuses = disputeSelections(params.status).filter(value => value !== "mine");
+  const selectedFilters = { status: selectedStatuses.length ? selectedStatuses : ["active"], station: disputeSelections(params.station), category: disputeSelections(params.category), month: disputeSelections(params.month) };
+  const requestedStatus = selectedFilters.status.join(",");
+  const filteredStatuses = disputeStatuses(selectedFilters.status);
   const { page, size } = readPaging(params.page, params.size, 25);
-  const searching = Boolean((params.q || "").trim()) || view === "mine" || Boolean(params.month);
+  const searching = Boolean((params.q || "").trim()) || view === "mine" || selectedFilters.month.length > 0;
   const payrollRun = uuid(params.run);
-  const requestedStation = uuid(params.station);
-  const category = params.category && params.category in CATEGORIES ? params.category : "";
-  const raised = monthRange(params.month);
 
   let stationsQuery = supabaseAdmin.from("stations").select("id,station_code").eq("company_id", company)
     .order("station_code").limit(1000);
@@ -145,28 +119,27 @@ export async function PayoutReviewDesk({
   const locationFilterIds = permittedLocationIds.length ? permittedLocationIds : ["00000000-0000-0000-0000-000000000000"];
   const managerResult = await supabaseAdmin.rpc("workforce_dispute_management_stations", {p_company:company,p_actor:auth.userId,p_roles:auth.effectiveRoleIds,p_stations:permittedLocationIds});
   const managementStations = new Set<string>((managerResult.error?[]:managerResult.data??[]).map((r:{station_id:string})=>r.station_id));
-  const station = requestedStation && permittedLocationIds.includes(requestedStation) ? requestedStation : "";
 
   let disputeQuery = supabaseAdmin.from("workforce_payout_disputes").select("*").eq("company_id", company)
     .in("station_id", locationFilterIds);
   if (filteredStatuses) disputeQuery = disputeQuery.in("status", filteredStatuses);
   if (payrollRun) disputeQuery = disputeQuery.eq("payroll_run_id", payrollRun);
-  if (station) disputeQuery = disputeQuery.eq("station_id", station);
-  if (category) disputeQuery = disputeQuery.eq("category", category);
+  if (selectedFilters.station.length) disputeQuery = disputeQuery.in("station_id", selectedFilters.station.map(value => uuid(value) || "00000000-0000-0000-0000-000000000000"));
+  if (selectedFilters.category.length) disputeQuery = disputeQuery.in("category", selectedFilters.category);
 
   let totalQuery = supabaseAdmin.from("workforce_payout_disputes").select("id", { count: "exact", head: true }).eq("company_id", company)
     .in("station_id", locationFilterIds);
   if (filteredStatuses) totalQuery = totalQuery.in("status", filteredStatuses);
   if (payrollRun) totalQuery = totalQuery.eq("payroll_run_id", payrollRun);
-  if (station) totalQuery = totalQuery.eq("station_id", station);
-  if (category) totalQuery = totalQuery.eq("category", category);
+  if (selectedFilters.station.length) totalQuery = totalQuery.in("station_id", selectedFilters.station.map(value => uuid(value) || "00000000-0000-0000-0000-000000000000"));
+  if (selectedFilters.category.length) totalQuery = totalQuery.in("category", selectedFilters.category);
 
-  const countsQuery = supabaseAdmin.from("workforce_payout_disputes").select("status").eq("company_id", company)
-    .in("station_id", locationFilterIds).limit(10000);
+  const countsQuery = supabaseAdmin.from("workforce_payout_disputes").select("id,status,station_id,category,publication_id,reason,payroll_run_id,initial_reviewed_by,proposed_by,final_approved_by,processor_id,awaiting_reply:details->>awaiting_reply").eq("company_id", company)
+    .in("station_id", locationFilterIds);
   const ordered = disputeQuery.order("created_at", { ascending: false }).order("id");
   const [disputeResult, countsResult, totalResult, workflowResult] = await Promise.all([
     searching ? readAllRows(ordered) : ordered.range((page - 1) * size, page * size - 1),
-    countsQuery,
+    readAllRows(countsQuery),
     searching ? Promise.resolve({ count: 0, error: null }) : totalQuery,
     supabaseAdmin.from("workforce_payout_dispute_workflows")
       .select("id,station_id,initial_approver_role_ids,final_approver_role_ids,processor_role_ids,is_active,version")
@@ -190,18 +163,18 @@ export async function PayoutReviewDesk({
     if (["approved_for_processing", "processing", "processing_blocked"].includes(status)) return "processor";
     return null;
   };
-  const routeRequests = disputes.flatMap((dispute) => {
+  const routeRequests = (countsResult.data ?? []).flatMap((dispute) => {
     const stage = routeStage(String(dispute.status));
     return stage ? [{ dispute_id: dispute.id, stage }] : [];
   });
   const routeRoleByStage = new Map<string, string>();
   let routeResolutionFailed = false;
-  if (routeRequests.length) {
+  for (let offset = 0; offset < routeRequests.length; offset += 500) {
     const routeResult = await supabaseAdmin.rpc("workforce_payout_dispute_route_roles", {
       p_company: company,
-      p_requests: routeRequests
+      p_requests: routeRequests.slice(offset, offset + 500)
     });
-    routeResolutionFailed = Boolean(routeResult.error);
+    routeResolutionFailed ||= Boolean(routeResult.error);
     if (!routeResult.error) {
       for (const route of (routeResult.data ?? []) as Row[]) {
         if (route.role_id) routeRoleByStage.set(`${route.dispute_id}:${route.stage}`, String(route.role_id).toLowerCase());
@@ -262,17 +235,24 @@ export async function PayoutReviewDesk({
   }
 
   const query = (params.q || "").trim().toLowerCase();
-  const matched = disputes.filter((dispute) => {
-    if (params.month && period(publications.get(String(dispute.publication_id))).start.slice(0,7) !== params.month) return false;
-    if (view === "mine") {
+  const isMine = (dispute: Row) => {
+
       const stage = routeStage(dispute.status);
+      if (!stage) return false;
       const selectedRole = routeRoleByStage.get(`${dispute.id}:${stage}`);
       const roles = stage === "final" && financeAccess ? disputeFinalRoleIds(auth.effectiveRoleIds, financeAccess, String(dispute.station_id)) : auth.effectiveRoleIds;
-      if (auth.readOnly || !hasPermission(auth,pageCode,"edit") || (!selectedRole || !roles.includes(selectedRole)) && !(stage!=="processor" && managementStations.has(dispute.station_id)) || dispute.details?.awaiting_reply) return false;
+      if (auth.readOnly || !hasPermission(auth,pageCode,"edit") || (!selectedRole || !roles.includes(selectedRole)) && !(stage!=="processor" && managementStations.has(dispute.station_id)) || (dispute.details?.awaiting_reply || dispute.awaiting_reply === "true")) return false;
       if (stage === "final" && (dispute.initial_reviewed_by===auth.userId || dispute.proposed_by===auth.userId)) return false;
       if (stage === "processor" && !hasPermission(auth,pageCode.startsWith("ops_")?"ops_workforce_payouts":"workforce_payouts","edit")) return false;
       if (stage === "processor" && (dispute.initial_reviewed_by===auth.userId || dispute.final_approved_by===auth.userId || (dispute.processor_id && dispute.processor_id!==auth.userId))) return false;
-    }
+    return true;
+  };
+  const matched = disputes.filter((dispute) => {
+    // Terminal records never belong to an active queue, even if a stale query
+    // response or an old link happens to include one.
+    if (!matchesDisputeFilters({ status: dispute.status, station: dispute.station_id, category: dispute.category,
+      month: period(publications.get(String(dispute.publication_id))).start.slice(0,7), search: "" }, selectedFilters)) return false;
+    if (view === "mine" && !isMine(dispute)) return false;
     const worker = record(record(publications.get(String(dispute.publication_id))?.snapshot).item);
     const searchable = [worker.worker_name, worker.dropx_id, dispute.reason, dispute.category]
       .map((value) => String(value ?? "").toLowerCase()).join(" ");
@@ -299,12 +279,26 @@ export async function PayoutReviewDesk({
       ? snapshot
       : currentWorkflow(String(dispute.station_id));
   };
-  const monthOptions = Array.from({ length: 6 }, (_, index) => {
-    const date = new Date();
-    date.setUTCDate(1);
-    date.setUTCMonth(date.getUTCMonth() - index);
-    return date.toISOString().slice(0, 7);
-  });
+  // Compact permission-scoped metadata provides facets independently of paging.
+  // Fetch only names/IDs and period dates, never whole financial snapshots.
+  const facetPublications = new Map<string, { month: string; search: string }>();
+  const facetIds = [...new Set((countsResult.data ?? []).map(row => String(row.publication_id)))];
+  for (let offset = 0; offset < facetIds.length; offset += 100) {
+    const result = await supabaseAdmin.from("workforce_payout_publications")
+      .select("id,period_start,worker_name:snapshot->item->>worker_name,dropx_id:snapshot->item->>dropx_id")
+      .eq("company_id",company).in("id",facetIds.slice(offset,offset+100));
+    if (result.error) return <p role="alert">Dispute filter options could not load. Please retry.</p>;
+    for (const publication of result.data ?? []) facetPublications.set(publication.id, {
+      month: String(publication.period_start ?? "").slice(0,7), search: [publication.worker_name,publication.dropx_id].filter(Boolean).join(" ")
+    });
+  }
+  const facetRows = (countsResult.data ?? []).filter(row => (!payrollRun || row.payroll_run_id === payrollRun) && (view !== "mine" || isMine(row))).map(row => ({
+    status: String(row.status), station: String(row.station_id), category: String(row.category),
+    month: facetPublications.get(String(row.publication_id))?.month ?? "",
+    search: [facetPublications.get(String(row.publication_id))?.search,row.reason,row.category].filter(Boolean).join(" ")
+  }));
+  const filterOptions = disputeFilterOptions(facetRows,selectedFilters,(params.q ?? "").trim());
+  const statusLabels: Record<string,string> = { active: "All active stages", initial: "Initial review", final: "Final approval", processing: "Processing", closed: "All closed", resolved: "Resolved / previously closed", rejected: "Rejected", all: "All statuses" };
   const count = (statuses: string[]) => (countsResult.data ?? []).filter((row) => statuses.includes(row.status)).length;
   const applications=shown.length?await supabaseAdmin.from("workforce_dispute_application_jobs").select("dispute_id,state,last_error,applied_at,publication_id").eq("company_id",company).in("dispute_id",shown.map(d=>d.id)):{data:[],error:null};
   const applicationById=new Map((applications.data??[]).map(row=>[row.dispute_id,row]));
@@ -331,30 +325,12 @@ export async function PayoutReviewDesk({
       <nav className={styles.queueTabs} aria-label="Dispute queue"><a className={view==="mine"?styles.queueActive:undefined} href="/payments/disputes?view=mine">Needs my action</a><a className={view==="team"?styles.queueActive:undefined} href="/payments/disputes?view=team">My team / allocation</a></nav>
       <form method="get" className={styles.filters}>
         <input type="hidden" name="view" value={view}/>
+        {payrollRun ? <input type="hidden" name="run" value={payrollRun}/> : null}
         <input name="q" type="search" aria-label="Search disputes" placeholder="Search associate, DropX ID or reason" defaultValue={params.q} />
-        <select name="status" aria-label="Dispute status" defaultValue={requestedStatus}>
-          
-          <option value="active">All active stages</option>
-          <option value="initial">Initial review</option>
-          <option value="final">Final approval</option>
-          <option value="processing">Processing</option>
-          <option value="closed">All closed</option>
-          <option value="resolved">Resolved / previously closed</option>
-          <option value="rejected">Rejected</option>
-          <option value="all">All statuses</option>
-        </select>
-        <select name="station" aria-label="Station" defaultValue={station}>
-          <option value="">All stations</option>
-          {[...stationCode].map(([id, code]) => <option key={id} value={id}>{code}</option>)}
-        </select>
-        <select name="category" aria-label="Category" defaultValue={category}>
-          <option value="">All categories</option>
-          {Object.entries(CATEGORIES).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
-        </select>
-        <select name="month" aria-label="Pay period" defaultValue={raised ? params.month : ""}>
-          <option value="">Any month</option>
-          {monthOptions.map((month) => <option key={month} value={month}>{new Date(`${month}-01T00:00:00Z`).toLocaleDateString("en-IN", { month: "short", year: "numeric", timeZone: "UTC" })}</option>)}
-        </select>
+        <AttendanceMultiSelect name="status" label="Dispute status" allLabel="All active stages" defaultValues={selectedFilters.status} options={filterOptions.status.map(value => ({value,label:statusLabels[value] ?? value}))}/>
+        <AttendanceMultiSelect name="station" label="Station" allLabel="All stations" defaultValues={selectedFilters.station} options={filterOptions.station.map(value => ({value,label:stationCode.get(value) ?? value}))}/>
+        <AttendanceMultiSelect name="category" label="Category" allLabel="All categories" defaultValues={selectedFilters.category} options={filterOptions.category.map(value => ({value,label:CATEGORIES[value] ?? value}))}/>
+        <AttendanceMultiSelect name="month" label="Pay period" allLabel="Any month" defaultValues={selectedFilters.month} options={filterOptions.month.map(value => ({value,label:/^\d{4}-\d{2}$/.test(value) ? new Date(value+"-01T00:00:00Z").toLocaleDateString("en-IN",{month:"short",year:"numeric",timeZone:"UTC"}) : value}))}/>
         <input type="hidden" name="size" value={String(size)} />
         <button className="button">Apply</button>
         <a className="button secondary" href="/payments/disputes">Reset</a>
@@ -398,7 +374,7 @@ export async function PayoutReviewDesk({
                   {[stationCode.get(dispute.station_id), decoded.areas.join(" · ") || CATEGORIES[dispute.category] || String(dispute.category).replaceAll("_", " ")].filter(Boolean).join(" · ")} · raised {when(dispute.created_at)}
                 </small>
               </div>
-              <div style={{display:"flex",alignItems:"center",gap:8}}><span className={`${styles.pill} ${status.cls}`}>{status.label}</span><DisputeHistory events={events as any} ticket={disputeId} worker={workerLabel}/></div>
+              <div style={{display:"flex",alignItems:"center",gap:8}}><span className={`${styles.pill} ${status.cls}`}>{dispute.proposed_decision === "rejected" && ["in_review", "pending_final_approval"].includes(dispute.status) ? "Rejection awaiting final approval" : status.label}</span><DisputeHistory events={events as any} ticket={disputeId} worker={workerLabel}/></div>
             </header><span className={styles.ticketMeta}>{dispute.details?.awaiting_reply ? "Awaiting associate reply" : dispute.processor_name || (routeStage(dispute.status)==="initial" ? "Initial reviewer" : routeStage(dispute.status)==="final" ? "Final approver" : "Payout processor")} · {Math.max(0,Math.floor((Date.now()-Date.parse(dispute.updated_at||dispute.created_at))/86400000))}d</span></summary>
             <div className={styles.ticketBody}>
             {decoded.reason ? <p>{decoded.reason}</p> : null}
@@ -448,11 +424,11 @@ export async function PayoutReviewDesk({
                     <form id={`reject-${disputeId}`} action={action} className={styles.simpleAction}>
                       <input name="dispute_id" type="hidden" value={dispute.id} />
                       <input name="expected_version" type="hidden" value={String(dispute.version || 1)} />
-                      <input name="note" required minLength={10} maxLength={1000} placeholder="Reason the associate will see (at least 10 characters)" aria-label="Rejection reason" />
+                      <input name="note" required maxLength={1000} placeholder="Reason the associate will see" aria-label="Rejection reason" />
                       <button className="button secondary" name="transition" value="propose_rejection">Send rejection for final approval</button>
                     </form>
                   </details>
-                  <form action={action} className={styles.simpleAction}><input name="dispute_id" type="hidden" value={dispute.id}/><input name="expected_version" type="hidden" value={dispute.version}/><input name="note" minLength={5} maxLength={1000} required placeholder="What should the associate clarify?" aria-label="Clarification question"/><button name="transition" value="request_clarification" className="button secondary">Ask associate</button></form>
+                  <form action={action} className={styles.simpleAction}><input name="dispute_id" type="hidden" value={dispute.id}/><input name="expected_version" type="hidden" value={dispute.version}/><input name="note" maxLength={1000} required placeholder="What should the associate clarify?" aria-label="Clarification question"/><button name="transition" value="request_clarification" className="button secondary">Ask associate</button></form>
                 </div>
               ) : <p className={styles.hint}>{hasWorkflow ? "Waiting for a configured initial approver." : "No workflow is configured for this station."}</p>
             ) : null}
@@ -472,7 +448,7 @@ export async function PayoutReviewDesk({
                     <form action={action} className={styles.simpleAction}>
                       <input name="dispute_id" type="hidden" value={dispute.id} />
                       <input name="expected_version" type="hidden" value={String(dispute.version || 1)} />
-                      <input name="note" required minLength={5} maxLength={1000} placeholder="Why this needs rework" aria-label="Send-back reason" />
+                      <input name="note" required maxLength={1000} placeholder="Why this needs rework" aria-label="Send-back reason" />
                       <button className="button secondary" name="transition" value="send_back">Send back</button>
                     </form>
                   </div>
@@ -512,14 +488,14 @@ export async function PayoutReviewDesk({
                       <input name="processed_publication_id" type="hidden" value={candidate.id} />
                       <input name="before_net_paise" type="hidden" value={String(beforePaise)} />
                       <input name="after_net_paise" type="hidden" value={String(afterPaise)} />
-                      <input name="note" required minLength={10} maxLength={1000} placeholder="What was corrected (shown to associate)" aria-label="Completion note" />
+                      <input name="note" required maxLength={1000} placeholder="What was corrected (shown to associate)" aria-label="Completion note" />
                       <button className="button" name="transition" value="complete_processing">Confirm verified net change and resolve</button>
                     </form>
                   ) : <p className={styles.hint}>No newer publication for the same person, station and payout period yet.</p>}
                   <form action={action} className={styles.simpleAction}>
                     <input name="dispute_id" type="hidden" value={dispute.id} />
                     <input name="expected_version" type="hidden" value={String(dispute.version || 1)} />
-                    <input name="note" required minLength={5} maxLength={1000} placeholder="What is blocking processing?" aria-label="Processing blocker" />
+                    <input name="note" required maxLength={1000} placeholder="What is blocking processing?" aria-label="Processing blocker" />
                     <button className="button secondary" name="transition" value="block_processing">Mark blocked</button>
                   </form>
                 </div>
@@ -535,7 +511,7 @@ export async function PayoutReviewDesk({
 
       {!shown.length ? <section className={styles.card}>No disputes match this view.</section> : null}
       <section className={styles.card} style={{ padding: 0 }}>
-        <UrlPager basePath="/payments/disputes" params={{ view, status: requestedStatus, q: params.q, run: payrollRun || undefined, station: station || undefined, category: category || undefined, month: raised ? params.month : undefined }} total={total} page={page} size={size} label="disputes" />
+        <UrlPager basePath="/payments/disputes" params={{ view, status: requestedStatus, q: params.q, run: payrollRun || undefined, station: selectedFilters.station.join(",") || undefined, category: selectedFilters.category.join(",") || undefined, month: selectedFilters.month.join(",") || undefined }} total={total} page={page} size={size} label="disputes" />
       </section>
     </div>
   );

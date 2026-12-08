@@ -44,7 +44,7 @@ export function PayoutDisputeCorrectionInputs({ fields }: { fields: DisputeCorre
         placeholder="Calculated from corrected values and payout rates" aria-label="Expected net change in rupees" />
     </label>
     {error ? <p role="alert" className={styles.correctionHelp}>{error}</p> : null}
-    <textarea name="note" required minLength={10} maxLength={1000} placeholder="Correction explanation the associate will see (at least 10 characters)" aria-label="Correction note" />
+    <textarea name="note" required maxLength={1000} placeholder="Correction explanation the associate will see" aria-label="Correction note" />
     <button className="button" name="transition" value="propose_correction" disabled={!plan}>Send for final approval</button>
   </>;
 }

@@ -1,4 +1,5 @@
 import {readFileSync} from 'node:fs';
+import assert from 'node:assert/strict';
 export async function testDisputeApplication(db,{C,S,A1,A2,ok}) {
  await db.exec(`
  create table if not exists workforce(id uuid primary key,company_id uuid);
@@ -91,5 +92,18 @@ export async function testDisputeApplication(db,{C,S,A1,A2,ok}) {
  await db.query(`update workforce_payout_disputes set status='processing' where id=$1`,[attendance.D]);await db.query('select workforce_pause_dispute_application($1,$2,$3)',[C,attendance.D,'Manual processor claimed this correction']);
  await db.query('select workforce_note_dispute_application_retry($1,$2,$3)',[C,attendance.D,'Late background failure']);
  job=(await db.query('select * from workforce_dispute_application_jobs where dispute_id=$1',[attendance.D])).rows[0];ok('Explicit manual processing stays paused despite a late worker retry',job.state==='blocked'&&job.attempts===3);
+ const shortRemarks=readFileSync('supabase/migrations/20261208073442_payout_dispute_short_remarks.sql','utf8');
+ await db.exec(shortRemarks);await db.exec(shortRemarks);
+ const rejection=await fixture('outstanding','attendance');
+ await db.query(`update workforce_payout_disputes set status='open',initial_reviewed_by=null,final_approved_by=null where id=$1`,[rejection.D]);
+ const reject=async(note,version=1,action='propose_rejection',actor=A1)=>(await db.query(`select * from workforce_dispute_transition_v3($1,$2,$3,'Short remark test',$4,$5,$6,array[$7]::uuid[],$8)`,[C,rejection.D,actor,actorRoles,action,version,S,JSON.stringify({note})])).rows[0];
+ await assert.rejects(reject('   '),/Explain|reason|explanation/);
+ await assert.rejects(reject('x'.repeat(1001)),/1,000|1000/);
+ let rejected=await reject('x');ok('One-character rejection remark enters final approval',rejected.status==='pending_final_approval');
+ await assert.rejects(reject('x',rejected.version,'approve_final',A1),/different|independent/i);
+ rejected=await reject('x',rejected.version,'approve_final',A2);ok('Final rejection with a short note is terminal and audited',rejected.status==='rejected'&&rejected.resolution==='x');
+ const shortLoss=await fixture('write_off');
+ await db.query('select workforce_queue_dispute_application($1,$2,$3)',[C,shortLoss.D,JSON.stringify({treatment:'write_off',reason:'x'})]);
+ ok('One-character loss balance remark queues through real SQL validation',true);
 }
 

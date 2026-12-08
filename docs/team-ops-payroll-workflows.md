@@ -1659,3 +1659,19 @@ blocked because aggregate settlements cannot safely be prorated by date. Helpers
 retain their existing overlap rule. Migration:
 `20261208052842_contained_period_payment_credits.sql`; isolated real-function
 regressions: `scripts/test-contained-period-bank-credits.mjs` (in the bank suite).
+## Dispute filters and short reviewer remarks — 8 December 2026
+
+The dispute desk supports multiple stages, stations, categories and payout
+months, using OR within a filter and AND across filters. Facets use complete
+permission-scoped compact metadata after all other filters and search, preserve
+selected zero-match values, and retain selections in pagination. Needs-my-action
+options also honor independent reviewer and processor routing. Completed
+rejections stay outside active queues and remain available in explicit history;
+proposed rejections are labelled as awaiting final approval.
+
+Reviewer remarks accept any nonblank length up to 1,000 characters, including
+rejection, clarification and loss balance treatment. Database and form validation
+agree; approval stages, evidence, audit and separate-reviewer checks remain.
+Migration: `20261208073442_payout_dispute_short_remarks.sql`.
+Tests: dispute filter/balance unit tests and the processing/source application
+SQL integration suite, including short rejection-to-final-approval and closure.

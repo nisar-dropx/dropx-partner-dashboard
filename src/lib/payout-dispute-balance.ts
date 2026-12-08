@@ -7,7 +7,7 @@ export function validateLossBalance(plan:any, choice:unknown, reason:unknown) {
   if(!lossDisputeReduction(plan))return null;
   if(choice!=="outstanding"&&choice!=="write_off")throw Error("Choose whether the reduced loss stays outstanding or is written off.");
   const note=String(reason??"").trim();
-  if(note.length<10||note.length>1000)throw Error("Add a short reason for the loss balance decision (10–1,000 characters).");
+  if(!note.length||note.length>1000)throw Error("Add a short reason for the loss balance decision (up to 1,000 characters).");
   return {treatment:choice as LossBalanceChoice,reason:note};
 }
 export function validateBulkDisputeSelection(value:unknown) {

@@ -7,6 +7,9 @@ test('Finance explicitly chooses treatment and reason for only the reduced loss'
  for(const treatment of ['outstanding','write_off'])assert.deepEqual(validateLossBalance(plan,treatment,'Checked the disputed assignment.'),{treatment,reason:'Checked the disputed assignment.'});
  assert.throws(()=>validateLossBalance(plan,'','Checked the disputed assignment.'));
  assert.throws(()=>validateLossBalance(plan,'write_off',''));
+ assert.deepEqual(validateLossBalance(plan,'write_off','x'),{treatment:'write_off',reason:'x'});
+ assert.throws(()=>validateLossBalance(plan,'write_off','   '));
+ assert.throws(()=>validateLossBalance(plan,'write_off','x'.repeat(1001)));
  assert.equal(validateLossBalance({items:[{selector:'deduction',code:'TDS',current_value:100,proposed_value:0}]},'',''),null);
 });
 test('Bulk approval rejects duplicate, unchecked, malformed and oversized requests',()=>{
