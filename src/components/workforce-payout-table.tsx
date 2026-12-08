@@ -3,6 +3,7 @@ import { facetRows } from "@/lib/dependent-filters";
 import { validPayoutPublicationPeriod, validPayoutSelectionPeriod, payoutPublicationPeriodLabel } from "@/lib/payout-publication-period";
 import { ReportTable } from "@/components/report-table";
 import { PayoutCountDetails } from "@/components/payout-count-details";
+import { PayoutAttendanceDetails } from "@/components/payout-attendance-details";
 import { ExtendPayoutDisputeWindow } from "@/components/extend-payout-dispute-window";
 import { DEFAULT_PAYOUT_DISPUTE_HOURS, MAX_PAYOUT_DISPUTE_HOURS, PAYOUT_DISPUTE_HOUR_PRESETS, payoutDisputeHours } from "@/lib/payout-dispute-window";
 
@@ -1418,7 +1419,7 @@ export function WorkforcePayoutTable({ audience = "workforce", banks = [], canDe
                                     <span><small>Reported Units</small><strong>{units(item.reportedCount)}</strong></span>
                                     <span><small>Threshold / Excluded Units</small><strong>{units(item.thresholdDeducted ?? 0)}</strong></span>
                                     <span><small>Payable Units</small><strong>{units(item.count)}</strong></span>
-                                  </span>}{item.componentType === "production" ? <PayoutCountDetails row={row} item={item} canEdit={canEdit} /> : null}</td>
+                                  </span>}{item.componentType === "production" ? <PayoutCountDetails row={row} item={item} canEdit={canEdit} /> : item.schedule && ["per_day", "per_hour", "per_month"].includes(item.schedule) ? <PayoutAttendanceDetails row={row} item={item} /> : null}</td>
                                 <td className="payout-money">{rateMoney(item.rate)}</td>
                                 <td className="payout-money"><strong>{money(item.amount)}</strong></td>
                               </tr>)}

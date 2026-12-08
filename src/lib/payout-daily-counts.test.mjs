@@ -1,6 +1,26 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { payoutDailyCounts } from './payout-daily-counts.ts';
+import { payoutDailyCounts, payoutDailyAttendance } from './payout-daily-counts.ts';
+
+test('attendance details isolate the payment rate and schedule while retaining attendance and exclusions', () => {
+  const fixed={code:'FIXED',label:'Fixed pay',componentType:'amount',schedule:'per_day',rate:800,count:1,amount:800};
+  const days=[
+    {date:'2026-11-02',workDayUnits:0,attendanceSource:'Biometric',lines:[],exclusion:{reason:'Replacement driver paid'}},
+    {date:'2026-11-01',workDayUnits:1,attendanceSource:'Bulk upload',lines:[fixed,{...fixed,rate:900,count:5},{...fixed,schedule:'per_hour',count:8}]}
+  ];
+  const before=JSON.stringify(days),result=payoutDailyAttendance(days,fixed);
+  assert.deepEqual(result.map(day=>[day.date,day.attendance,day.available,day.count]),[['2026-11-01',1,true,1],['2026-11-02',0,false,0]]);
+  assert.equal(result[1].exclusion,'Replacement driver paid');
+  assert.equal(JSON.stringify(days),before);
+});
+
+test('attendance range totals retain their dates and basis instead of inventing daily presence', () => {
+  const fixed={code:'FIXED',label:'Fixed pay',componentType:'amount',schedule:'per_day',rate:800,count:24,amount:19200};
+  const range={basis:'days',quantity:24,effectiveFrom:'2026-11-01',effectiveTo:'2026-11-30'};
+  const [result]=payoutDailyAttendance([{date:'2026-11-30',workDayUnits:24,attendanceSource:'Bulk upload range',attendanceRange:range,lines:[fixed]}],fixed);
+  assert.deepEqual(result.range,range);
+  assert.equal(result.count,24);
+});
 
 const line = { code: 'DELIVERED', label: 'Deliveries', componentType: 'production', rate: 10, count: 9, amount: 90 };
 test('day-wise count isolates field and rate, includes missing days and sorts dates', () => {

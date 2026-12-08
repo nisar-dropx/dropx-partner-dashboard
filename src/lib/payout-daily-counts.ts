@@ -4,6 +4,16 @@ function identity(line: WorkforcePayoutLine) {
   return JSON.stringify([line.code.trim().toUpperCase(), line.componentType, line.schedule ?? "unspecified", Number(line.rate), line.reportedCount === undefined ? "standard" : [line.thresholdPeriod ?? "unknown", line.thresholdMinimum ?? "missing", line.thresholdConfigurationMissing === true]]);
 }
 
+export function payoutDailyAttendance(days: WorkforcePayoutRow["dailyBreakdown"], item: WorkforcePayoutLine) {
+  const key=identity(item);
+  return days.map(day=>{
+    const lines=day.lines.filter(line=>identity(line)===key);
+    return {date:day.date,attendance:day.workDayUnits,source:day.attendanceSource,
+      available:lines.length>0,count:lines.reduce((sum,line)=>sum+line.count,0),
+      range:day.attendanceRange,exclusion:day.exclusion?.reason};
+  }).sort((a,b)=>a.date.localeCompare(b.date));
+}
+
 export function payoutDailyCounts(days: WorkforcePayoutRow["dailyBreakdown"], item: WorkforcePayoutLine) {
   const key = identity(item);
   return days.map(day => {
