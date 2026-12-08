@@ -506,38 +506,19 @@ async function refreshGroups() {
 function groupParticipants(meta) {
   const raw = meta?.participants;
   const list = Array.isArray(raw) ? raw : (raw && typeof raw === "object" ? Object.values(raw) : []);
-  // War rooms are addressingMode=lid. Baileys 6.7 maps participants.map(p => p.id) into
-  // getUSyncDevices; feeding @lid ids yields empty device lists → local message id, no
-  // fan-out, no receipts (Site Summary ✅ while TTB3 stays empty). Prefer PN jid for
-  // device enum and force pn addressing in prepareGroupMetaForSend().
-  const preferPn = meta?.addressingMode === "lid";
+  // Keep lid + PN fields populated. Baileys 7 uses addressingMode=lid with p.id as @lid.
   return list.map((participant) => {
     if (!participant || typeof participant !== "object") return participant;
     const pn = participant.jid || participant.phoneNumber || null;
     const lid = participant.lid || (String(participant.id || "").includes("@lid") ? participant.id : null);
-    const id = preferPn
-      ? (pn || participant.id || lid)
-      : (participant.id || pn || lid);
+    const id = participant.id || lid || pn;
     return { ...participant, id, jid: pn || participant.jid || null, lid: lid || participant.lid || null };
   }).filter((participant) => participant?.id);
 }
 
-/** Copy of group metadata shaped so Baileys 6.7 can fan out to LID war rooms. */
 function prepareGroupMetaForSend(meta) {
   if (!meta) return meta;
-  const participants = groupParticipants(meta);
-  if (meta.addressingMode !== "lid") {
-    return { ...meta, participants };
-  }
-  return {
-    ...meta,
-    addressingMode: "pn",
-    participants: participants.map((participant) => ({
-      ...participant,
-      // Device sync + skmsg addressing on 6.7 work with PN ids for these groups.
-      id: participant.jid || participant.id
-    })).filter((participant) => participant.id)
-  };
+  return { ...meta, participants: groupParticipants(meta) };
 }
 
 /** One groupMetadata IQ per jid, cached — Baileys needs participants[] or it re-fetches every send. */
