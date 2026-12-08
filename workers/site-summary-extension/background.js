@@ -403,8 +403,8 @@ async function sendWhatsApp(stationCode, breachingRows, { overrideGroup, tabId }
   const clientRef = `ssmon_${stationCode}_${windowId}`;
 
   const sendBody = JSON.stringify({ client_ref: clientRef, to, image_base64: imageBase64, mime: "image/png", caption });
-  // Fast worker path returns after socket accept (~2–3s). Keep headroom for media upload.
-  const SEND_TIMEOUT_MS = 20_000;
+  // Worker accept timeout is ~20s; keep client headroom above that for media upload + RTT.
+  const SEND_TIMEOUT_MS = 30_000;
   const postSend = async (url) => fetchWithTimeout(`${url}/send`, {
     method: "POST",
     headers: { "Authorization": `Bearer ${CONFIG.WA_TOKEN}`, "Content-Type": "application/json" },
@@ -472,8 +472,9 @@ async function sendWhatsApp(stationCode, breachingRows, { overrideGroup, tabId }
   if (!r || !r.ok) {
     throw new Error(`WhatsApp send failed (${r ? r.status : "network"}): ${lastBody}`);
   }
-  addLog(`✅ ${stationCode} → alert sent (worst ${worstClock}) → ${overrideGroup ? "testing group" : "war room"}`);
-  return { ok: true };
+  const dest = overrideGroup ? "testing" : "war_room";
+  addLog(`✅ ${stationCode} → alert sent (worst ${worstClock}) → ${dest === "testing" ? "testing group" : "war room"}`);
+  return { ok: true, station: stationCode, dest, to };
 }
 
 // ── Send Test ──────────────────────────────────────────────────────────────────
@@ -485,9 +486,9 @@ async function sendTest() {
     oid: "TEST", items: "3", associate: "testuser",
     elapsedText: "00:26", elapsedS: 26, slaText: "00:15", slaS: 15, red: true,
   }];
-  try {
-    const tab = await getSiteSummaryTab();
-    if (tab) {
+  const tab = await getSiteSummaryTab().catch(() => null);
+  if (tab) {
+    try {
       // Make tab active so captureVisibleTab works
       await browser.tabs.update(tab.id, { active: true }).catch(() => {});
       await sleep(300);
@@ -496,16 +497,23 @@ async function sendTest() {
       const stationCode = CONFIG.STORE_MAP[storeId] || "TEST";
       const realRows    = (data?.rows || []).filter(r => r.elapsedS != null && r.elapsedS > 0);
       const rows        = realRows.length ? realRows : fakeRows;
-      await sendWhatsApp(stationCode, rows, { overrideGroup: overrideGroup || undefined, tabId: tab.id });
+      const result = await sendWhatsApp(stationCode, rows, { overrideGroup: overrideGroup || undefined, tabId: tab.id });
       addLog(`🔔 Test sent for ${stationCode}`);
-      return { ok: true };
+      return { ok: true, ...result };
+    } catch (e) {
+      // Do not fake-succeed after a real station send failed — that showed ✅ while WhatsApp stayed empty.
+      addLog(`❌ Test send failed: ${e.message}`);
+      return { ok: false, error: e.message };
     }
-  } catch (e) {
-    addLog(`⚠ Test: falling back to fake data (${e.message})`);
   }
-  await sendWhatsApp(CONFIG.STATIONS[0] || "TEST", fakeRows, { overrideGroup: overrideGroup || undefined });
-  addLog("🔔 Test sent (fake data — no Site Summary tab open)");
-  return { ok: true };
+  try {
+    const result = await sendWhatsApp(CONFIG.STATIONS[0] || "TEST", fakeRows, { overrideGroup: overrideGroup || undefined });
+    addLog("🔔 Test sent (fake data — no Site Summary tab open)");
+    return { ok: true, ...result };
+  } catch (e) {
+    addLog(`❌ Test send failed: ${e.message}`);
+    return { ok: false, error: e.message };
+  }
 }
 
 // ── Core: check one station ───────────────────────────────────────────────────

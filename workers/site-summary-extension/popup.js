@@ -123,7 +123,12 @@ btnTest.addEventListener("click", async () => {
   btnTest.textContent = "Sending…";
   try {
     const r = await browser.runtime.sendMessage({ type: "SEND_TEST" });
-    showToast(r.ok ? "✅ Test sent to Dark Store Testing!" : `❌ ${r.error}`);
+    if (!r?.ok) {
+      showToast(`❌ ${r?.error || "Send failed"}`);
+    } else {
+      const where = r.dest === "testing" ? "Dark Store Testing" : "war room";
+      showToast(`✅ Test sent to ${where}${r.station ? ` (${r.station})` : ""}`);
+    }
   } catch (e) {
     showToast(`❌ ${e.message}`);
   }

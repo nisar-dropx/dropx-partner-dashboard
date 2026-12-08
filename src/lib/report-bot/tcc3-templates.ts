@@ -75,9 +75,9 @@ export const TCC3_REPORT_TEMPLATES: Tcc3Template[] = [
     feedback_hint: "Please remove the current/past-date expiry items and share a fresh dashboard screenshot.",
     rules: ["Check the Expiration column against today in Asia/Kolkata.", "Check the quantity for every current or past-date row.", "Pass only when there are no current or past-date rows with quantity above 0."],
     schedule: {
-      schedule_kind: "interval", due_time: "23:59",
-      // Hourly only — half-hour nags flooded every war room and saturated WhatsApp.
-      reminder_times: ["04:00", "05:00", "06:00", "07:00", "08:00", "09:00", "10:00", "11:00", "12:00", "13:00", "14:00", "15:00", "16:00", "17:00", "18:00", "19:00", "20:00", "21:00", "22:00", "23:00"],
+      schedule_kind: "interval", due_time: "10:00",
+      // Morning window only: hourly 06:00–10:00 IST. stop_when_received ends nags once shared.
+      reminder_times: ["06:00", "07:00", "08:00", "09:00", "10:00"],
       stop_when_received: true, review_only: true,
       first_reminder_template: "Expiry removed? Share dashboard screenshot",
       followup_template: "Expiry removed? Share dashboard screenshot",

@@ -123,7 +123,8 @@ export async function queueReminders(settings: ReportBotSettings, clock: LocalCl
 
     // Stores often share expiry-removed screenshots from 03:00 IST onwards (before the
     // 06:00 reminder window). If an expiry image already arrived today from 03:00 IST
-    // and was not proven failed by OCR, close today's request instead of nagging.
+    // and was not OCR-failed, close today's request instead of nagging — including
+    // needs_review / unclassified captions that still matched the expiry report type.
     if (!received && schedule.stop_when_received !== false && request.report.slug === "expiry-removed") {
       const sinceIso = expiryWindowStartIso(request.business_date);
       const earlySubs = await db.from("report_bot_submissions")
@@ -136,7 +137,7 @@ export async function queueReminders(settings: ReportBotSettings, clock: LocalCl
       const proof = ((earlySubs.data ?? []) as Array<{
         id: string; report_type_id: string | null; verdict: string | null; caption: string | null; message_at: string; media_ref: string | null;
       }>).find((row) =>
-        (row.report_type_id === request.report_type_id && row.verdict === "pass")
+        (row.report_type_id === request.report_type_id && row.verdict !== "fail")
         || (row.verdict !== "fail" && isExpiryRemovedEvidenceCaption(row.caption))
       );
       if (proof) {
