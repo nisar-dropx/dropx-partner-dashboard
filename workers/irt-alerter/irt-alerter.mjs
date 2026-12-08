@@ -21,6 +21,7 @@ import { runTick } from "./lib/runner.mjs";
 import { acquireLock, loadState, releaseLock, saveState, STATE_DIR } from "./lib/state.mjs";
 import { checkPolicy, recordSend, supabaseConfig } from "./lib/policy.mjs";
 import { parseGroupMap, sendImage } from "./lib/sender.mjs";
+import { clearWorkerUrlCache, resolveWhatsAppWorkerUrl } from "./lib/worker-url.mjs";
 import { renderCardPng } from "./lib/render.mjs";
 import { postSnapshots } from "./lib/portal.mjs";
 
@@ -288,8 +289,24 @@ async function tickRun() {
         return result;
       },
       render: renderCardPng,
-      send: ({ to, clientRef, png, caption }) =>
-        sendImage({ baseUrl: process.env.WHATSAPP_WORKER_URL, token: process.env.WHATSAPP_WORKER_TOKEN, to, clientRef, png, caption }),
+      send: async ({ to, clientRef, png, caption }) => {
+        const token = process.env.WHATSAPP_WORKER_TOKEN;
+        let baseUrl = await resolveWhatsAppWorkerUrl();
+        try {
+          return await sendImage({ baseUrl, token, to, clientRef, png, caption });
+        } catch (err) {
+          // Stale host / mid-cutover: refresh portal + Render A/B and retry once with the same client_ref.
+          const status = Number(String(err?.message ?? "").match(/\((\d{3})\)/)?.[1] || 0);
+          if (![404, 502, 503, 504].includes(status) && !/fetch failed|network|timeout|abort/i.test(String(err?.message ?? ""))) {
+            throw err;
+          }
+          clearWorkerUrlCache();
+          const next = await resolveWhatsAppWorkerUrl({ forceRefresh: true });
+          if (!next || next === baseUrl) throw err;
+          console.warn(`[irt] WhatsApp retry via ${next} after ${err.message}`);
+          return sendImage({ baseUrl: next, token, to, clientRef, png, caption });
+        }
+      },
       policy: (type, store, at) => checkPolicy(sb, type, store, at),
       recordSend: (args) => recordSend(sb, args),
       postPortal: async (result) => {

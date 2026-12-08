@@ -20,10 +20,14 @@ if (-not (Test-Path $workspace)) {
 }
 
 New-Item -ItemType Directory -Force -Path $workspace | Out-Null
-Copy-Item "$workerSrc\fetch.mjs"           "$workspace\fetch.mjs"           -Force
-Copy-Item "$workerSrc\ppi-calc.mjs"        "$workspace\ppi-calc.mjs"        -Force
-Copy-Item "$workerSrc\package.json"        "$workspace\package.json"         -Force
-Copy-Item "$workerSrc\schedule-windows.ps1" "$workspace\schedule-windows.ps1" -Force
+Copy-Item "$workerSrc\fetch.mjs"                    "$workspace\fetch.mjs"                    -Force
+Copy-Item "$workerSrc\ppi-calc.mjs"                 "$workspace\ppi-calc.mjs"                 -Force
+Copy-Item "$workerSrc\site-summary-monitor.mjs"     "$workspace\site-summary-monitor.mjs"     -Force
+Copy-Item "$workerSrc\site-summary-map.mjs"         "$workspace\site-summary-map.mjs"         -Force
+Copy-Item "$workerSrc\ds-message-policy-rest.mjs"   "$workspace\ds-message-policy-rest.mjs"   -Force
+Copy-Item "$workerSrc\run-hidden.vbs"               "$workspace\run-hidden.vbs"               -Force
+Copy-Item "$workerSrc\package.json"                 "$workspace\package.json"                 -Force
+Copy-Item "$workerSrc\schedule-windows.ps1"         "$workspace\schedule-windows.ps1"         -Force
 
 # Create .env template on workspace if it doesn't exist yet
 $envDest = "$workspace\.env"

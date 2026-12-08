@@ -12,8 +12,10 @@
  *   node site-summary-monitor.mjs [--once] [--dry-run] [--store TTB3]
  *
  * Required env (set in .env or environment):
- *   WHATSAPP_WORKER_URL    https://dropx-report-bot-production.up.railway.app
+ *   WHATSAPP_WORKER_URL    https://dropx-report-bot.onrender.com  (static fallback; portal wins)
+ *   WHATSAPP_WORKER_URLS   comma list of Render A/B fallbacks
  *   WHATSAPP_WORKER_TOKEN  rbw_...
+ *   PORTAL_URL             https://ops.dropxlogistics.com
  *   SUPABASE_URL / SUPABASE_SERVICE_KEY  (same as fetch.mjs — portal Live Performance)
  *
  * Optional env:
@@ -44,7 +46,7 @@ import {
   fetchDsMessagePolicy,
   fetchLastDsMessageSentAt,
   recordDsMessageSendRest
-} from "../ds-message-policy-rest.mjs";
+} from "./ds-message-policy-rest.mjs";
 
 const __dir = dirname(fileURLToPath(import.meta.url));
 
@@ -76,8 +78,15 @@ let THRESHOLD_S = THRESHOLD_ENV;
 let COOLDOWN_MS = COOLDOWN_ENV_MS;
 let acceptancePolicy = fallbackDsMessagePolicy("site_summary_acceptance");
 const POLL_MS        = Math.max(10, Number(process.env.POLL_INTERVAL_SECONDS ?? 60)) * 1_000;
-const WA_URL         = (process.env.WHATSAPP_WORKER_URL ?? "").replace(/\/$/, "");
 const WA_TOKEN       = process.env.WHATSAPP_WORKER_TOKEN ?? "";
+const PORTAL_URL     = (process.env.PORTAL_URL || process.env.NEXT_PUBLIC_APP_URL || "https://ops.dropxlogistics.com").replace(/\/$/, "");
+const STATIC_WA_URLS = [
+  ...(String(process.env.WHATSAPP_WORKER_URLS || "").split(",").map((s) => s.trim()).filter(Boolean)),
+  process.env.WHATSAPP_WORKER_URL,
+  "https://dropx-report-bot.onrender.com",
+  "https://dropx-report-bot-uald.onrender.com",
+].map((u) => String(u || "").replace(/\/$/, "")).filter((u, i, arr) => u && arr.indexOf(u) === i);
+let waUrlCache = { urls: null, at: 0 };
 const TESTING_GROUP  = process.env.TESTING_GROUP_JID ?? "";   // set this to Dark Store Testing JID to test
 const FALLBACK_GROUP = process.env.DARK_STORE_OPS_GROUP_JID ?? "";
 const GC_BASE        = "https://eu.store-management.f3.amazon.dev";
@@ -819,21 +828,81 @@ async function buildAlertImage(stationCode, pendingOrders) {
   return resvg.render().asPng();
 }
 
-// ── WhatsApp send ─────────────────────────────────────────────────────────────
+// ── WhatsApp send (portal live URL + Render A/B fallbacks) ─────────────────────
+async function resolveWaUrls(forceRefresh = false) {
+  if (!forceRefresh && waUrlCache.urls?.length && Date.now() - waUrlCache.at < 5 * 60_000) {
+    return waUrlCache.urls;
+  }
+  const urls = [...STATIC_WA_URLS];
+  if (PORTAL_URL && WA_TOKEN) {
+    try {
+      const r = await fetch(`${PORTAL_URL}/api/report-bot/worker/endpoint`, {
+        headers: { Authorization: `Bearer ${WA_TOKEN}` },
+        cache: "no-store",
+        signal: AbortSignal.timeout(8000),
+      });
+      if (r.ok) {
+        const body = await r.json();
+        const ordered = [body.worker_url, ...(Array.isArray(body.fallbacks) ? body.fallbacks : []), ...STATIC_WA_URLS]
+          .map((u) => String(u || "").replace(/\/$/, ""))
+          .filter((u, i, arr) => /^https:\/\//i.test(u) && arr.indexOf(u) === i);
+        if (ordered.length) {
+          waUrlCache = { urls: ordered, at: Date.now() };
+          return ordered;
+        }
+      }
+    } catch { /* static fallbacks */ }
+  }
+  waUrlCache = { urls, at: Date.now() };
+  return urls;
+}
+
+async function pickOpenWaUrl(candidates) {
+  for (const url of candidates) {
+    try {
+      const r = await fetch(`${url}/health`, { cache: "no-store", signal: AbortSignal.timeout(5000) });
+      if (!r.ok) continue;
+      const body = await r.json();
+      if (body?.state === "open") return url;
+    } catch { /* next */ }
+  }
+  return candidates[0] || "";
+}
+
 async function sendWhatsApp({ to, clientRef, imageBase64, caption }) {
-  if (!WA_URL || !WA_TOKEN) throw new Error("WHATSAPP_WORKER_URL / WHATSAPP_WORKER_TOKEN not set");
+  if (!WA_TOKEN) throw new Error("WHATSAPP_WORKER_TOKEN not set");
   if (dryRun) {
     console.log(`  [dry-run] would send to ${to}: ${caption.split("\n")[0]}`);
     return { ok: true, dry_run: true };
   }
-  const r = await fetch(`${WA_URL}/send`, {
-    method: "POST",
-    headers: { "Authorization": `Bearer ${WA_TOKEN}`, "Content-Type": "application/json" },
-    body: JSON.stringify({ client_ref: clientRef, to, image_base64: imageBase64, mime: "image/png", caption })
-  });
-  const body = await r.text();
-  if (!r.ok) throw new Error(`WhatsApp send failed (${r.status}): ${body}`);
-  return JSON.parse(body || "{}");
+  const payload = JSON.stringify({ client_ref: clientRef, to, image_base64: imageBase64, mime: "image/png", caption });
+  let candidates = await resolveWaUrls(false);
+  const tried = new Set();
+  let lastErr = null;
+  for (let i = 0; i < Math.max(candidates.length, 2); i++) {
+    const url = await pickOpenWaUrl(candidates.filter((u) => !tried.has(u)));
+    if (!url || tried.has(url)) break;
+    tried.add(url);
+    try {
+      const r = await fetch(`${url}/send`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${WA_TOKEN}`, "Content-Type": "application/json" },
+        body: payload,
+        signal: AbortSignal.timeout(30_000),
+      });
+      const body = await r.text();
+      if (r.ok) return JSON.parse(body || "{}");
+      lastErr = new Error(`WhatsApp send failed (${r.status}): ${body}`);
+      if (![404, 502, 503, 504].includes(r.status)) throw lastErr;
+      waUrlCache = { urls: null, at: 0 };
+      candidates = await resolveWaUrls(true);
+    } catch (err) {
+      lastErr = err;
+      waUrlCache = { urls: null, at: 0 };
+      candidates = await resolveWaUrls(true);
+    }
+  }
+  throw lastErr || new Error("WhatsApp send failed: no worker URL");
 }
 
 // ── Policy + cooldown ───────────────────────────────────────────────────────────

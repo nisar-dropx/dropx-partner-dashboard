@@ -96,10 +96,15 @@ To see how a decision looks without waiting for real usage, run `check` with a s
   account. Free instance hours (750/month per workspace) are enough for one always-on bot.
 - Standby env vars are copied at provisioning. After changing an env var on A, re-run `provision --yes`
   (adds only missing keys) or set it on B in the dashboard. The bot's token is always refreshed at cutover.
-- Consumers that keep a fixed worker URL: the portal (follows `worker_url`), OCR (follows the published
-  `ocr_url`, else `REPORT_IMAGE_OCR_URL`), the site summary extension and `lock-alert.ps1` (both ask
-  `/api/report-bot/worker/endpoint` and fall back to their configured URL). `workers/dark-store-ppi/.env`,
-  `workers/amazon-scc-playwright/.env.station-summary` and the `dropx-datoms-alerts` Cloudflare secret
-  `REPORT_BOT_URL` still hold a fixed address; update them after a switch (or give them the same lookup).
-- Only one WhatsApp session can exist. Never run the bot on Railway/locally while Render has it.
+- Consumers:
+  - **Back (portal):** `/api/report-bot/worker/endpoint` returns `{ worker_url, fallbacks, active_provider }`
+    — live URL first, then Render A/B (`src/lib/render-failover/known-bots.ts`). OCR follows published
+    `ocr_url`, else the active account’s known OCR URL, else `REPORT_IMAGE_OCR_URL`.
+  - **Front:** Site Summary extension, `lock-alert.ps1`, and IRT ask that endpoint (5 min cache), probe
+    `/health` for `state === "open"`, and only then fall back through the static Render A/B list. Same
+    `client_ref` on retry so cutover cannot double-post.
+  - Still fixed unless updated: `workers/dark-store-ppi/.env`, `workers/amazon-scc-playwright/.env.station-summary`,
+    and the `dropx-datoms-alerts` Cloudflare secret `REPORT_BOT_URL` (portal push already updates Datoms when
+    `worker_url` changes).
+- Only one WhatsApp session can exist. Never run two bots (Render A + B, or Render + Railway) at once.
 - The cron is a plain Vercel cron: the account keys live in Vercel env. Rotate them there and in `.env`.

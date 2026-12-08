@@ -9,8 +9,8 @@ Sends a WhatsApp image alert to each station's war room when any order exceeds 1
 2. Go to `about:debugging`
 3. Click **This Firefox** in the left sidebar
 4. Click **Load Temporary Add-on…**
-5. Navigate to this folder and select `manifest.json`
-6. The DropX icon appears in the Firefox toolbar
+5. Navigate to this folder and select `manifest.json` (the whole folder must stay together, including `icons/`)
+6. The DropX **DX** toolbar icon appears (slate when stopped, green when watching)
 
 > **Note:** "Temporary" means it unloads on Firefox restart. For permanent install, ask an admin
 > to sign it, or set `xpinstall.signatures.required = false` in `about:config`.

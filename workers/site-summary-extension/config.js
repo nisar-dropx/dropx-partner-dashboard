@@ -3,12 +3,16 @@
 
 const CONFIG = {
   // DropX portal URL — the extension asks /api/report-bot/worker/endpoint for the live
-  // Report Bot worker URL (cached 5 min) so moving between Railway / Render needs no edit.
+  // Report Bot worker URL + Render A/B fallbacks (cached 5 min). No edit on cutover.
   PORTAL_URL: "https://ops.dropxlogistics.com",
 
-  // Fallback Report Bot worker URL (used only if PORTAL_URL is temporarily unreachable)
-  // + bearer token (set WA_TOKEN in config.local.js, not committed).
-  WA_URL:   "https://dropx-report-bot-production.up.railway.app",
+  // Static fallbacks when the portal is unreachable (Render account A then B).
+  // WA_URL keeps older installs working; WA_URLS is preferred.
+  WA_URL: "https://dropx-report-bot.onrender.com",
+  WA_URLS: [
+    "https://dropx-report-bot.onrender.com",
+    "https://dropx-report-bot-uald.onrender.com",
+  ],
   WA_TOKEN: "",   // set in config.local.js
 
   // TESTING: send ALL alerts to Dark Store Testing group.
@@ -53,8 +57,10 @@ const CONFIG = {
     TCD4: 25000,
   },
 
-  // Don't re-alert the same station within this window (minutes)
-  COOLDOWN_MINUTES: 5,
+  // Don't re-alert the same station within this window (minutes).
+  // Kept short vs the 60s cycle so a still-breaching station re-alerts soon,
+  // but not every lap. client_ref uses the same window (idempotent on the worker).
+  COOLDOWN_MINUTES: 2,
 
   // How often to run a full cycle of all stations (seconds)
   CYCLE_INTERVAL_S: 60,

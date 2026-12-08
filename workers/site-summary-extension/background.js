@@ -41,11 +41,21 @@ function fmtClock(s) {
   return `${String(Math.floor(sec / 60)).padStart(2, "0")}:${String(sec % 60).padStart(2, "0")}`;
 }
 
+function cooldownMs() {
+  return Math.max(1, Number(CONFIG.COOLDOWN_MINUTES) || 2) * 60_000;
+}
 function isOnCooldown(station) {
   const last = cooldowns[station] || 0;
-  return Date.now() - last < CONFIG.COOLDOWN_MINUTES * 60_000;
+  return Date.now() - last < cooldownMs();
+}
+function cooldownRemainingSec(station) {
+  const last = cooldowns[station] || 0;
+  return Math.max(0, Math.ceil((last + cooldownMs() - Date.now()) / 1000));
 }
 function markSent(station) { cooldowns[station] = Date.now(); }
+function clearCooldowns() {
+  for (const key of Object.keys(cooldowns)) delete cooldowns[key];
+}
 
 // ── Tab management ─────────────────────────────────────────────────────────────
 async function getSiteSummaryTab() {
@@ -215,13 +225,39 @@ async function captureTabScreenshot(tabId) {
 }
 
 // ── WhatsApp send ──────────────────────────────────────────────────────────────
-// The Report Bot worker can move between hosting accounts (Railway / Render A / Render B),
-// so ask the portal where it is now (cached 5 minutes) and fall back to CONFIG.WA_URL only
-// if the portal cannot be reached.
-let waUrlCache = { url: null, at: 0 };
+// The Report Bot worker moves between Render A / Render B (see docs/render-failover.md).
+// Ask the portal for the live URL + ordered fallbacks (cached 5 minutes). Static
+// CONFIG.WA_URLS is only used when the portal cannot be reached.
+let waUrlCache = { urls: null, at: 0 };
 
 function normalizeBaseUrl(url) {
   return typeof url === "string" ? url.trim().replace(/\/+$/, "") : "";
+}
+
+function isRailwayHost(url) {
+  return /up\.railway\.app$/i.test(normalizeBaseUrl(url).replace(/^https:\/\//i, "").split("/")[0] || "")
+    || /\.up\.railway\.app$/i.test(normalizeBaseUrl(url));
+}
+
+function staticWaFallbacks() {
+  const fromList = Array.isArray(CONFIG.WA_URLS) ? CONFIG.WA_URLS : [];
+  const merged = [...fromList, CONFIG.WA_URL];
+  const out = [];
+  for (const raw of merged) {
+    const clean = normalizeBaseUrl(raw);
+    // Prefer Render A/B; Railway is only kept if nothing else exists (legacy).
+    if (/^https:\/\/[^/\s]+/i.test(clean) && !out.includes(clean) && !isRailwayHost(clean)) out.push(clean);
+  }
+  return out;
+}
+
+function dedupeUrls(urls) {
+  const out = [];
+  for (const raw of urls || []) {
+    const clean = normalizeBaseUrl(raw);
+    if (/^https:\/\/[^/\s]+/i.test(clean) && !out.includes(clean)) out.push(clean);
+  }
+  return out;
 }
 
 async function fetchWithTimeout(url, options, timeoutMs) {
@@ -234,10 +270,55 @@ async function fetchWithTimeout(url, options, timeoutMs) {
   }
 }
 
-async function resolveWaUrl(forceRefresh = false) {
-  if (!forceRefresh && waUrlCache.url && Date.now() - waUrlCache.at < 5 * 60_000) {
-    return waUrlCache.url;
+function isSuspendedHostResponse(status, bodyText) {
+  if (status === 503 && /service has been suspended/i.test(String(bodyText || ""))) return true;
+  return false;
+}
+
+/** Probe /health; return { open:[], closed:[] }. Railway closed hosts are demoted. */
+async function classifyWaHosts(candidates) {
+  const open = [];
+  const closed = [];
+  for (const url of dedupeUrls(candidates)) {
+    try {
+      const r = await fetchWithTimeout(`${url}/health`, { cache: "no-store" }, 5000);
+      const text = await r.text();
+      if (!r.ok || isSuspendedHostResponse(r.status, text)) {
+        closed.push(url);
+        continue;
+      }
+      let body = null;
+      try { body = JSON.parse(text); } catch { closed.push(url); continue; }
+      if (body && body.state === "open") open.push(url);
+      else closed.push(url);
+    } catch {
+      closed.push(url);
+    }
   }
+  // Prefer Render open hosts; never put closed Railway ahead of an open Render bot.
+  const openRender = open.filter((u) => !isRailwayHost(u));
+  const openOther = open.filter((u) => isRailwayHost(u));
+  const closedRender = closed.filter((u) => !isRailwayHost(u));
+  const closedRailway = closed.filter((u) => isRailwayHost(u));
+  return [...openRender, ...openOther, ...closedRender, ...closedRailway];
+}
+
+function rememberWaUrls(urls, logPrimary) {
+  const deduped = dedupeUrls(urls);
+  if (!deduped.length) return staticWaFallbacks();
+  const primary = logPrimary || deduped[0];
+  if (!waUrlCache.urls || waUrlCache.urls[0] !== deduped[0]) {
+    addLog(`🔗 Worker URL → ${primary}${deduped.length > 1 ? ` (+${deduped.length - 1} fallback)` : ""}`);
+  }
+  waUrlCache = { urls: deduped, at: Date.now() };
+  return deduped;
+}
+
+async function resolveWaUrls(forceRefresh = false) {
+  if (!forceRefresh && waUrlCache.urls?.length && Date.now() - waUrlCache.at < 5 * 60_000) {
+    return waUrlCache.urls;
+  }
+  let raw = staticWaFallbacks();
   try {
     const portal = normalizeBaseUrl(CONFIG.PORTAL_URL || "https://ops.dropxlogistics.com");
     const r = await fetchWithTimeout(`${portal}/api/report-bot/worker/endpoint`, {
@@ -245,16 +326,37 @@ async function resolveWaUrl(forceRefresh = false) {
       cache: "no-store",
     }, 6000);
     if (r.ok) {
-      const { worker_url: url } = await r.json();
-      const clean = normalizeBaseUrl(url);
-      if (/^https:\/\/[^/\s]+/i.test(clean)) {
-        if (waUrlCache.url !== clean) addLog(`🔗 Worker URL → ${clean}`);
-        waUrlCache = { url: clean, at: Date.now() };
-        return clean;
-      }
+      const body = await r.json();
+      const primary = normalizeBaseUrl(body.worker_url);
+      const fromPortal = Array.isArray(body.fallbacks) ? body.fallbacks : [];
+      // Static Render A/B first in the merge seed, so a stale Railway portal URL cannot win.
+      raw = dedupeUrls([...staticWaFallbacks(), primary, ...fromPortal]);
     }
-  } catch { /* fall back to the configured address */ }
-  return normalizeBaseUrl(CONFIG.WA_URL);
+  } catch { /* use static */ }
+  const ordered = await classifyWaHosts(raw);
+  const openPrimary = ordered[0] || raw[0] || "";
+  return rememberWaUrls(ordered.length ? ordered : raw, openPrimary);
+}
+
+async function resolveWaUrl(forceRefresh = false) {
+  const urls = await resolveWaUrls(forceRefresh);
+  return urls[0] || normalizeBaseUrl(CONFIG.WA_URL);
+}
+
+/** Only return a host whose /health says WhatsApp is open. Never guess a suspended/closed host. */
+async function pickOpenWaUrl(candidates) {
+  const ordered = await classifyWaHosts(candidates);
+  for (const url of ordered) {
+    // classifyWaHosts already put open hosts first; re-check the first open one quickly.
+    try {
+      const r = await fetchWithTimeout(`${url}/health`, { cache: "no-store" }, 5000);
+      const text = await r.text();
+      if (!r.ok || isSuspendedHostResponse(r.status, text)) continue;
+      const body = JSON.parse(text);
+      if (body && body.state === "open") return url;
+    } catch { /* try next */ }
+  }
+  return "";
 }
 
 async function sendWhatsApp(stationCode, breachingRows, { overrideGroup, tabId } = {}) {
@@ -297,36 +399,78 @@ async function sendWhatsApp(stationCode, breachingRows, { overrideGroup, tabId }
     imageBase64 = btoa(binary);
   }
 
-  const windowId  = Math.floor(Date.now() / (CONFIG.COOLDOWN_MINUTES * 60_000));
+  const windowId  = Math.floor(Date.now() / cooldownMs());
   const clientRef = `ssmon_${stationCode}_${windowId}`;
 
   const sendBody = JSON.stringify({ client_ref: clientRef, to, image_base64: imageBase64, mime: "image/png", caption });
+  // Fast worker path returns after socket accept (~2–3s). Keep headroom for media upload.
+  const SEND_TIMEOUT_MS = 20_000;
   const postSend = async (url) => fetchWithTimeout(`${url}/send`, {
     method: "POST",
     headers: { "Authorization": `Bearer ${CONFIG.WA_TOKEN}`, "Content-Type": "application/json" },
     body: sendBody,
-  }, 30_000);
+  }, SEND_TIMEOUT_MS);
 
-  let usedUrl = await resolveWaUrl(false);
+  // Prefer an open WhatsApp host (portal + Render A/B). Never POST to a suspended service.
+  let candidates = await resolveWaUrls(false);
+  // resolveWaUrls already ordered open hosts first — use that without a second full probe pass.
+  let usedUrl = candidates[0] || "";
+  if (usedUrl) {
+    const open = await pickOpenWaUrl([usedUrl]);
+    usedUrl = open || (await pickOpenWaUrl(candidates));
+  } else {
+    usedUrl = await pickOpenWaUrl(candidates);
+  }
   let r;
-  try {
-    r = await postSend(usedUrl);
-  } catch {
-    // Worker host unreachable or timed out: it may have just moved. Ask the portal for the
-    // current address and try once more; the same client_ref keeps the retry from duplicating.
-    waUrlCache = { url: null, at: 0 };
-    usedUrl = await resolveWaUrl(true);
-    r = await postSend(usedUrl);
+  let lastBody = "";
+  let lastErr = "";
+  const tried = new Set();
+
+  if (!usedUrl) {
+    waUrlCache = { urls: null, at: 0 };
+    candidates = await resolveWaUrls(true);
+    usedUrl = await pickOpenWaUrl(candidates);
   }
-  if ([404, 502, 503, 504].includes(r.status)) {
-    waUrlCache = { url: null, at: 0 };
-    const refreshedUrl = await resolveWaUrl(true);
-    if (refreshedUrl !== usedUrl) addLog(`↻ Retrying send via ${refreshedUrl}`);
-    r = await postSend(refreshedUrl);
+  if (!usedUrl) {
+    throw new Error("WhatsApp send failed: no worker with /health state=open (Render A/B both down or portal stale)");
   }
-  if (!r.ok) {
-    const body = await r.text();
-    throw new Error(`WhatsApp send failed (${r.status}): ${body}`);
+  addLog(`↗ Sending via ${usedUrl}`);
+
+  for (let attempt = 0; attempt < Math.max(candidates.length, 2); attempt++) {
+    if (!usedUrl || tried.has(usedUrl)) {
+      waUrlCache = { urls: null, at: 0 };
+      candidates = await resolveWaUrls(true);
+      usedUrl = await pickOpenWaUrl(candidates.filter((u) => !tried.has(u)));
+    }
+    if (!usedUrl) break;
+    tried.add(usedUrl);
+    try {
+      r = await postSend(usedUrl);
+      lastErr = "";
+    } catch (e) {
+      r = null;
+      lastErr = e?.name === "AbortError"
+        ? `timeout after ${SEND_TIMEOUT_MS / 1000}s`
+        : (e?.message || "network error");
+    }
+    if (r && r.ok) break;
+    lastBody = r ? await r.text() : lastErr;
+    if (r && isSuspendedHostResponse(r.status, lastBody)) {
+      addLog(`⚠ ${usedUrl} suspended — skipping`);
+    } else if (r && ![404, 502, 503, 504].includes(r.status)) {
+      break;
+    } else if (!r) {
+      addLog(`⚠ ${usedUrl} ${lastErr}`);
+    }
+    const nextList = candidates.filter((u) => !tried.has(u));
+    const next = await pickOpenWaUrl(nextList.length ? nextList : (await resolveWaUrls(true)).filter((u) => !tried.has(u)));
+    if (!next || next === usedUrl) break;
+    addLog(`↻ Retrying send via ${next}`);
+    usedUrl = next;
+  }
+
+  if (!r || !r.ok) {
+    throw new Error(`WhatsApp send failed (${r ? r.status : "network"}): ${lastBody}`);
   }
   addLog(`✅ ${stationCode} → alert sent (worst ${worstClock}) → ${overrideGroup ? "testing group" : "war room"}`);
   return { ok: true };
@@ -464,7 +608,7 @@ async function checkStation(tabId, stationCode, storeId) {
   }
 
   if (isOnCooldown(stationCode)) {
-    addLog(`${stationCode}: cooldown — skipped`);
+    addLog(`${stationCode}: cooldown ${cooldownRemainingSec(stationCode)}s left — skipped (no WhatsApp)`);
     await restorePrevTab();
     return;
   }
@@ -522,6 +666,20 @@ function scheduleNext() {
 
 // ── Badge ──────────────────────────────────────────────────────────────────────
 function updateBadge() {
+  const offIcons = {
+    32: "icons/icon-off.png",
+    48: "icons/icon-off-48.png",
+    128: "icons/icon-off-128.png",
+  };
+  const onIcons = {
+    32: "icons/icon-on.png",
+    48: "icons/icon-on-48.png",
+    128: "icons/icon-on-128.png",
+  };
+  try {
+    browser.browserAction.setIcon({ path: monitoring ? onIcons : offIcons });
+  } catch { /* temporary add-on / missing icons */ }
+
   if (!monitoring)       { browser.browserAction.setBadgeText({ text: "" }); return; }
   if (paused)            { browser.browserAction.setBadgeText({ text: "⏸" }); browser.browserAction.setBadgeBackgroundColor({ color: "#6366f1" }); return; }
   if (currentStation)    { browser.browserAction.setBadgeText({ text: currentStation.slice(0,4) }); browser.browserAction.setBadgeBackgroundColor({ color: "#d97706" }); return; }
@@ -533,6 +691,7 @@ function updateBadge() {
 function startMonitoring() {
   if (monitoring && !paused) return;
   monitoring = true; paused = false;
+  clearCooldowns();
   statusMsg  = "Starting…";
   addLog("▶ Monitoring started");
   browser.storage.local.set({ monitoring: true });

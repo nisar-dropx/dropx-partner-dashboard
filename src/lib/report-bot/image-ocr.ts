@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { createWorker, type Worker } from "tesseract.js";
 import sharp from "sharp";
 import { supabaseAdmin } from "@/lib/supabase-admin";
+import { RENDER_OCR_URLS } from "@/lib/render-failover/known-bots";
 
 /** Local error shape matching AiError so this module does not import ai.ts (cycle). */
 export class OcrError extends Error {
@@ -30,19 +31,22 @@ let endpointCache: { at: number; url: string | null } | null = null;
  * env var, and a missing service falls back to local Tesseract, so OCR is never blocked by this.
  */
 async function resolveRemoteOcrUrl(): Promise<string> {
-  const fallback = process.env.REPORT_IMAGE_OCR_URL?.trim() ?? "";
-  if (!supabaseAdmin) return fallback;
+  const envFallback = process.env.REPORT_IMAGE_OCR_URL?.trim() ?? "";
+  if (!supabaseAdmin) return envFallback || RENDER_OCR_URLS.A;
   const now = Date.now();
   if (!endpointCache || now - endpointCache.at > ENDPOINT_CACHE_MS) {
     try {
       const { data } = await supabaseAdmin.from("render_failover_state").select("active_provider,endpoints").eq("id", 1).maybeSingle();
-      const published = data && data.active_provider !== "external" ? data.endpoints?.ocr_url : null;
-      endpointCache = { at: now, url: typeof published === "string" && published.startsWith("https://") ? published : null };
+      const provider = String(data?.active_provider ?? "").toUpperCase();
+      const published = data && provider && provider !== "EXTERNAL" ? data.endpoints?.ocr_url : null;
+      const fromState = typeof published === "string" && published.startsWith("https://") ? published.replace(/\/+$/, "") : null;
+      const catalog = provider === "B" ? RENDER_OCR_URLS.B : RENDER_OCR_URLS.A;
+      endpointCache = { at: now, url: fromState || catalog };
     } catch {
       endpointCache = { at: now, url: null };
     }
   }
-  return endpointCache.url ?? fallback;
+  return endpointCache.url || envFallback || RENDER_OCR_URLS.A;
 }
 
 let sharedWorker: Worker | null = null;

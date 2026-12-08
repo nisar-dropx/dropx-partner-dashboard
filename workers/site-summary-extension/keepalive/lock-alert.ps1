@@ -11,8 +11,8 @@
 #   powershell.exe -ExecutionPolicy Bypass -File "C:\DropX\keepalive\lock-alert.ps1" -Test
 #
 # CONFIGURE: paste your WA_TOKEN below (copy from config.local.js)
-# The live worker URL is fetched automatically from $PORTAL_URL/api/report-bot/worker/endpoint
-# so switching between Railway / Render never requires editing this script.
+# Live worker URL comes from $PORTAL_URL/api/report-bot/worker/endpoint (Render A/B
+# fallbacks included). Static $WA_URLS is only used if the portal is unreachable.
 
 param(
   [switch]$Test,
@@ -22,7 +22,12 @@ param(
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
 $PORTAL_URL   = "https://ops.dropxlogistics.com"
-$WA_URL       = "https://dropx-report-bot-production.up.railway.app"  # fallback if portal unreachable
+# Render account A then B - last resort when portal lookup fails
+$WA_URLS      = @(
+  "https://dropx-report-bot.onrender.com",
+  "https://dropx-report-bot-uald.onrender.com"
+)
+$WA_URL       = $WA_URLS[0]  # compat alias
 $WA_TOKEN     = ""   # <-- paste your token here (same as config.local.js WA_TOKEN)
 $ALERT_TO     = "919645881397@s.whatsapp.net"
 $COOLDOWN_MIN = 15
@@ -41,22 +46,84 @@ function Normalize-Url([string]$url) {
   return $url.Trim().TrimEnd("/")
 }
 
-function Resolve-WaUrl {
-  $portal   = Normalize-Url $PORTAL_URL
-  $fallback = Normalize-Url $WA_URL
+function Get-StaticFallbacks {
+  $out = New-Object System.Collections.Generic.List[string]
+  foreach ($raw in (@($WA_URLS) + @($WA_URL))) {
+    $clean = Normalize-Url $raw
+    if ($clean -match "^https://[^/\s]+" -and -not $out.Contains($clean)) {
+      [void]$out.Add($clean)
+    }
+  }
+  return ,$out.ToArray()
+}
+
+function Test-WaOpen([string]$url) {
+  try {
+    $health = Invoke-RestMethod -Uri "$url/health" -Method GET -TimeoutSec 5 -ErrorAction Stop
+    return ($health.state -eq "open")
+  } catch {
+    return $false
+  }
+}
+
+function Test-IsRailway([string]$url) {
+  return ($url -match "\.up\.railway\.app$")
+}
+
+function Resolve-WaCandidates {
+  $portal = Normalize-Url $PORTAL_URL
+  $static = Get-StaticFallbacks
+  $raw = New-Object System.Collections.Generic.List[string]
+  $source = "fallback"
+
+  # Seed with Render A/B first so a stale Railway portal URL cannot win.
+  foreach ($clean in $static) {
+    if (-not $raw.Contains($clean)) { [void]$raw.Add($clean) }
+  }
+
   if ($portal) {
     try {
       $headers = @{ "Authorization" = "Bearer $WA_TOKEN" }
       $resp = Invoke-RestMethod -Uri "$portal/api/report-bot/worker/endpoint" -Method GET -Headers $headers -TimeoutSec 8 -ErrorAction Stop
-      $resolved = Normalize-Url ([string]$resp.worker_url)
-      if ($resolved -match "^https://[^/\s]+") {
-        return @{ url = $resolved; source = "portal" }
+      $source = "portal"
+      $primary = Normalize-Url ([string]$resp.worker_url)
+      if ($primary -match "^https://[^/\s]+" -and -not $raw.Contains($primary)) { [void]$raw.Add($primary) }
+      if ($resp.fallbacks) {
+        foreach ($item in @($resp.fallbacks)) {
+          $clean = Normalize-Url ([string]$item)
+          if ($clean -match "^https://[^/\s]+" -and -not $raw.Contains($clean)) {
+            [void]$raw.Add($clean)
+          }
+        }
       }
     } catch {
-      Write-Log "WARN: portal worker endpoint lookup failed, using fallback ($($_.Exception.Message))"
+      Write-Log "WARN: portal worker endpoint lookup failed, using static Render fallbacks ($($_.Exception.Message))"
     }
   }
-  return @{ url = $fallback; source = "fallback" }
+
+  # Reorder: open non-Railway, then other open, then closed Render, then Railway last.
+  $openRender = New-Object System.Collections.Generic.List[string]
+  $openOther = New-Object System.Collections.Generic.List[string]
+  $closedRender = New-Object System.Collections.Generic.List[string]
+  $closedRailway = New-Object System.Collections.Generic.List[string]
+  foreach ($url in $raw) {
+    $isOpen = Test-WaOpen $url
+    $isRail = Test-IsRailway $url
+    if ($isOpen -and -not $isRail) { [void]$openRender.Add($url) }
+    elseif ($isOpen) { [void]$openOther.Add($url) }
+    elseif ($isRail) { [void]$closedRailway.Add($url) }
+    else { [void]$closedRender.Add($url) }
+  }
+  $ordered = @($openRender) + @($openOther) + @($closedRender) + @($closedRailway)
+  return @{ urls = $ordered; source = $source }
+}
+
+function Pick-OpenWaUrl([string[]]$urls) {
+  foreach ($url in $urls) {
+    if (Test-WaOpen $url) { return $url }
+  }
+  if ($urls -and $urls.Count -gt 0) { return $urls[0] }
+  return ""
 }
 
 # Trim log
@@ -74,8 +141,12 @@ if (-not $WA_TOKEN) {
 }
 
 if ($CheckEndpoint) {
-  $res = Resolve-WaUrl
-  Write-Output ("Resolved worker_url ({0}): {1}" -f $res.source, $res.url)
+  $res = Resolve-WaCandidates
+  $picked = Pick-OpenWaUrl $res.urls
+  Write-Output ("Resolved worker_url ({0}): {1}" -f $res.source, $picked)
+  if ($res.urls.Count -gt 1) {
+    Write-Output ("Fallbacks: {0}" -f ($res.urls -join ", "))
+  }
   exit 0
 }
 
@@ -146,41 +217,37 @@ $bodyJson = @{
 $bodyBytes = [System.Text.Encoding]::UTF8.GetBytes($bodyJson)
 
 $headers = @{ "Authorization" = "Bearer $WA_TOKEN"; "Content-Type" = "application/json; charset=utf-8" }
-$target  = Resolve-WaUrl
-$sent    = $false
+$resolved = Resolve-WaCandidates
+$candidates = @($resolved.urls)
+$sent = $false
+$tried = New-Object 'System.Collections.Generic.HashSet[string]'
 
-for ($attempt = 1; $attempt -le 2; $attempt++) {
+foreach ($candidate in $candidates) {
+  $url = Pick-OpenWaUrl @($candidates | Where-Object { -not $tried.Contains($_) })
+  if (-not $url -or $tried.Contains($url)) { break }
+  [void]$tried.Add($url)
   try {
-    $resp = Invoke-RestMethod -Uri ("{0}/send" -f $target.url) -Method POST -Headers $headers -Body $bodyBytes -TimeoutSec 20 -ErrorAction Stop
-    Write-Log ("Alert sent OK via {0} ({1}) - {2}" -f $target.url, $target.source, ($resp | ConvertTo-Json -Compress))
-    if ($Test) { Write-Output ("Alert sent OK via {0} ({1})" -f $target.url, $target.source) }
+    $resp = Invoke-RestMethod -Uri ("{0}/send" -f $url) -Method POST -Headers $headers -Body $bodyBytes -TimeoutSec 20 -ErrorAction Stop
+    Write-Log ("Alert sent OK via {0} ({1}) - {2}" -f $url, $resolved.source, ($resp | ConvertTo-Json -Compress))
+    if ($Test) { Write-Output ("Alert sent OK via {0} ({1})" -f $url, $resolved.source) }
     if (-not $Test) {
       @{ lastAlertAt = [DateTime]::UtcNow.ToString("o") } | ConvertTo-Json | Set-Content $stateFile -Encoding UTF8
     }
     $sent = $true
     break
   } catch {
-    Write-Log ("WARN: send attempt {0} via {1} failed: {2}" -f $attempt, $target.url, $_.Exception.Message)
-    if ($attempt -eq 1) {
-      # Worker may have just switched hosts; re-query portal once with the same client_ref.
-      $next = Resolve-WaUrl
-      if ($next.url -and $next.url -ne $target.url) {
-        $target = $next
-      } elseif ($target.source -eq "portal") {
-        $fallback = Normalize-Url $WA_URL
-        if ($fallback -and $fallback -ne $target.url) {
-          $target = @{ url = $fallback; source = "fallback" }
-        } else {
-          break
-        }
-      } else {
-        break
+    Write-Log ("WARN: send via {0} failed: {1}" -f $url, $_.Exception.Message)
+    # Refresh portal candidates once, then continue through Render A/B with the same client_ref.
+    if ($tried.Count -eq 1) {
+      $resolved = Resolve-WaCandidates
+      foreach ($extra in @($resolved.urls)) {
+        if (-not ($candidates -contains $extra)) { $candidates += $extra }
       }
     }
   }
 }
 
 if (-not $sent) {
-  Write-Log "ERROR: failed to send lock alert after retry"
+  Write-Log "ERROR: failed to send lock alert after Render A/B fallbacks"
   if ($Test) { exit 1 }
 }

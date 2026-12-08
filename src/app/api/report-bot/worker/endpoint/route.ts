@@ -1,12 +1,14 @@
 import { NextResponse } from "next/server";
-import { settingsForWorkerRequest } from "@/lib/report-bot/settings";
+import { reportBotDb, settingsForWorkerRequest } from "@/lib/report-bot/settings";
+import { workerEndpointPayload } from "@/lib/render-failover/known-bots";
 
 export const dynamic = "force-dynamic";
 
 /**
- * The URL of the Report Bot worker that is active right now. The worker moves between hosting
- * accounts (see docs/render-failover.md), so station scripts and the Chrome extension ask here
- * instead of keeping an address that goes stale. Same bearer token as the worker itself.
+ * Active Report Bot worker URL plus ordered Render A/B fallbacks.
+ * Station scripts and the Site Summary extension ask here so moving between
+ * Render accounts (see docs/render-failover.md) needs no local URL edits.
+ * Same bearer token as the worker itself.
  */
 export async function GET(request: Request) {
   let settings;
@@ -16,5 +18,27 @@ export async function GET(request: Request) {
     return NextResponse.json({ error: "Temporarily unavailable" }, { status: 503 });
   }
   if (!settings) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  return NextResponse.json({ worker_url: settings.worker_url }, { headers: { "cache-control": "no-store" } });
+
+  let activeProvider: string | null = null;
+  let publishedBotUrl: string | null = null;
+  try {
+    const { data } = await reportBotDb()
+      .from("render_failover_state")
+      .select("active_provider,endpoints")
+      .eq("id", 1)
+      .maybeSingle();
+    activeProvider = data?.active_provider ?? null;
+    const endpoints = data?.endpoints && typeof data.endpoints === "object" ? data.endpoints : {};
+    publishedBotUrl = typeof endpoints.bot_url === "string" ? endpoints.bot_url : null;
+  } catch {
+    // Fallbacks still work from the known A/B catalog when state is unreadable.
+  }
+
+  const payload = workerEndpointPayload({
+    workerUrl: settings.worker_url,
+    publishedBotUrl,
+    activeProvider,
+  });
+
+  return NextResponse.json(payload, { headers: { "cache-control": "no-store" } });
 }
