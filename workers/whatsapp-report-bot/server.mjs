@@ -3,7 +3,7 @@
 // It keeps nothing important on its own disk: the WhatsApp login and message records
 // live in the portal, so the worker can be redeployed or moved without re-linking.
 import http from "node:http";
-import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import pino from "pino";
@@ -139,6 +139,7 @@ function rememberOutbound(sent) {
   if (!id || !sent?.message) return;
   outboundMessages.set(id, sent.message);
   messageCache.set(id, sent);
+  scheduleOutboundPersist();
 }
 
 // Debounced chat persistence: a pending write per group, flushed within 2s of a change.
@@ -176,14 +177,11 @@ const GROUP_DELIVERY_TIMEOUT_MS = Math.max(SEND_ACK_TIMEOUT_MS, Number(process.e
  */
 const REQUIRE_GROUP_DELIVERY = /^(1|true|yes)$/i.test(String(process.env.REQUIRE_GROUP_DELIVERY || ""));
 /**
- * Hard cap for sock.sendMessage (hung companion / slow media upload).
- * Screenshots often need 20–40s on free Render; 20s caused Site Summary 504s.
+ * Hard cap for sock.sendMessage. Keep near the old fast sender (~12–25s) so a hung
+ * companion fails closed instead of blocking the Site Summary cycle for a minute.
  */
-const SEND_ACCEPT_TIMEOUT_MS = Math.max(5_000, Number(process.env.SEND_ACCEPT_TIMEOUT_MS || (REQUIRE_GROUP_DELIVERY ? 75_000 : 60_000)));
-/** Reuse announce/admin metadata briefly — groupMetadata on every image send stacked with upload and timed out. */
-const GROUP_META_TTL_MS = Math.max(30_000, Number(process.env.GROUP_META_TTL_MS || 180_000));
-const groupMetaCache = new Map(); // jid -> { at, metadata }
-/** One WhatsApp outbound at a time so a timed-out upload cannot starve the next Site Summary send. */
+const SEND_ACCEPT_TIMEOUT_MS = Math.max(5_000, Number(process.env.SEND_ACCEPT_TIMEOUT_MS || (REQUIRE_GROUP_DELIVERY ? 45_000 : 25_000)));
+/** One WhatsApp outbound at a time so a hung upload cannot starve the next Site Summary send. */
 let sendChain = Promise.resolve();
 function withSendLock(work) {
   const run = sendChain.then(() => work(), () => work());
@@ -193,13 +191,38 @@ function withSendLock(work) {
 const SERVER_ACK = proto.WebMessageInfo.Status.SERVER_ACK;
 const ERROR_STATUS = proto.WebMessageInfo.Status.ERROR;
 let config = normalizeConfig(null);
+const OUTBOUND_FILE = path.join(DATA_DIR, "outbound-messages.json");
+let outboundPersistTimer = null;
 
-async function groupMetadataCached(jid) {
-  const hit = groupMetaCache.get(jid);
-  if (hit && Date.now() - hit.at < GROUP_META_TTL_MS) return hit.metadata;
-  const metadata = await session.sock.groupMetadata(jid);
-  groupMetaCache.set(jid, { at: Date.now(), metadata });
-  return metadata;
+function scheduleOutboundPersist() {
+  if (outboundPersistTimer) clearTimeout(outboundPersistTimer);
+  outboundPersistTimer = setTimeout(async () => {
+    outboundPersistTimer = null;
+    try {
+      const rows = outboundMessages.entries().slice(-500).map(([id, message]) => ({ id, message }));
+      await mkdir(path.dirname(OUTBOUND_FILE), { recursive: true });
+      const temp = `${OUTBOUND_FILE}.${process.pid}.tmp`;
+      // BufferJSON keeps mediaKey bytes intact so getMessage retries can re-relay media.
+      await writeFile(temp, JSON.stringify(rows, BufferJSON.replacer));
+      await rename(temp, OUTBOUND_FILE);
+    } catch {
+      /* ignore persist failures */
+    }
+  }, 1500);
+}
+
+async function loadOutboundPersist() {
+  try {
+    const raw = await readFile(OUTBOUND_FILE, "utf8");
+    const rows = JSON.parse(raw, BufferJSON.reviver);
+    if (!Array.isArray(rows)) return;
+    for (const row of rows) {
+      if (row?.id && row?.message) outboundMessages.set(row.id, row.message);
+    }
+    logger.info({ count: outboundMessages.entries().length }, "loaded outbound message store for getMessage retries");
+  } catch {
+    /* first boot */
+  }
 }
 
 function noteMessageStatus(messageId, status) {
@@ -568,7 +591,6 @@ async function startSocket({ method, phone = null }) {
       session.reconnectFailures = 0;
       session.pairingPhone = null;
       session.connectedAt = Date.now();
-      groupMetaCache.clear();
       setState("open");
       sock.sendPresenceUpdate("available").catch(() => {});
       // Warm the companion after deploy/reconnect — cold sockets often need 30–50s on the first send.
@@ -760,43 +782,12 @@ async function sendToGroup(body) {
       if (!session.sock || session.state !== "open") throw Object.assign(new Error("WhatsApp is not connected."), { status: 503 });
       const isDirect = DIRECT_JID.test(body.to);
       if (!isDirect) {
+        // Membership comes from groupFetchAllParticipating — do NOT await groupMetadata here.
+        // War-room metadata was taking ~40–50s per send (Testing ~1.5s); that alone made
+        // Site Summary look broken vs the old fast monitor.
         if (!session.groups.has(body.to)) await refreshGroups();
-        let group = session.groups.get(body.to);
-        if (!group) throw Object.assign(new Error("The linked number is not a member of this group."), { status: 422 });
-        // Refresh metadata with a short TTL: fetching on every screenshot stacked with upload.
-        const metadata = await groupMetadataCached(body.to);
-        const mine = myIds(session.sock);
-        const member = metadata.participants?.some((participant) => participantIsMe(participant, mine));
-        // groupFetchAllParticipating already proved membership. After WhatsApp's LID
-        // migration, metadata rows often only expose @lid / Contact.jid while sock.user
-        // still looks like a PN — a false "not a member" here blocked every war-room send.
-        if (!member) {
-          logger.warn({
-            group: body.to,
-            mine: [...mine],
-            participantSample: (metadata.participants ?? []).slice(0, 5).map((participant) => ({
-              id: participant?.id ?? null,
-              lid: participant?.lid ?? null,
-              jid: participant?.jid ?? null,
-              phoneNumber: participant?.phoneNumber ?? null,
-              admin: participant?.admin ?? null
-            })),
-            addressingMode: metadata.addressingMode ?? null
-          }, "group metadata identity mismatch; trusting participating-groups membership");
-        }
-        group = {
-          subject: metadata.subject ?? group.subject ?? "",
-          size: Array.isArray(metadata.participants) ? metadata.participants.length : group.size,
-          announce: Boolean(metadata.announce)
-        };
-        session.groups.set(body.to, group);
-        if (group.announce) {
-          const admin = metadata.participants?.some((participant) => participant.admin && participantIsMe(participant, mine));
-          // Only enforce announce when we can positively identify this account in the roster.
-          // If identity matching failed above, WhatsApp itself will reject a non-admin send.
-          if (member && !admin) {
-            throw Object.assign(new Error("Only admins can send messages in this group. Make the bot number an admin."), { status: 422 });
-          }
+        if (!session.groups.has(body.to)) {
+          throw Object.assign(new Error("The linked number is not a member of this group."), { status: 422 });
         }
       }
       const quotedId = body.quoted?.id && typeof body.quoted.id === "string" ? body.quoted.id : null;
@@ -865,11 +856,11 @@ async function sendToGroup(body) {
         if (acceptError?.status !== 504) throw acceptError;
         // Do not open a second sendMessage (that double-posts). Give the in-flight upload
         // more time — cold sockets after deploy often finish just after the first cap.
-        logger.warn({ client_ref: body.client_ref, to: body.to, graceMs: 30_000 }, "accept timeout; waiting on in-flight send");
+        logger.warn({ client_ref: body.client_ref, to: body.to, graceMs: 10_000 }, "accept timeout; waiting on in-flight send");
         try {
           sent = await Promise.race([
             sendPromise,
-            new Promise((_, reject) => setTimeout(() => reject(acceptError), 30_000))
+            new Promise((_, reject) => setTimeout(() => reject(acceptError), 10_000))
           ]);
         } catch (graceError) {
           rememberLateAccept(sendPromise);
@@ -1199,6 +1190,7 @@ async function main() {
   await queue.init();
   config = normalizeConfig(await readJson(CONFIG_FILE, null));
   await loadPersistedChats();
+  await loadOutboundPersist();
   sentRefs = new Lru(1000);
   for (const [key, value] of await readJson(SENT_FILE, [])) {
     // Ignore incomplete claims — only completed sends (with ids) are idempotent.
