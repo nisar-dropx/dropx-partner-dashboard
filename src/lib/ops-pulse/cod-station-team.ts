@@ -3,7 +3,7 @@ import { supabaseAdmin } from '@/lib/supabase-admin';
 import { readAllRows } from '@/lib/supabase-pagination';
 import { loadPeopleOperationalHierarchy } from '@/lib/people-operational-hierarchy';
 import { codStatusToday } from './cod-status';
-import { isDirectoryAssignmentInScope, teamShift, type CodTeamPerson, type TeamRosterRow } from './cod-station-team-core';
+import { isDirectoryAssignmentInScope, isEmployedOnDate, teamShift, type CodTeamPerson, type TeamRosterRow } from './cod-station-team-core';
 import { isRosterPlanActiveOn } from '@/lib/roster-plan-preference';
 
 /** Contact-only projection from active People engagements and current assignments. */
@@ -42,14 +42,23 @@ export async function loadCodTeamDirectory(companyId:string, locationIds:string[
   const contacts=await Promise.all(['employee','contractor'].map(async type=>{
     const ids=candidates.filter(p=>p.workerType===type).map(p=>p.workerId);
     if(!ids.length) return {data:[],error:null};
-    return readAllRows(db.from(type==='employee'?'employees':'contractors').select('id,mobile,mobile_country_code').eq('company_id',companyId).eq('is_active',true).is('deleted_at',null).not('people_lifecycle_status','in','("offboarding","offboarded")').in('id',ids).order('id'));
+    return readAllRows(db.from(type==='employee'?'employees':'contractors')
+      .select('id,mobile,mobile_country_code,last_working_date')
+      .eq('company_id',companyId)
+      .eq('is_active',true)
+      .is('deleted_at',null)
+      .not('people_lifecycle_status','in','("offboarding","offboarded")')
+      .or(`last_working_date.is.null,last_working_date.gte.${asOf}`)
+      .in('id',ids)
+      .order('id'));
   }));
   for(const result of contacts) if(result.error) throw Error(result.error.message);
-  const contactById=new Map<string,{mobile?:string|null;mobile_country_code?:string|null}>(contacts.flatMap((result,index)=>(result.data??[]).map(row=>[`${index===0?'employee':'contractor'}:${row.id}`,row] as const)));
+  const contactById=new Map<string,{mobile?:string|null;mobile_country_code?:string|null;last_working_date?:string|null}>(contacts.flatMap((result,index)=>(result.data??[]).map(row=>[`${index===0?'employee':'contractor'}:${row.id}`,row] as const)));
   const distinct=new Set<string>();
   return candidates.flatMap((person):CodTeamPerson[]=>{
     const contact=contactById.get(`${person.workerType}:${person.workerId}`);
     if(!contact || distinct.has(person.personId)) return [];
+    if(!isEmployedOnDate(contact, asOf)) return [];
     distinct.add(person.personId);
     const phone=String(contact.mobile || '').trim();
     const country=String(contact.mobile_country_code || '').replace(/\D/g,'');

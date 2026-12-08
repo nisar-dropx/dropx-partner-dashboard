@@ -7,6 +7,13 @@ export function isDirectoryAssignmentInScope(locationId:string|null,personId:str
 export function isStationLead(person:Pick<CodTeamPerson,'roleCode'|'role'>) {
   return ['TL','ATL','STM'].includes(person.roleCode.toUpperCase()) || /\b(team lead(?:er)?|station manager|hub incharge)\b/i.test(person.role);
 }
+
+/** WhatsApp / COD mentions must not tag people whose last working day is already past. */
+export function isEmployedOnDate(record: { last_working_date?: string | null }, asOf: string) {
+  const last = String(record.last_working_date ?? "").trim();
+  if (!last) return true;
+  return last >= asOf;
+}
 export type TeamRosterRow = {worker_id:string;worker_type:string;roster_date:string;day_type:string;plan:RosterPlanPreference;shift:{name:string;start_time:string;end_time:string}|null};
 export function teamShift(person:Pick<CodTeamPerson,'workerId'|'workerType'>,rows:TeamRosterRow[],asOf:string) {
   const weekday=(day:string)=>new Date(day+'T00:00:00Z').getUTCDay();

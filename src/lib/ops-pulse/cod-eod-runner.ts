@@ -24,6 +24,7 @@ import {
   resolveEodAlertTarget,
 } from "@/lib/ops-pulse/cod-eod-alerts-format";
 import { eodAlertSendBody } from "@/lib/ops-pulse/cod-eod-alert-images";
+import { resolveTeamLeaderMentionNumbers } from "@/lib/report-bot/lm-dispatch-mentions";
 import type { RtsRow } from "@/lib/ops-pulse/rts-report";
 
 type StationGroup = {
@@ -31,7 +32,6 @@ type StationGroup = {
   stationCode: string;
   companyId: string;
   waGroupId: string;
-  tlJid: string | null;
   driverReconDueTime: string | null;
 };
 
@@ -56,13 +56,12 @@ async function loadWarRoomStations() {
   const locationIds = groups.map((g) => g.location_id as string);
   const { data: stationRows, error: locErr } = await admin
     .from("stations")
-    .select("id,company_id,station_code,station_manager_email")
+    .select("id,company_id,station_code")
     .in("id", locationIds)
     .limit(80);
   if (locErr) throw new Error(locErr.message);
   if (!stationRows?.length) return [] as StationGroup[];
 
-  const companyIds = [...new Set(stationRows.map((s) => s.company_id as string))];
   const { data: settings } = await admin
     .from("cod_station_settings")
     .select("location_id,driver_recon_due_time")
@@ -73,33 +72,27 @@ async function loadWarRoomStations() {
   );
 
   const stations: StationGroup[] = [];
-  for (const companyId of companyIds) {
-    const companyStations = stationRows.filter((s) => s.company_id === companyId);
-    const tlEmails = [...new Set(companyStations.map((s) => s.station_manager_email as string | null).filter(Boolean))] as string[];
-    const { data: profileRows } = tlEmails.length
-      ? await admin.from("profiles").select("email,mobile,mobile_country_code").eq("company_id", companyId).in("email", tlEmails)
-      : { data: [] as Array<{ email: string; mobile: string | null; mobile_country_code: string | null }> };
-    const profileByEmail = new Map((profileRows ?? []).map((p) => [p.email as string, p]));
-
-    for (const station of companyStations) {
-      const group = groups.find((g) => g.location_id === station.id && g.wa_group_id);
-      if (!group) continue;
-      const tlEmail = (station.station_manager_email as string | null) ?? null;
-      const tlProfile = tlEmail ? profileByEmail.get(tlEmail) : null;
-      const tlJid = tlProfile?.mobile && tlProfile?.mobile_country_code
-        ? `${tlProfile.mobile_country_code}${tlProfile.mobile}@s.whatsapp.net`
-        : null;
-      stations.push({
-        locationId: station.id as string,
-        stationCode: station.station_code as string,
-        companyId,
-        waGroupId: group.wa_group_id as string,
-        tlJid,
-        driverReconDueTime: dueByLocation.get(station.id as string) ?? "21:00",
-      });
-    }
+  for (const station of stationRows) {
+    const group = groups.find((g) => g.location_id === station.id && g.wa_group_id);
+    if (!group) continue;
+    stations.push({
+      locationId: station.id as string,
+      stationCode: station.station_code as string,
+      companyId: station.company_id as string,
+      waGroupId: group.wa_group_id as string,
+      driverReconDueTime: dueByLocation.get(station.id as string) ?? "21:00",
+    });
   }
   return stations;
+}
+
+/** Active station TLs only — People assignment + last working day must still cover today. */
+async function resolveActiveTlMentions(companyId: string, locationId: string, stationCode: string, day: string) {
+  const numbers = await resolveTeamLeaderMentionNumbers(companyId, [{ id: locationId, station_code: stationCode }], day);
+  return {
+    jids: numbers.map((number) => `${number}@s.whatsapp.net`),
+    tokens: numbers.map((number) => `@${number}`),
+  };
 }
 
 async function loadStoredState(companyId: string, locationId: string, businessDate: string) {
@@ -340,6 +333,7 @@ export async function runCodEodReconciliation(params: {
       }
 
       if (evaluation.incompleteDue.length) {
+        const tl = await resolveActiveTlMentions(station.companyId, station.locationId, station.stationCode, businessDate);
         const message = formatIncompleteEntryAlert({
           stationCode: station.stationCode,
           businessDate,
@@ -351,11 +345,13 @@ export async function runCodEodReconciliation(params: {
             routeCompletedAt: row.routeCompletedAt,
           })),
         });
+        if (tl.tokens.length) message.caption = `${message.caption}\n${tl.tokens.join(" ")}`;
         const body = await eodAlertSendBody(message, params.testMode);
         await sendWhatsApp({
           companyId: station.companyId,
           to: target,
           clientRef: `eod-inc-${station.stationCode}-${businessDate.replace(/-/g, "")}-${now.getUTCHours()}${String(now.getUTCMinutes()).padStart(2, "0")}${params.testMode ? "-t" : ""}`,
+          mentions: tl.jids.length ? tl.jids : undefined,
           ...body,
         });
         summary.sent += 1;
@@ -382,7 +378,8 @@ export async function runCodEodReconciliation(params: {
       }
 
       if (evaluation.missing.due && evaluation.missing.rows.length) {
-        const mentionToken = station.tlJid ? `@${station.tlJid.replace("@s.whatsapp.net", "")}` : "@TL";
+        const tl = await resolveActiveTlMentions(station.companyId, station.locationId, station.stationCode, businessDate);
+        const mentionToken = tl.tokens.length ? tl.tokens.join(" ") : "@TL";
         const message = formatMissingSccAlert({
           stationCode: station.stationCode,
           businessDate,
@@ -394,7 +391,7 @@ export async function runCodEodReconciliation(params: {
           companyId: station.companyId,
           to: target,
           clientRef: `eod-scc-${station.stationCode}-${businessDate.replace(/-/g, "")}${params.testMode ? "-t" : ""}`,
-          mentions: station.tlJid ? [station.tlJid] : undefined,
+          mentions: tl.jids.length ? tl.jids : undefined,
           ...body,
         });
         summary.sent += 1;

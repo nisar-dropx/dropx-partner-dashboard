@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {teamShift,isStationLead,isDirectoryAssignmentInScope} from './cod-station-team-core.ts';
+import {teamShift,isStationLead,isDirectoryAssignmentInScope,isEmployedOnDate} from './cod-station-team-core.ts';
 
 test('directory role filters never widen the configured station boundary',()=>{
   assert.equal(isDirectoryAssignmentInScope('station-a','person-a',['station-a'],[]),true);
@@ -31,4 +31,12 @@ test('station lead includes TL and station managers but not support staff or clu
  assert.equal(isStationLead({roleCode:'',role:'Team Leader'}),true);
  assert.equal(isStationLead({roleCode:'SSA',role:'Station Support Associate'}),false);
  assert.equal(isStationLead({roleCode:'CLM',role:'Cluster Manager'}),false);
+});
+
+test('last working day must still cover the as-of date before tagging', () => {
+  assert.equal(isEmployedOnDate({ last_working_date: null }, '2026-12-08'), true);
+  assert.equal(isEmployedOnDate({ last_working_date: '' }, '2026-12-08'), true);
+  assert.equal(isEmployedOnDate({ last_working_date: '2026-12-08' }, '2026-12-08'), true);
+  assert.equal(isEmployedOnDate({ last_working_date: '2026-12-09' }, '2026-12-08'), true);
+  assert.equal(isEmployedOnDate({ last_working_date: '2026-12-07' }, '2026-12-08'), false);
 });
