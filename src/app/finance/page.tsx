@@ -123,6 +123,8 @@ export default async function FinanceDashboardPage() {
       />
 
       {hasPermission(authorization, "finance_pnl", "access") && <section className="finance-home-feature"><div><span className="finance-kicker">THE BIG PICTURE</span><h2>Know what drives your profit.</h2><p>Explore revenue, costs and margin. From the whole business to every station.</p></div><Link prefetch={false} href="/finance/business?tab=pnl">Explore live P&L →</Link></section>}
+      {hasPermission(authorization, "payment_reports", "access") ? <nav aria-label="Finance views" style={{display:"flex",gap:12,marginBottom:18}}><Link className="button" aria-current="page" href="/finance">Dashboard</Link><Link className="button secondary" href="/payments/absence-exceptions">Exceptions</Link></nav> : null}
+
       {loadError ? <section className="panel message-panel error"><div className="panel-body"><strong>Unable to load Finance data</strong><p className="subtle">{loadError}</p></div></section> : <>
 
       <section className="summary-grid">

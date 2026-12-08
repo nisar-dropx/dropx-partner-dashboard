@@ -1,0 +1,98 @@
+process.on('uncaughtException', e => { console.error(e.message, e.where ?? '', e.internalQuery ?? ''); process.exit(1); });
+import { PGlite } from '@electric-sql/pglite';
+import { readFileSync } from 'node:fs';
+import assert from 'node:assert/strict';
+const db=new PGlite();
+await db.exec(`
+create role anon; create role authenticated; create role service_role bypassrls;
+create table companies(id uuid primary key);
+create table payment_heads(id uuid primary key,company_id uuid,code text);
+create table stations(id uuid primary key,company_id uuid,station_code text,is_active boolean default true,unique(company_id,id));
+create table designations(id uuid primary key,company_id uuid,code text);
+create table workforce(id uuid primary key,company_id uuid,full_name text,dropx_id text,designation_id uuid,location_id uuid,deleted_at timestamptz,is_active boolean,date_of_join date,last_working_date date,biometric_id text,source_profile_id uuid,unique(company_id,id));
+create table fleet_vehicles(id uuid primary key,company_id uuid,vehicle_no text,station_code text,status text);
+create table payment_requests(id uuid primary key,company_id uuid,payment_head_id uuid,location_id uuid,location_code text,details jsonb,status text,request_no text,updated_by uuid,requested_by uuid);
+create table workforce_payment_allocations(company_id uuid,workforce_id uuid,station_id uuid,status text,effective_from date,effective_to date);
+create table field_executive_provider_mappings(company_id uuid,workforce_id uuid,contractor_id uuid,employee_id uuid,field_executive_id uuid,station_id uuid,status text,effective_from date,effective_to date,provider_id uuid,provider_member_id text);
+create table attendance_daily(id uuid primary key default gen_random_uuid(),company_id uuid,enrolment_id text,punch_date date,workforce_id uuid,employee_id uuid,contractor_id uuid,field_executive_id uuid,in_time timestamptz,out_time timestamptz,work_minutes int,punch_count int,status text,remark text,worker_type text,worker_name text,location_id uuid,station_code text,updated_at timestamptz,unique(enrolment_id,punch_date));
+create table workforce_payout_attendance_overrides(company_id uuid,workforce_id uuid,work_date date,work_day_units numeric);
+create table workforce_payout_attendance_values(company_id uuid,workforce_id uuid,effective_from date,effective_to date,quantity numeric);
+create table cps_shipment_daily(company_id uuid,work_date date,provider_employee_id text,station_code text,client text,total_activity int,total_delivery int,c_return int);
+create table providers(id uuid primary key,company_id uuid,code text,name text);
+create table workforce_payout_payment_items(company_id uuid,workforce_id uuid,period_start date,period_end date,status text);
+create table workforce_payout_effective_paid_allocations(company_id uuid,credited_workforce_id uuid,period_start date,period_end date);
+create table workforce_payroll_runs(id uuid primary key,company_id uuid,status text,period_start date,period_end date);
+create table workforce_payroll_items(company_id uuid,payroll_run_id uuid,workforce_id uuid,status text);
+create table workforce_payout_publications(company_id uuid,workforce_id uuid,station_id uuid,period_start date,period_end date);
+create table test_revisions(company_id uuid,day date);
+create table test_refreshes(company_id uuid,workforce_id uuid,station_id uuid);
+create function lock_workforce_payment_allocation_company(uuid) returns void language sql as 'select';
+create function workforce_bump_payout_period_dependency_revision(uuid,date) returns void language sql as 'insert into public.test_revisions values ($1,$2)';
+create function enqueue_workforce_payout_dependency_refresh(uuid,uuid,uuid,date,date,uuid) returns void language sql as 'insert into public.test_refreshes values ($1,$2,$3)';
+`);
+const id=n=>`00000000-0000-0000-0000-${String(n).padStart(12,'0')}`;
+const C=id(1),S=id(2),H=id(3),W=id(4),D=id(5),V=id(6),R=id(7),W2=id(8),D2=id(9),W3=id(10),D3=id(11);
+await db.exec(`insert into companies values('${C}');insert into stations(id,company_id,station_code) values('${S}','${C}','TEST');insert into payment_heads values('${H}','${C}','ADHOC_DRIVER');
+insert into designations values('${D}','${C}','DR'),('${D2}','${C}','DCD'),('${D3}','${C}','ODCD');
+insert into workforce(id,company_id,full_name,dropx_id,designation_id,location_id,is_active) values('${W}','${C}','Test Driver','TEST1','${D}','${S}',true),('${W2}','${C}','Test DCD','TEST2','${D2}','${S}',true),('${W3}','${C}','Test ODCD','TEST3','${D3}','${S}',true);
+insert into fleet_vehicles values('${V}','${C}','TEST-VAN','TEST','under_service');`);
+await db.exec("alter table field_executive_provider_mappings add column pay_type text default 'PER_PACKET';");
+const migration=readFileSync(new URL('../supabase/migrations/20261104080244_adhoc_driver_reasons_and_absence.sql',import.meta.url),'utf8');
+await db.exec(migration);await db.exec(migration);
+// Exercise the currently deployed vehicle-service version as well as the original.
+const vehicleMigration=readFileSync(new URL('../supabase/migrations/20261203101214_adhoc_vehicle_service_episode.sql',import.meta.url),'utf8');
+const guardStart=vehicleMigration.indexOf('create or replace function public.payment_adhoc_driver_guard()');
+assert.ok(guardStart>=0);
+await db.exec(vehicleMigration.slice(guardStart,vehicleMigration.indexOf('$$;',guardStart)+3));
+const day=(await db.query(`select (now() at time zone 'Asia/Kolkata')::date::text as day`)).rows[0].day;
+const home=id(60), actor=id(61), r2=id(62);
+await db.exec(`insert into stations(id,company_id,station_code) values('${home}','${C}','HOME');
+ update workforce set location_id='${home}' where id in ('${W}','${W2}');
+ insert into field_executive_provider_mappings(company_id,workforce_id,station_id,status,effective_from,pay_type)
+ values('${C}','${W}','${S}','active','${day}','NIL'),('${C}','${W2}','${S}','active','${day}','NIL');`);
+const insert=async(worker,rid,key)=>db.query(`insert into payment_requests(id,company_id,payment_head_id,location_id,location_code,details,status,request_no)
+ values($1,$2,$3,$4,'TEST',$5,'pending',$6)`,[rid,C,H,S,JSON.stringify({adhoc_driver:{reason_key:key,work_date:day,workforce_id:worker}}),'REQ-'+rid.slice(-3)]);
+await insert(W,R,'driver_leave');await insert(W2,r2,'dcd_leave');
+await db.exec(`update payment_requests set status='processed';
+ update attendance_daily set status='P',in_time=now(),punch_count=1 where workforce_id='${W}';
+ insert into workforce_payout_publications values('${C}','${W}','${home}','${day}','${day}');`);
+const fix=readFileSync(new URL('../supabase/migrations/20261208080723_adhoc_driver_nil_station_absence.sql',import.meta.url),'utf8');
+await db.exec(fix);await db.exec(fix);
+
+await db.exec('alter table payment_requests add column amount numeric,add column amount_requested numeric,add column bank_status text,add column remarks text;');
+const queue=readFileSync(new URL('../supabase/migrations/20261208082418_finance_driver_absence_exceptions.sql',import.meta.url),'utf8');
+await db.exec(queue); await db.exec(queue);
+const snapshot=async(rid=R)=>(await db.query('select driver_absence_exception_snapshot($1,$2) data',[C,rid])).rows[0].data;
+const review=async(decision,apply=false,token=null,rid=R)=>db.query('select review_driver_absence_exception($1,$2,$3,$4,$5,$6,$7,$8) data',[C,rid,actor,token??(await snapshot(rid)).fingerprint,decision,'Station verified selected person is incorrect','Station manager - verified today',apply]);
+let s=await snapshot(); assert.equal(s.station_eligible,false);assert.equal(s.active,true);
+const original=(await db.query('select details,status from payment_requests order by id')).rows;
+await review('awaiting'); assert.equal((await snapshot()).review,null,'Preview has no review writes');
+const oldToken=s.fingerprint; await review('awaiting',true);
+s=await snapshot();assert.equal(s.review.decision,'awaiting');assert.notEqual(s.fingerprint,oldToken);
+await assert.rejects(review('retain',true,oldToken),/Evidence changed/);
+await review('retain',true);assert.equal((await snapshot()).review.decision,'retain');assert.equal((await snapshot()).active,true);
+await db.exec("update payment_requests set remarks='New evidence in remarks' where id='"+R+"'");
+assert.equal((await snapshot()).review,null,'Changed evidence reopens prior resolution');
+await review('reopen',true);assert.equal((await snapshot()).review.decision,'reopen');
+for(const status of ['pending','processing','paid']){
+ await db.exec(`insert into workforce_payout_payment_items values('${C}','${W}','${day}','${day}','${status}')`);
+ assert.equal((await snapshot()).pay_locked,true);await assert.rejects(review('revoke',true),/payment has started/);
+ await db.exec('delete from workforce_payout_payment_items');
+}
+await review('revoke',true);
+s=await snapshot();assert.equal(s.active,false);assert.equal(s.review.decision,'revoke');
+assert.ok(s.history.some(e=>e.event==='absence:finance_revoked'));
+await assert.rejects(review('revoke',true),/already been removed/);
+const at=(await db.query(`select status,punch_count,remark from attendance_daily where workforce_id='${W}'`)).rows[0];
+assert.equal(at.status,'P');assert.equal(at.punch_count,1);assert.equal(at.remark,null);
+assert.deepEqual((await db.query('select details,status from payment_requests order by id')).rows,original,'Replacement payments and source selections untouched');
+await db.exec(`update payment_requests set updated_by='${actor}' where id='${R}'`);assert.equal((await snapshot()).active,false);
+await review('revoke',true,null,r2);assert.equal((await db.query(`select count(*)::int n from attendance_daily where workforce_id='${W2}'`)).rows[0].n,0);
+assert.equal((await db.query('select * from list_driver_absence_exceptions($1,$2,0)',[C,[home]])).rows.length,0,'Location scope excludes other request stations');
+assert.equal((await db.query('select * from list_driver_absence_exceptions($1,$2,0)',[C,[S]])).rows.length,2,'Resolved cases remain visible');
+// A valid home-station mapping does not prevent a confirmed mistaken-person repair.
+const r3=id(110);await insert(W3,r3,'dcd_leave');await db.exec(`update payment_requests set status='processed' where id='${r3}'`);
+assert.equal((await snapshot(r3)).station_eligible,true);await review('revoke',true,null,r3);assert.equal((await snapshot(r3)).active,false);
+await db.exec('set role authenticated');await assert.rejects(snapshot(),/permission denied/);await assert.rejects(review('awaiting',true,oldToken),/permission denied/);await db.exec('reset role');
+console.log('PASS Finance exceptions: repeat migration, preview, confirmation, stale decisions, evidence changes, payment locks, retained punches, synthetic absence removal, immutable paid requests, scoped history and private RPCs');
+await db.close();

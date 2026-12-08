@@ -193,3 +193,24 @@ Release branch: `fix/finance-adhoc-review-20261207`, based on the live Finance r
 Finance has a filtered ad hoc payout review register, blank-decision Excel upload/download, and payment tracking with current DA treatment. Only active Finance Accounts/Finance Manager memberships and the company owner allowlisted in the access helper may change treatment. Other viewers are read-only. Decisions are previewed, explicitly confirmed and audited; payment-processing, mapping locks and settled payroll block changes. The shared database migration `20261207084255_finance_adhoc_payout_review.sql` was applied from main. The existing expense/bank record and original delivery choice are preserved.
 
 The Finance payout reader respects the finance override, full-day versus base-only treatment, linked station snapshots, and independent replacement-driver/Worked ID absences. Existing Finance P&L, treasury and payroll screens are retained. `test:adhoc-finance-review` verifies these semantics and is part of the release gate.
+
+## Driver absence exceptions
+
+The dashboard's Exceptions view (`/payments/absence-exceptions`) reads current
+replacement-driver absences, dated mappings, actual attendance and provider activity.
+Open cases default to all months; region, cluster, station, work month, DA and reason
+filters share the complete scoped dataset. Text mismatches and provider activity are
+review signals, never proof of who worked. No automated absence correction occurs.
+
+Apply `20261208080723_adhoc_driver_nil_station_absence.sql` and
+`20261208082418_finance_driver_absence_exceptions.sql` before deploying the viewer.
+They are already installed on the shared database. The service-only writer uses the
+existing absence ledger, preserves the paid replacement request, checks changed
+evidence and payment locks, and queues normal unpaid-payout refresh after a confirmed
+removal. Retain/remove requires a named station confirmation and a reason; previews
+write nothing. Finance Accounts, Finance Manager and the explicit owner must have
+access to every affected station. An unresolved identity needs station confirmation,
+not a guessed replacement person. Reviewed cases reopen when relevant evidence changes.
+
+Tests: `pnpm run test:finance-driver-exceptions` (real PGlite transitions, repeat
+migration, scoped APIs, stale previews, locks, punches and dependent filters).
