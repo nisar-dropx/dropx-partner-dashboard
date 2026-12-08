@@ -463,6 +463,7 @@ function closeSocket(graceful = false) {
 }
 
 let groupsRefresh = null;
+const groupMetaInflight = new Map(); // jid -> Promise
 async function refreshGroups() {
   if (!session.sock || session.state !== "open") return [];
   // Deduplicate — parallel groupFetchAllParticipating calls wedge the companion.
@@ -470,35 +471,21 @@ async function refreshGroups() {
   groupsRefresh = (async () => {
     const all = await session.sock.groupFetchAllParticipating();
     session.groups.clear();
-    session.groupMetadata.clear();
+    // Keep prior metadata cache entries that still participate (avoid re-IQ on every refresh).
+    const nextMeta = new Map();
     let withParticipants = 0;
     for (const group of Object.values(all)) {
-      // Keep the full object for makeWASocket({ cachedGroupMetadata }) — without it Baileys
-      // fetches groupMetadata on every sendMessage (~40–90s on large war rooms).
-      session.groupMetadata.set(group.id, group);
-      const size = Array.isArray(group.participants) ? group.participants.length : 0;
+      const prev = session.groupMetadata.get(group.id);
+      const use = (Array.isArray(group.participants) && group.participants.length > 0)
+        ? group
+        : (prev && Array.isArray(prev.participants) && prev.participants.length > 0 ? prev : group);
+      nextMeta.set(group.id, use);
+      const size = Array.isArray(use.participants) ? use.participants.length : 0;
       if (size > 0) withParticipants += 1;
-      session.groups.set(group.id, { subject: group.subject ?? "", size, announce: Boolean(group.announce) });
+      session.groups.set(group.id, { subject: use.subject ?? "", size, announce: Boolean(use.announce) });
     }
-    // groupFetchAllParticipating sometimes omits participants — Baileys then ignores the
-    // cache and IQs groupMetadata on every send. Warm enabled groups once up front.
-    for (const jid of config.groups) {
-      if (!GROUP_JID.test(jid) || !session.groups.has(jid)) continue;
-      const hit = session.groupMetadata.get(jid);
-      if (hit && Array.isArray(hit.participants) && hit.participants.length > 0) continue;
-      try {
-        const meta = await session.sock.groupMetadata(jid);
-        session.groupMetadata.set(jid, meta);
-        session.groups.set(jid, {
-          subject: meta.subject ?? session.groups.get(jid)?.subject ?? "",
-          size: Array.isArray(meta.participants) ? meta.participants.length : 0,
-          announce: Boolean(meta.announce)
-        });
-        withParticipants += 1;
-      } catch (error) {
-        logger.warn({ jid, err: error?.message || String(error) }, "could not warm group metadata for send cache");
-      }
-    }
+    session.groupMetadata.clear();
+    for (const [id, meta] of nextMeta) session.groupMetadata.set(id, meta);
     logger.info({ groups: session.groups.size, withParticipants }, "refreshed participating groups for send cache");
     return [...session.groups.entries()].map(([id, group]) => ({ id, ...group }));
   })();
@@ -506,6 +493,31 @@ async function refreshGroups() {
     return await groupsRefresh;
   } finally {
     groupsRefresh = null;
+  }
+}
+
+/** One groupMetadata IQ per jid, cached — Baileys needs participants[] or it re-fetches every send. */
+async function ensureGroupSendCache(jid) {
+  const hit = session.groupMetadata.get(jid);
+  if (hit && Array.isArray(hit.participants) && hit.participants.length > 0) return hit;
+  if (!session.sock || session.state !== "open") return null;
+  const existing = groupMetaInflight.get(jid);
+  if (existing) return existing;
+  const pending = (async () => {
+    const meta = await session.sock.groupMetadata(jid);
+    session.groupMetadata.set(jid, meta);
+    session.groups.set(jid, {
+      subject: meta.subject ?? session.groups.get(jid)?.subject ?? "",
+      size: Array.isArray(meta.participants) ? meta.participants.length : 0,
+      announce: Boolean(meta.announce)
+    });
+    return meta;
+  })();
+  groupMetaInflight.set(jid, pending);
+  try {
+    return await pending;
+  } finally {
+    groupMetaInflight.delete(jid);
   }
 }
 
@@ -854,11 +866,15 @@ async function sendToGroup(body) {
       if (!session.sock || session.state !== "open") throw Object.assign(new Error("WhatsApp is not connected."), { status: 503 });
       const isDirect = DIRECT_JID.test(body.to);
       if (!isDirect) {
-        // Membership + Baileys cachedGroupMetadata come from groupFetchAllParticipating.
-        // Never await sock.groupMetadata here — that alone was ~40–90s on war rooms.
-        if (!session.groups.has(body.to) || !session.groupMetadata.has(body.to)) await refreshGroups();
+        // Membership from participating list; participants[] cached per jid for Baileys.
+        if (!session.groups.has(body.to)) await refreshGroups();
         if (!session.groups.has(body.to)) {
           throw Object.assign(new Error("The linked number is not a member of this group."), { status: 422 });
+        }
+        try {
+          await ensureGroupSendCache(body.to);
+        } catch (error) {
+          logger.warn({ to: body.to, err: error?.message || String(error) }, "group metadata cache warm failed; send may be slow");
         }
       }
       const quotedId = body.quoted?.id && typeof body.quoted.id === "string" ? body.quoted.id : null;
