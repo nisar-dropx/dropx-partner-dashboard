@@ -488,7 +488,7 @@ export function WorkforcePayoutManualEditor({
                             >
                               {selectedRows.map((row) => {
                                 const key = workforcePayoutManualSelectionKey(row);
-                                return <option key={key} value={key}>{row.dropxId} · {row.name} · {row.location}</option>;
+                                return <option key={key} value={key}>{row.location} · {row.dropxId} · {row.name}</option>;
                               })}
                             </select>
                             {lineIssues.length ? <small role="alert">{lineIssues.join(" ")}</small> : <small>{line.location || "Database location"}</small>}

@@ -417,19 +417,9 @@ async function appendDatabaseIssues(
   }));
   for (const row of rows) {
     if (row.inputType === "ATTENDANCE") {
-      const exactAttendanceValue = existingAttendanceValues.find((item) =>
-        item.workforceId === row.workforceId
-        && item.effectiveFrom === row.effectiveFrom
-        && item.effectiveTo === row.effectiveTo);
-      if (exactAttendanceValue && exactAttendanceValue.stationId !== row.locationId) {
-        issues.push({
-          rowNumber: row.rowNumber,
-          dropxId: row.dropxId,
-          message: "This exact attendance period already belongs to another location. Clear it from that location first."
-        });
-      }
       const partialAttendanceValue = existingAttendanceValues.find((item) =>
         item.workforceId === row.workforceId
+        && item.stationId === row.locationId
         && item.effectiveFrom <= row.effectiveTo
         && item.effectiveTo >= row.effectiveFrom
         && (item.effectiveFrom !== row.effectiveFrom || item.effectiveTo !== row.effectiveTo));
@@ -438,18 +428,6 @@ async function appendDatabaseIssues(
           rowNumber: row.rowNumber,
           dropxId: row.dropxId,
           message: `This attendance range partially overlaps the stored ${partialAttendanceValue.effectiveFrom} to ${partialAttendanceValue.effectiveTo} ${partialAttendanceValue.attendanceBasis} value. Split the row or clear the existing exact period first.`
-        });
-      }
-      const conflictingAttendance = existingAttendance.find((item) =>
-        item.workforceId === row.workforceId
-        && item.workDate >= row.effectiveFrom
-        && item.workDate <= row.effectiveTo
-        && item.stationId !== row.locationId);
-      if (conflictingAttendance) {
-        issues.push({
-          rowNumber: row.rowNumber,
-          dropxId: row.dropxId,
-          message: `Attendance on ${conflictingAttendance.workDate} within this effective period already belongs to another location. Clear it from that location first.`
         });
       }
       continue;

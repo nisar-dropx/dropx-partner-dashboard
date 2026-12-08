@@ -250,12 +250,11 @@ test("the bulk route validates attendance ranges and preserves FIELD_CODE/VALUE 
   assert.match(source, /effectiveDate: row\.effectiveDate \|\| row\.effectiveFrom/);
   assert.match(source, /text_value: row\.inputType === "ATTENDANCE" \? null : row\.textValue/);
   assert.match(source, /work_minutes: row\.inputType === "ATTENDANCE" \? null : row\.workMinutes/);
-  assert.match(source, /item\.workDate >= row\.effectiveFrom/);
-  assert.match(source, /item\.workDate <= row\.effectiveTo/);
   assert.match(source, /\.from\("workforce_payout_attendance_values"\)/);
   assert.match(source, /item\.effectiveFrom <= row\.effectiveTo/);
   assert.match(source, /item\.effectiveTo >= row\.effectiveFrom/);
-  assert.match(source, /This exact attendance period already belongs to another location/);
+  assert.match(source, /item\.stationId === row\.locationId/);
+  assert.doesNotMatch(source, /This exact attendance period already belongs to another location/);
   assert.match(source, /This attendance range partially overlaps the stored/);
   assert.match(source, /refreshWorkforcePayoutPublicationJobs\(\{/);
   assert.match(source, /batchId: importId/);

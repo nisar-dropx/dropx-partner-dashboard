@@ -8,7 +8,8 @@ const page = readFileSync(new URL("../app/payments/workforce-payouts/page.tsx", 
 const historyButton = readFileSync(new URL("./workforce-payout-payment-history-button.tsx", import.meta.url), "utf8");
 const paymentStatusRoute = readFileSync(new URL("../app/api/payments/workforce-payouts/payment-status/route.ts", import.meta.url), "utf8");
 
-test("all-location Workforce rows retain profile-wide deduplicated hold targets", () => {
+test("provider rows use location sources even for all-location editors", () => {
+  assert.match(table,/if \(audience === "workforce" && sourceTargets.length\) \{\s*return \{workforceId:undefined,sourceTargets/);
   assert.match(table, /const targets = new Map<string,/);
   assert.match(table, /if \(!hasAllLocationAccess\) \{[\s\S]*?\}\s*if \(!workforceId && !sourceTargets\.length\) return null;[\s\S]*?workforceId: workforceId \|\| undefined/);
   assert.match(table, /const targetKey = workforceId[\s\S]*?`workforce:\$\{workforceId\}`[\s\S]*?rowSourceTargets/);
@@ -17,7 +18,7 @@ test("all-location Workforce rows retain profile-wide deduplicated hold targets"
   assert.match(table, /holdItems: uniqueTargets\.filter\(\(target\) => !target\.onHold\)/);
   assert.match(table, /releaseItems: uniqueTargets\.filter\(\(target\) => target\.onHold\)/);
   assert.match(table, /canChangePayoutHold\(row\)/);
-  assert.match(table, /processingHoldSubjectIds\.has\(profileWorkforceId\)/);
+  assert.match(table, /processingHoldSubjectIds\.has\(`\$\{profileWorkforceId\}\|\$\{row.locationId/);
   assert.match(table, /normalizedPayoutStatus\(row\.paymentSummary\?\.status \?\? row\.status\) === "payment processing"/);
 });
 

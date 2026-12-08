@@ -126,6 +126,15 @@ test("accepts attendance hours above one day and derives compatibility minutes",
   assert.equal(parsed.rows[0].textValue, null);
 });
 
+test("attendance edits for two locations in the same period are independent", () => {
+  const parsed=parseWorkforcePayoutWorkbook(workbookBytes([
+    payoutRow({location:"JUGD",inputType:"ATTENDANCE",fieldCode:"WORK_DAYS",effectiveDate:"01/09/2026",effectiveTo:"30/09/2026",value:0}),
+    payoutRow({location:"JUGF",inputType:"ATTENDANCE",fieldCode:"WORK_DAYS",effectiveDate:"01/09/2026",effectiveTo:"30/09/2026",value:22})
+  ]),options);
+  assert.deepEqual(parsed.issues,[]);
+  assert.equal(parsed.rows.length,2);
+});
+
 test("attendance range totals cannot exceed the available days or hours", () => {
   const parsed = parseWorkforcePayoutWorkbook(workbookBytes([
     payoutRow({ inputType: "ATTENDANCE", fieldCode: "WORK_HOURS", effectiveDate: "05/09/2026", effectiveTo: "06/09/2026", value: 49 }),

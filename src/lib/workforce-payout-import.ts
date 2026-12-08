@@ -253,10 +253,9 @@ function overlaps(leftFrom: string, leftTo: string | null, rightFrom: string, ri
 }
 
 function rowIdentity(row: WorkforcePayoutImportRow) {
-  // Attendance and additional-payment values are one logical value per person
-  // and period. Location is ownership/scope metadata for those inputs. Payment
-  // rates and production units can legitimately differ by simultaneous station.
-  const stationIdentity = row.inputType === "PAYMENT_FIELD_VALUE" || row.inputType === "PRODUCTION_UNITS"
+  // Attendance, rates and production are scoped to the selected payout station.
+  // Additional payments and manual deductions retain their existing identities.
+  const stationIdentity = row.inputType === "ATTENDANCE" || row.inputType === "PAYMENT_FIELD_VALUE" || row.inputType === "PRODUCTION_UNITS"
     ? row.locationCode
     : "";
   const fieldIdentity = row.inputType === "ATTENDANCE" ? "" : row.fieldCode;
@@ -266,9 +265,8 @@ function rowIdentity(row: WorkforcePayoutImportRow) {
 function resolvedRowIdentity(row: ResolvedWorkforcePayoutImportRow) {
   if (!row.workforceId || !row.effectiveFrom || !row.effectiveTo) return null;
   if (row.inputType === "ATTENDANCE") {
-    // Attendance is owned by the worker, unit and explicit effective period.
-    // Station remains provenance and must not create a second logical value.
-    return [row.inputType, row.workforceId, row.effectiveFrom, row.effectiveTo].join("|");
+    // One attendance value per worker, station and explicit effective period.
+    return [row.inputType, row.workforceId, row.locationId, row.effectiveFrom, row.effectiveTo].join("|");
   }
   if (row.inputType === "ADDITIONAL_PAYMENT") {
     // Additional-payment uniqueness is worker/field/period across stations.

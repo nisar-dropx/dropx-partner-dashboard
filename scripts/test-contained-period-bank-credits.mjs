@@ -29,6 +29,8 @@ await db.exec(`
 await db.exec(readFileSync(new URL('./fixtures/contained-period-bank-baseline.sql',import.meta.url),'utf8'));
 const sql=readFileSync(new URL('../supabase/migrations/20261208052842_contained_period_payment_credits.sql',import.meta.url),'utf8');
 await db.exec(sql); await db.exec(sql);
+const locationProcessingSql=readFileSync(new URL('../supabase/migrations/20261208122100_payout_processing_location_scope.sql',import.meta.url),'utf8');
+await db.exec(locationProcessingSql);await db.exec(locationProcessingSql);
 await db.query('insert into companies values($1)',[company]);
 await db.query('insert into auth.users values($1)',[actor]);
 await db.query(`insert into workforce(id,company_id,dropx_id,full_name,is_active,lifecycle_status,onboarding_status,bank_account_no,ifsc_code) values($1,$2,'TEST1','Synthetic Worker',true,'active','active','1234567890','FDRL0001111')`,[worker,company]);
@@ -75,6 +77,19 @@ assert.equal(Number(created.instruction_amount),3000);assert.equal(Number(create
 assert.equal((await batch()).replayed,true,'Operation retry cannot create another top-up');
 assert.equal((await db.query('select count(*)::int n from workforce_payout_payment_items where batch_id=$1',[first.id])).rows[0].n,1);
 await assert.rejects(batch(id(71)),/processing/i);
+await db.exec('begin');
+const secondStation=id(150);
+await db.query(`insert into stations(id,company_id,station_code) values($1,$2,'SECOND')`,[secondStation,company]);
+await publish(151,'2026-11-01','2026-11-30',9000,worker,secondStation);
+const secondSelection=JSON.stringify([{workforce_id:worker,station_id:secondStation}]);
+const secondPreview=(await db.query(`select * from workforce_payout_payment_row_candidates($1,'2026-11-01','2026-11-30',$2)`,[company,secondSelection])).rows[0];
+assert.equal(secondPreview.eligible,true,'One location processing does not block the other location');
+assert.notEqual(secondPreview.payment_status,'Payment Processing');
+assert.equal(Number(secondPreview.processing_amount),0);
+const secondBatch=(await db.query(`select workforce_create_payout_payment_row_batch($1,$2,$3,$4,$5,'2026-11-01','2026-11-30','2026-12-08',$6) result`,[company,actor,id(152),'f'.repeat(64),bank,secondSelection])).rows[0].result;
+assert.equal(Number((await db.query('select instruction_amount from workforce_payout_payment_items where batch_id=$1',[secondBatch.id])).rows[0].instruction_amount),9000);
+assert.equal((await db.query(`select workforce_payout_location_is_processing($1,$2,$3,'2026-11-01','2026-11-30') processing`,[company,worker,secondStation])).rows[0].processing,true);
+await db.exec('rollback');
 assert.deepEqual((await db.query('select id,status,instruction_amount,settled_amount from workforce_payout_payment_items where batch_id<>$1 order by id',[first.id])).rows,ledgerBefore);
 // Finalized top-up is an incremental settlement, never its full target.
 await db.query("update workforce_payout_payment_items set status='paid',settled_amount=instruction_amount where id=$1",[created.id]);

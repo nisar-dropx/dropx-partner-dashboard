@@ -1,3 +1,16 @@
+## Payout location isolation — 8 December 2026
+
+Provider-backed worksheet holds target the selected provider/station source even
+for all-location editors. A processing instruction blocks only its allocated
+location, including cross-batch generation and source-hold changes; complete
+profile allocation reconciliation and immutable instructions remain enforced.
+Aggregate attendance Replace/Clear and overlap identities now include station.
+The same worker may have distinct totals in different locations for the same
+period; edits and clears cannot overwrite the other location's record. Existing
+global holds remain effective until explicitly released, and are never silently
+converted. Migrations: `20261208122000_payout_attendance_location_scope.sql` and
+`20261208122100_payout_processing_location_scope.sql`.
+
 ## Confirmed work mapping edits — 8 December 2026
 
 Provider mappings can now change dates, payment terms, station or owner without

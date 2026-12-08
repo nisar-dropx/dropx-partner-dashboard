@@ -254,6 +254,10 @@ function payoutHoldSelectionTarget(
 ): WorkforcePayoutHoldSelection | null {
   const workforceId = String(row.reviewSubjectId ?? "").trim().toLowerCase();
   const sourceTargets = audience === "workforce" ? workforcePayoutRowSourceIdentities(row) : [];
+  // A provider payout row is a location/source target even for company admins.
+  if (audience === "workforce" && sourceTargets.length) {
+    return {workforceId:undefined,sourceTargets,dropxId:row.dropxId,name:row.name};
+  }
   if (!hasAllLocationAccess) {
     return audience === "workforce" && sourceTargets.length
       ? { workforceId: undefined, sourceTargets, dropxId: row.dropxId, name: row.name }
@@ -605,7 +609,7 @@ export function WorkforcePayoutTable({ audience = "workforce", banks = [], canDe
   );
   const processingHoldSubjectIds = useMemo(() => new Set(rows.flatMap((row) =>
     isPayoutProcessing(row) && row.reviewSubjectId
-      ? [String(row.reviewSubjectId).trim().toLowerCase()]
+      ? [`${String(row.reviewSubjectId).trim().toLowerCase()}|${row.locationId??""}`]
       : []
   )), [rows]);
   const holdSelections = useMemo(() => {
@@ -624,7 +628,7 @@ export function WorkforcePayoutTable({ audience = "workforce", banks = [], canDe
       const workforceId = holdTarget.workforceId ?? "";
       const rowSourceTargets = holdTarget.sourceTargets;
       if ((!workforceId && !rowSourceTargets.length)
-        || (profileWorkforceId && processingHoldSubjectIds.has(profileWorkforceId))
+        || (profileWorkforceId && processingHoldSubjectIds.has(`${profileWorkforceId}|${row.locationId??""}`))
         || !canChangePayoutHold(row)) return;
       const targetKey = workforceId
         ? `workforce:${workforceId}`
@@ -1297,7 +1301,7 @@ export function WorkforcePayoutTable({ audience = "workforce", banks = [], canDe
               : row.status;
             const individualHoldProfileId = String(row.reviewSubjectId ?? "").trim().toLowerCase();
             const individualHoldTarget = payoutHoldSelectionTarget(row, audience, hasAllLocationAccess);
-            const individualHoldBlockedByProcessing = Boolean(individualHoldProfileId && processingHoldSubjectIds.has(individualHoldProfileId));
+            const individualHoldBlockedByProcessing = Boolean(individualHoldProfileId && processingHoldSubjectIds.has(`${individualHoldProfileId}|${row.locationId??""}`));
             const canManageIndividualHold = canProcessPayments
               && canViewPaymentHistory
               && Boolean(row.reviewSubjectId && row.locationId && row.paymentSummary)

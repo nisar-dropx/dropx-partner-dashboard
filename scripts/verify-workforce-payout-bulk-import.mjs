@@ -795,4 +795,15 @@ const {testAttendanceProcessingEdits}=await import("./test-attendance-processing
 await testAttendanceProcessingEdits(db,{company,station,user,rows});
 const {testPayoutUploadHistory}=await import("./test-payout-upload-history.mjs");
 await testPayoutUploadHistory(db,{company,station,user,rows});
+const locationAttendanceSql=readFileSync(new URL('../supabase/migrations/20261208122000_payout_attendance_location_scope.sql',import.meta.url),'utf8');
+await db.exec(locationAttendanceSql);await db.exec(locationAttendanceSql);
+await apply('f1'.repeat(31)+'01',[{...rows[0],row_number:2,numeric_value:12}]);
+await db.query(`insert into public.workforce_payout_attendance_values select (jsonb_populate_record(null::public.workforce_payout_attendance_values,to_jsonb(v)||jsonb_build_object('id',gen_random_uuid(),'station_id',$2::uuid))).* from public.workforce_payout_attendance_values v where workforce_id=$1 and station_id=$3`,[worker,otherStation,station]);
+const otherAttendance=(await db.query('select to_jsonb(v) v from workforce_payout_attendance_values v where workforce_id=$1 and station_id=$2',[worker,otherStation])).rows;
+assert.ok(otherAttendance.length>0);
+await apply('f2'.repeat(31)+'02',[{...rows[0],row_number:2,numeric_value:0}]);
+assert.deepEqual((await db.query('select to_jsonb(v) v from workforce_payout_attendance_values v where workforce_id=$1 and station_id=$2',[worker,otherStation])).rows,otherAttendance,'Editing one location leaves the other location unchanged');
+await apply('f3'.repeat(31)+'03',[{...rows[0],row_number:2,action:'CLEAR',numeric_value:null}]);
+assert.deepEqual((await db.query('select to_jsonb(v) v from workforce_payout_attendance_values v where workforce_id=$1 and station_id=$2',[worker,otherStation])).rows,otherAttendance,'Clearing attendance does not clear another station');
+console.log('Location-scoped attendance: repeat migration, same-period values, replace zero and clear isolation passed.');
 console.log("Workforce payout bulk-import migration verification passed.");
