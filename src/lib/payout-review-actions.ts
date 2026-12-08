@@ -16,6 +16,7 @@ const ACTIONS = new Set([
   "request_clarification", "return_review",
   "propose_correction",
   "propose_rejection",
+  "reject",
   "approve_final",
   "send_back",
   "claim_processing",
@@ -29,10 +30,11 @@ function wholePaise(value: string) {
   return Number.isSafeInteger(parsed) ? parsed : null;
 }
 
-export type PayoutReviewResult = { action: string; status: string };
+export type PayoutReviewResult = { action: string; status: string; version: number };
 
 /**
- * Advances one payout dispute through the configured three-person workflow.
+ * Saves an assigned reviewer's decision; rejection closes the dispute directly.
+ * Payout corrections retain the configured independent approval/processing workflow.
  * The database rechecks stage role, station scope, actor separation, version,
  * and revised-publication evidence under a row lock.
  */
@@ -60,7 +62,7 @@ export async function performPayoutReview(form: FormData): Promise<PayoutReviewR
   const payload: Record<string, unknown> = { note: note || null, portal: ops ? "ops" : "workforce" };
   const companyId = requireCompanyId(auth);
   let actorRoleIds = auth.effectiveRoleIds;
-  if (!ops && ["approve_final", "send_back", "return_review"].includes(action)) {
+  if (!ops && ["approve_final", "send_back", "return_review", "reject"].includes(action)) {
     const dispute = await supabaseAdmin.from("workforce_payout_disputes")
       .select("station_id").eq("company_id", companyId).eq("id", disputeId).single();
     if (dispute.error || !dispute.data) throw new Error("Dispute is unavailable. Refresh and try again.");
@@ -133,5 +135,5 @@ export async function performPayoutReview(form: FormData): Promise<PayoutReviewR
     // the operator repeat an already completed approval or correction.
     console.error("Unable to notify associate about payout dispute:", error);
   }
-  return { action, status: String(saved.status || "") };
+  return { action, status: String(saved.status || ""), version: Number(saved.version || expectedVersion + 1) };
 }

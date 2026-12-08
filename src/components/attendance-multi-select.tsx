@@ -11,6 +11,7 @@ type AttendanceMultiSelectProps = {
   label: string;
   name: string;
   options: AttendanceMultiSelectOption[];
+  onChange?: (values: string[]) => void;
 };
 
 function normalizeOptions(options: AttendanceMultiSelectOption[]) {
@@ -21,7 +22,7 @@ function normalizeOptions(options: AttendanceMultiSelectOption[]) {
   )).filter((option) => option.value);
 }
 
-export function AttendanceMultiSelect({ allLabel, defaultValues = [], label, name, options }: AttendanceMultiSelectProps) {
+export function AttendanceMultiSelect({ allLabel, defaultValues = [], label, name, options, onChange }: AttendanceMultiSelectProps) {
   const normalized = useMemo(() => normalizeOptions(options), [options]);
   const optionValues = useMemo(() => normalized.map((option) => option.value), [normalized]);
   const labelByValue = useMemo(
@@ -69,9 +70,9 @@ export function AttendanceMultiSelect({ allLabel, defaultValues = [], label, nam
   }, [open]);
 
   function toggle(value: string) {
-    setSelected((current) => current.includes(value)
-      ? current.filter((item) => item !== value)
-      : [...current, value]);
+    const next = selected.includes(value) ? selected.filter(item => item !== value) : [...selected,value];
+    setSelected(next);
+    onChange?.(next);
   }
 
   return (
@@ -101,7 +102,7 @@ export function AttendanceMultiSelect({ allLabel, defaultValues = [], label, nam
             />
           </div>
           <label className="multi-select-all">
-            <input checked={selected.length === 0} onChange={() => setSelected([])} type="checkbox" />
+            <input checked={selected.length === 0} onChange={() => {setSelected([]);onChange?.([]);}} type="checkbox" />
             <span>{allLabel}</span>
           </label>
           <div className="multi-select-options" role="listbox">

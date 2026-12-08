@@ -105,5 +105,31 @@ export async function testDisputeApplication(db,{C,S,A1,A2,ok}) {
  const shortLoss=await fixture('write_off');
  await db.query('select workforce_queue_dispute_application($1,$2,$3)',[C,shortLoss.D,JSON.stringify({treatment:'write_off',reason:'x'})]);
  ok('One-character loss balance remark queues through real SQL validation',true);
+ const immediateMigration=readFileSync('supabase/migrations/20261208084035_payout_dispute_immediate_rejection.sql','utf8');
+ await db.exec(immediateMigration);await db.exec(immediateMigration);
+ const immediate=await fixture('outstanding','attendance');
+ await db.query(`update workforce_payout_disputes set status='open',initial_reviewed_by=null,final_approved_by=null where id=$1`,[immediate.D]);
+ const rejectNow=async({note='x',actor=A1,roles=actorRoles,version=1,locations=[S],company=C}={})=>(await db.query(`select * from workforce_dispute_transition_v3($1,$2,$3,'Immediate rejection test',$4,'reject',$5,$6,$7)`,[company,immediate.D,actor,roles,version,locations,JSON.stringify({note,portal:'workforce'})])).rows[0];
+ await assert.rejects(rejectNow({note:' '}),/rejection reason/);
+ await assert.rejects(rejectNow({roles:[]}),/assigned reviewer/);
+ await assert.rejects(rejectNow({locations:[]}),/scope/);
+ await assert.rejects(rejectNow({version:9}),/changed/);
+ await assert.rejects(rejectNow({company:uuid()}),/scope/);
+ const immediateResult=await rejectNow();ok('Assigned initial reviewer rejects immediately without a second approval',immediateResult.status==='rejected'&&immediateResult.version===2&&immediateResult.final_approved_by===null&&immediateResult.resolution==='x');
+ const immediateEvents=(await db.query(`select * from workforce_payout_dispute_events where dispute_id=$1 and event_type='reject'`,[immediate.D])).rows;
+ ok('Immediate rejection retains its one-character reason and reviewer stage audit',immediateEvents.length===1&&immediateEvents[0].message==='x'&&immediateEvents[0].metadata.review_stage==='initial');
+ await assert.rejects(rejectNow(),/changed/);
+ await assert.rejects(rejectNow({version:2}),/waiting for review/);
+ const processingRejection=await fixture('outstanding','attendance');
+ await assert.rejects(db.query(`select workforce_dispute_transition_v3($1,$2,$3,'Test',$4,'reject',1,array[$5]::uuid[],'{"note":"x"}')`,[C,processingRejection.D,A1,actorRoles,S]),/waiting for review/);
+ ok('Terminal retries and processing-stage rejection cannot create duplicate decisions',true);
+ const finalImmediate=await fixture('outstanding','attendance');
+ await db.query(`update workforce_payout_disputes set status='pending_final_approval',proposed_by=$2,final_approved_by=null where id=$1`,[finalImmediate.D,A1]);
+ const rejectFinal=actor=>db.query(`select * from workforce_dispute_transition_v3($1,$2,$3,'Final rejection test',$4,'reject',1,array[$5]::uuid[],'{"note":"x"}')`,[C,finalImmediate.D,actor,actorRoles,S]);
+ await assert.rejects(rejectFinal(A1),/different final reviewer/);
+ ok('Independent final reviewer can reject a correction without approving it',(await rejectFinal(A2)).rows[0].status==='rejected');
+ await db.query(`update workforce_payout_disputes set status='open' where id=$1`,[attendance.D]);
+ await assert.rejects(db.query(`select workforce_dispute_transition_v3($1,$2,$3,'Test',$4,'reject',(select version from workforce_payout_disputes where id=$2),array[$5]::uuid[],'{"note":"x"}')`,[C,attendance.D,A1,actorRoles,S]),/source correction has already been applied/i);
+ ok('Applied source corrections cannot be abandoned by rejection',true);
 }
 

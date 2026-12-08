@@ -1694,3 +1694,25 @@ agree; approval stages, evidence, audit and separate-reviewer checks remain.
 Migration: `20261208073442_payout_dispute_short_remarks.sql`.
 Tests: dispute filter/balance unit tests and the processing/source application
 SQL integration suite, including short rejection-to-final-approval and closure.
+## Immediate dispute rejection and inline queue updates — 8 December 2026
+
+The assigned initial reviewer can now Reject a dispute directly, with a required
+nonblank reason. It becomes rejected immediately and leaves the current list;
+no rejection proposal/final approval is needed. Final-stage rejection remains
+restricted to an independent configured reviewer. Company/location scope,
+optimistic version, applied-source protection and immutable decision events
+remain. Corrections still require independent approval and processing. Older
+proposal clients retain compatibility; no historical disputes are auto-rejected.
+Migration: `20261208084035_payout_dispute_immediate_rejection.sql` also aligns the
+audit-message constraint with the previously requested short-remark policy.
+
+Search is debounced and dropdown choices filter through client navigation with
+scroll retained. There is no Apply step for filters. Single and bulk saves update
+only affected tickets using authenticated server actions, fresh row versions and
+server-rendered ticket fragments; counts update without redirect/revalidation of
+the full queue. Failed/uncertain saves keep drafts, and an uncertain result must
+be checked through a read-only ticket refresh before resubmission.
+
+Tests: dispute processing/source SQL suite (repeatable migration, immediate and
+final-stage rejection, scope/role/version, terminal retry and applied-source
+guards), `dispute-live-state.test.mjs`, scoped TypeScript and production build.

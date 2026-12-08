@@ -58,7 +58,7 @@ assert.match(
 );
 assert.doesNotMatch(tableSource, /Publish Payment requires all-location access/);
 assert.match(reviewActionSource, /rpc\("workforce_dispute_transition_v3"/);
-for (const action of ["propose_correction", "propose_rejection", "approve_final", "send_back", "claim_processing", "block_processing", "complete_processing"]) {
+for (const action of ["propose_correction", "propose_rejection", "reject", "approve_final", "send_back", "claim_processing", "block_processing", "complete_processing"]) {
   assert.match(reviewActionSource, new RegExp(`"${action}"`));
 }
 assert.match(reviewActionSource, /p_action: action/);
@@ -66,7 +66,8 @@ assert.match(reviewActionSource, /p_payload: payload/);
 assert.match(reviewDeskSource, /GuidedDisputeReview/);
 assert.match(reviewActionSource, /loadDisputeEvidence/);
 assert.match(reviewActionSource, /buildGuidedPlan/);
-assert.match(reviewDeskSource, />\s*Propose rejection\s*</);
+assert.match(reviewDeskSource, /name="transition" value="reject">Reject</);
+assert.doesNotMatch(reviewDeskSource, /Propose rejection|Send rejection for final approval/);
 assert.match(reviewDeskSource, /name="transition" value="approve_final"/);
 assert.match(reviewDeskSource, /name="transition" value="send_back"/);
 assert.match(reviewDeskSource, /name="transition" value="claim_processing"/);
