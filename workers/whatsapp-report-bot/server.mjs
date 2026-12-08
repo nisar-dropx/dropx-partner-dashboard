@@ -506,40 +506,65 @@ async function refreshGroups() {
 function groupParticipants(meta) {
   const raw = meta?.participants;
   const list = Array.isArray(raw) ? raw : (raw && typeof raw === "object" ? Object.values(raw) : []);
-  // LID-aware groups often expose lid/jid/phoneNumber while Baileys encrypts with p.id.
-  // Empty p.id → getUSyncDevices does nothing useful and war-room sends stall / never fan out.
+  // War rooms are addressingMode=lid. Baileys 6.7 maps participants.map(p => p.id) into
+  // getUSyncDevices; feeding @lid ids yields empty device lists → local message id, no
+  // fan-out, no receipts (Site Summary ✅ while TTB3 stays empty). Prefer PN jid for
+  // device enum and force pn addressing in prepareGroupMetaForSend().
+  const preferPn = meta?.addressingMode === "lid";
   return list.map((participant) => {
     if (!participant || typeof participant !== "object") return participant;
-    const id = participant.id || participant.phoneNumber || participant.jid || participant.lid;
-    return id && id !== participant.id ? { ...participant, id } : participant;
+    const pn = participant.jid || participant.phoneNumber || null;
+    const lid = participant.lid || (String(participant.id || "").includes("@lid") ? participant.id : null);
+    const id = preferPn
+      ? (pn || participant.id || lid)
+      : (participant.id || pn || lid);
+    return { ...participant, id, jid: pn || participant.jid || null, lid: lid || participant.lid || null };
   }).filter((participant) => participant?.id);
+}
+
+/** Copy of group metadata shaped so Baileys 6.7 can fan out to LID war rooms. */
+function prepareGroupMetaForSend(meta) {
+  if (!meta) return meta;
+  const participants = groupParticipants(meta);
+  if (meta.addressingMode !== "lid") {
+    return { ...meta, participants };
+  }
+  return {
+    ...meta,
+    addressingMode: "pn",
+    participants: participants.map((participant) => ({
+      ...participant,
+      // Device sync + skmsg addressing on 6.7 work with PN ids for these groups.
+      id: participant.jid || participant.id
+    })).filter((participant) => participant.id)
+  };
 }
 
 /** One groupMetadata IQ per jid, cached — Baileys needs participants[] or it re-fetches every send. */
 async function ensureGroupSendCache(jid) {
   const hit = session.groupMetadata.get(jid);
-  const cachedParts = groupParticipants(hit);
-  if (hit && cachedParts.length > 0) {
-    // Normalize so Baileys' Array.isArray(participants) check passes.
-    if (!Array.isArray(hit.participants)) hit.participants = cachedParts;
-    return hit;
+  if (hit && groupParticipants(hit).length > 0) {
+    return prepareGroupMetaForSend(hit);
   }
   if (!session.sock || session.state !== "open") return null;
   const existing = groupMetaInflight.get(jid);
   if (existing) return existing;
   const pending = (async () => {
-    // Prefer the raw IQ (not the patched sock method) when the cache is cold.
-    const meta = await session.sock.groupMetadata(jid);
-    const parts = groupParticipants(meta);
-    meta.participants = parts;
+    // Cold cache: IQ once, store raw, return PN-shaped copy for Baileys 6.7 fan-out.
+    const meta = await rawGroupMetadataSafe(jid);
     session.groupMetadata.set(jid, meta);
+    const parts = groupParticipants(meta);
     session.groups.set(jid, {
       subject: meta.subject ?? session.groups.get(jid)?.subject ?? "",
       size: parts.length,
       announce: Boolean(meta.announce)
     });
-    logger.info({ jid, participants: parts.length }, "warmed group metadata for send cache");
-    return meta;
+    logger.info({
+      jid,
+      participants: parts.length,
+      addressingMode: meta.addressingMode ?? null
+    }, "warmed group metadata for send cache");
+    return prepareGroupMetaForSend(meta);
   })();
   groupMetaInflight.set(jid, pending);
   try {
@@ -548,6 +573,12 @@ async function ensureGroupSendCache(jid) {
     groupMetaInflight.delete(jid);
   }
 }
+
+/** Raw Baileys groupMetadata without our send-shaping patch (set after socket starts). */
+let rawGroupMetadataSafe = async (jid) => {
+  if (!session.sock) throw new Error("no socket");
+  return session.sock.groupMetadata(jid);
+};
 
 async function forwardMessage(msg) {
   const groupId = msg.key?.remoteJid;
@@ -663,31 +694,28 @@ async function startSocket({ method, phone = null }) {
     // Baileys only uses this when Array.isArray(participants) && length — normalize first.
     cachedGroupMetadata: async (jid) => {
       const hit = session.groupMetadata.get(jid);
-      const parts = groupParticipants(hit);
-      if (!hit || parts.length === 0) return undefined;
-      if (!Array.isArray(hit.participants)) hit.participants = parts;
-      return hit;
+      if (!hit || groupParticipants(hit).length === 0) return undefined;
+      return prepareGroupMetaForSend(hit);
     },
   });
   // Baileys may still call the internal groupMetadata helper; patch the public method
   // and keep the cache normalized for the socket-level callback above.
   const rawGroupMetadata = sock.groupMetadata.bind(sock);
+  rawGroupMetadataSafe = rawGroupMetadata;
   sock.groupMetadata = async (jid) => {
     const hit = session.groupMetadata.get(jid);
-    const cachedParts = groupParticipants(hit);
-    if (hit && cachedParts.length > 0) {
-      if (!Array.isArray(hit.participants)) hit.participants = cachedParts;
-      return hit;
+    if (hit && groupParticipants(hit).length > 0) {
+      return prepareGroupMetaForSend(hit);
     }
     const meta = await rawGroupMetadata(jid);
     if (meta?.id) {
-      meta.participants = groupParticipants(meta);
       session.groupMetadata.set(meta.id, meta);
       session.groups.set(meta.id, {
         subject: meta.subject ?? "",
-        size: meta.participants.length,
+        size: groupParticipants(meta).length,
         announce: Boolean(meta.announce)
       });
+      return prepareGroupMetaForSend(meta);
     }
     return meta;
   };
