@@ -9,14 +9,18 @@ import {
 } from "./cod-eod-alerts-format.ts";
 import { COD_EOD_TESTING_GROUP_JID } from "./cod-eod-core.ts";
 
-test("alert formatters include station and money", () => {
+test("alert formatters use captions plus table payloads, not ASCII tables", () => {
   const incomplete = formatIncompleteEntryAlert({
     stationCode: "TIRC",
     businessDate: "2026-12-08",
     rows: [{ driverId: "1", driverName: "Asha", expectedAmount: 100.5, opsPulseStatus: "Missing", routeCompletedAt: Date.parse("2026-12-08T18:00:00+05:30") }],
   });
-  assert.match(incomplete, /TIRC/);
-  assert.match(incomplete, /OpsPulse/);
+  assert.match(incomplete.caption, /TIRC/);
+  assert.match(incomplete.caption, /OpsPulse/);
+  assert.equal(incomplete.caption.includes("```"), false);
+  assert.deepEqual(incomplete.table.columns, ["DA ID", "DA name", "Expected", "OpsPulse", "Route closed"]);
+  assert.equal(incomplete.table.rows.length, 1);
+  assert.equal(incomplete.table.rows[0][0], "1");
 
   const missing = formatMissingSccAlert({
     stationCode: "TIRC",
@@ -24,11 +28,13 @@ test("alert formatters include station and money", () => {
     rows: [{ driverId: "9", driverName: "Ravi", amount: 55 }],
     mentionToken: "@919999999999",
   });
-  assert.match(missing, /SCC roster miss/);
-  assert.match(missing, /@919999999999/);
+  assert.match(missing.caption, /SCC roster miss/);
+  assert.match(missing.caption, /@919999999999/);
+  assert.equal(missing.table.rows[0][2], "₹55.00");
 
   const rts = formatRtsPendingAlert({ stationCode: "TIRC", businessDate: "2026-12-08", pendingCount: 3, pendingValue: 450 });
-  assert.match(rts, /3 BoardRTS/);
+  assert.match(rts.caption, /RTS pendency/);
+  assert.equal(rts.table.rows[0][1], 3);
 
   const cert = formatEodCertificateAlert({
     stationCode: "TIRC",
@@ -46,7 +52,9 @@ test("alert formatters include station and money", () => {
       difference: 0,
     },
   });
-  assert.match(cert, /EOD cash certificate/);
+  assert.match(cert.caption, /EOD cash certificate/);
+  assert.ok(cert.table.rows.some((row) => String(row[0]).includes("Cash-recon")));
+  assert.ok(cert.table.rows.some((row) => String(row[0]).includes("Note")));
 });
 
 test("production war rooms stay locked until COD_EOD_WAR_ROOM_LIVE", () => {

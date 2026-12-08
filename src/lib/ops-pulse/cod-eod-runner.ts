@@ -23,6 +23,7 @@ import {
   formatRtsPendingAlert,
   resolveEodAlertTarget,
 } from "@/lib/ops-pulse/cod-eod-alerts-format";
+import { eodAlertSendBody } from "@/lib/ops-pulse/cod-eod-alert-images";
 import type { RtsRow } from "@/lib/ops-pulse/rts-report";
 
 type StationGroup = {
@@ -149,17 +150,22 @@ async function loadDayClosureFinal(companyId: string, locationId: string, busine
 async function sendWhatsApp(params: {
   companyId: string;
   to: string;
-  text: string;
   clientRef: string;
   mentions?: string[];
+  caption: string;
+  image_base64?: string;
+  mime?: "image/png";
+  text?: string;
 }) {
   const settings = await loadReportBotSettings(params.companyId);
   await workerRequest(settings, "/send", {
     method: "POST",
     body: {
       to: params.to,
-      text: params.text,
       client_ref: params.clientRef,
+      ...(params.image_base64
+        ? { image_base64: params.image_base64, mime: params.mime || "image/png", caption: params.caption }
+        : { text: params.text || params.caption }),
       ...(params.mentions?.length ? { mentions: params.mentions } : {}),
     },
   });
@@ -334,7 +340,7 @@ export async function runCodEodReconciliation(params: {
       }
 
       if (evaluation.incompleteDue.length) {
-        const text = formatIncompleteEntryAlert({
+        const message = formatIncompleteEntryAlert({
           stationCode: station.stationCode,
           businessDate,
           rows: evaluation.incompleteDue.map((row) => ({
@@ -345,11 +351,12 @@ export async function runCodEodReconciliation(params: {
             routeCompletedAt: row.routeCompletedAt,
           })),
         });
+        const body = await eodAlertSendBody(message, params.testMode);
         await sendWhatsApp({
           companyId: station.companyId,
           to: target,
-          text: params.testMode ? `[TEST] ${text}` : text,
           clientRef: `eod-inc-${station.stationCode}-${businessDate.replace(/-/g, "")}-${now.getUTCHours()}${String(now.getUTCMinutes()).padStart(2, "0")}${params.testMode ? "-t" : ""}`,
+          ...body,
         });
         summary.sent += 1;
         for (const row of evaluation.incompleteDue) {
@@ -376,18 +383,19 @@ export async function runCodEodReconciliation(params: {
 
       if (evaluation.missing.due && evaluation.missing.rows.length) {
         const mentionToken = station.tlJid ? `@${station.tlJid.replace("@s.whatsapp.net", "")}` : "@TL";
-        const text = formatMissingSccAlert({
+        const message = formatMissingSccAlert({
           stationCode: station.stationCode,
           businessDate,
           rows: evaluation.missing.rows,
           mentionToken,
         });
+        const body = await eodAlertSendBody(message, params.testMode);
         await sendWhatsApp({
           companyId: station.companyId,
           to: target,
-          text: params.testMode ? `[TEST] ${text}` : text,
           clientRef: `eod-scc-${station.stationCode}-${businessDate.replace(/-/g, "")}${params.testMode ? "-t" : ""}`,
           mentions: station.tlJid ? [station.tlJid] : undefined,
+          ...body,
         });
         summary.sent += 1;
         for (const row of evaluation.missing.rows) {
@@ -408,33 +416,35 @@ export async function runCodEodReconciliation(params: {
       }
 
       if (evaluation.rtsAlert.due) {
-        const text = formatRtsPendingAlert({
+        const message = formatRtsPendingAlert({
           stationCode: station.stationCode,
           businessDate,
           pendingCount: evaluation.rtsAlert.pendingCount,
           pendingValue: evaluation.rtsCompletion.pendingValue,
         });
+        const body = await eodAlertSendBody(message, params.testMode);
         await sendWhatsApp({
           companyId: station.companyId,
           to: target,
-          text: params.testMode ? `[TEST] ${text}` : text,
           clientRef: `eod-rts-${station.stationCode}-${businessDate.replace(/-/g, "")}-${now.getUTCHours()}${params.testMode ? "-t" : ""}`,
+          ...body,
         });
         summary.sent += 1;
       }
 
       if (evaluation.certificate.due && "payload" in evaluation.certificate) {
-        const text = formatEodCertificateAlert({
+        const message = formatEodCertificateAlert({
           stationCode: station.stationCode,
           businessDate,
           dueTime: station.driverReconDueTime || "21:00",
           summary: evaluation.certificate.payload,
         });
+        const body = await eodAlertSendBody(message, params.testMode);
         await sendWhatsApp({
           companyId: station.companyId,
           to: target,
-          text: params.testMode ? `[TEST] ${text}` : text,
           clientRef: `eod-cert-${station.stationCode}-${businessDate.replace(/-/g, "")}${params.testMode ? "-t" : ""}`,
+          ...body,
         });
         summary.sent += 1;
       }
