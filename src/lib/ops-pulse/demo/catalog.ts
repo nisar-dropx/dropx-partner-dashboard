@@ -368,6 +368,7 @@ define(
     "/cod/status?client=flipkart",
     "/cod/cash-in-associate?client=amazon",
     "/cod/pending",
+    "/cod/eod",
     "/cod/status",
   ],
   "cod",
