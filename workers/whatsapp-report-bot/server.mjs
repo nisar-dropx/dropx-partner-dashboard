@@ -498,9 +498,14 @@ async function refreshGroups() {
 
 function groupParticipants(meta) {
   const raw = meta?.participants;
-  if (Array.isArray(raw)) return raw;
-  if (raw && typeof raw === "object") return Object.values(raw);
-  return [];
+  const list = Array.isArray(raw) ? raw : (raw && typeof raw === "object" ? Object.values(raw) : []);
+  // LID-aware groups often expose lid/jid/phoneNumber while Baileys encrypts with p.id.
+  // Empty p.id → getUSyncDevices does nothing useful and war-room sends stall / never fan out.
+  return list.map((participant) => {
+    if (!participant || typeof participant !== "object") return participant;
+    const id = participant.id || participant.phoneNumber || participant.jid || participant.lid;
+    return id && id !== participant.id ? { ...participant, id } : participant;
+  }).filter((participant) => participant?.id);
 }
 
 /** One groupMetadata IQ per jid, cached — Baileys needs participants[] or it re-fetches every send. */
