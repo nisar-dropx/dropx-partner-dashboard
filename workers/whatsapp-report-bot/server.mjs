@@ -164,11 +164,32 @@ const GROUP_DELIVERY_TIMEOUT_MS = Math.max(SEND_ACK_TIMEOUT_MS, Number(process.e
  * older sender. Set REQUIRE_GROUP_DELIVERY=1 to wait for war-room receipts (can take 30–75s).
  */
 const REQUIRE_GROUP_DELIVERY = /^(1|true|yes)$/i.test(String(process.env.REQUIRE_GROUP_DELIVERY || ""));
-/** Hard cap for sock.sendMessage itself (hung companion). Keep short on the fast path. */
-const SEND_ACCEPT_TIMEOUT_MS = Math.max(5_000, Number(process.env.SEND_ACCEPT_TIMEOUT_MS || (REQUIRE_GROUP_DELIVERY ? 30_000 : 20_000)));
+/**
+ * Hard cap for sock.sendMessage (hung companion / slow media upload).
+ * Screenshots often need 20–40s on free Render; 20s caused Site Summary 504s.
+ */
+const SEND_ACCEPT_TIMEOUT_MS = Math.max(5_000, Number(process.env.SEND_ACCEPT_TIMEOUT_MS || (REQUIRE_GROUP_DELIVERY ? 60_000 : 45_000)));
+/** Reuse announce/admin metadata briefly — groupMetadata on every image send stacked with upload and timed out. */
+const GROUP_META_TTL_MS = Math.max(30_000, Number(process.env.GROUP_META_TTL_MS || 180_000));
+const groupMetaCache = new Map(); // jid -> { at, metadata }
+/** One WhatsApp outbound at a time so a timed-out upload cannot starve the next Site Summary send. */
+let sendChain = Promise.resolve();
+function withSendLock(work) {
+  const run = sendChain.then(() => work(), () => work());
+  sendChain = run.then(() => undefined, () => undefined);
+  return run;
+}
 const SERVER_ACK = proto.WebMessageInfo.Status.SERVER_ACK;
 const ERROR_STATUS = proto.WebMessageInfo.Status.ERROR;
 let config = normalizeConfig(null);
+
+async function groupMetadataCached(jid) {
+  const hit = groupMetaCache.get(jid);
+  if (hit && Date.now() - hit.at < GROUP_META_TTL_MS) return hit.metadata;
+  const metadata = await session.sock.groupMetadata(jid);
+  groupMetaCache.set(jid, { at: Date.now(), metadata });
+  return metadata;
+}
 
 function noteMessageStatus(messageId, status) {
   if (!messageId || status == null) return;
@@ -704,7 +725,7 @@ async function sendToGroup(body) {
     }
   }
 
-  const work = (async () => {
+  const work = withSendLock(async () => {
     // Claim the idempotency key before the pre-send delay so a retried cron cannot
     // double-post while the first call is still composing.
     sentRefs.set(body.client_ref, { id: null, pending: true });
@@ -715,9 +736,8 @@ async function sendToGroup(body) {
         if (!session.groups.has(body.to)) await refreshGroups();
         let group = session.groups.get(body.to);
         if (!group) throw Object.assign(new Error("The linked number is not a member of this group."), { status: 422 });
-        // Always refresh metadata: a stale announce=false would skip the admin check
-        // and WhatsApp would drop the post while our chat log still showed "sent".
-        const metadata = await session.sock.groupMetadata(body.to);
+        // Refresh metadata with a short TTL: fetching on every screenshot stacked with upload.
+        const metadata = await groupMetadataCached(body.to);
         const mine = myIds(session.sock);
         const member = metadata.participants?.some((participant) => participantIsMe(participant, mine));
         // groupFetchAllParticipating already proved membership. After WhatsApp's LID
@@ -783,13 +803,36 @@ async function sendToGroup(body) {
       } else {
         payload = { text: body.text, ...(mentions.length ? { mentions } : {}) };
       }
-      const sent = await Promise.race([
-        session.sock.sendMessage(body.to, payload, quoted ? { quoted } : {}),
-        new Promise((_, reject) => setTimeout(
-          () => reject(Object.assign(new Error("WhatsApp send timed out before the socket accepted the message."), { status: 504 })),
-          SEND_ACCEPT_TIMEOUT_MS
-        ))
-      ]);
+      const sendPromise = session.sock.sendMessage(body.to, payload, quoted ? { quoted } : {});
+      let sent;
+      try {
+        sent = await Promise.race([
+          sendPromise,
+          new Promise((_, reject) => setTimeout(
+            () => reject(Object.assign(new Error("WhatsApp send timed out before the socket accepted the message."), { status: 504 })),
+            SEND_ACCEPT_TIMEOUT_MS
+          ))
+        ]);
+      } catch (acceptError) {
+        // Upload may still finish after our timeout — remember the id so the same client_ref
+        // does not double-post when Site Summary retries.
+        if (acceptError?.status === 504) {
+          sendPromise.then(async (late) => {
+            const lateId = late?.key?.id;
+            if (!lateId) return;
+            botMessageIds.set(lateId, true);
+            messageCache.set(lateId, late);
+            if (late.status != null) noteMessageStatus(lateId, late.status);
+            const existing = sentRefs.get(body.client_ref);
+            if (!existing || existing.pending || !existing.id) {
+              sentRefs.set(body.client_ref, { id: lateId });
+              await writeJsonAtomic(SENT_FILE, sentRefs.entries()).catch(() => {});
+            }
+            logger.warn({ client_ref: body.client_ref, messageId: lateId, to: body.to }, "send finished after accept timeout");
+          }).catch(() => {});
+        }
+        throw acceptError;
+      }
       session.sock.sendPresenceUpdate("paused", body.to).catch(() => {});
       const messageId = sent?.key?.id ?? null;
       if (!messageId) throw Object.assign(new Error("WhatsApp did not return a message id."), { status: 502 });
@@ -836,7 +879,7 @@ async function sendToGroup(body) {
     } finally {
       sendInFlight.delete(body.client_ref);
     }
-  })();
+  });
 
   sendInFlight.set(body.client_ref, work);
   return work;

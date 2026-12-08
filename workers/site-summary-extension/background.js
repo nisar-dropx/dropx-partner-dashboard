@@ -188,7 +188,7 @@ async function buildAlertImage(stationCode, breachingRows, thresholdS) {
   ctx.fillStyle = MUTED; ctx.font = "11px Arial"; ctx.textBaseline = "middle";
   ctx.fillText("Site Summary Monitor · DropX OpsPulse", 14, y + FOOTER_H / 2);
 
-  return canvas.convertToBlob({ type: "image/png" });
+  return canvas.convertToBlob({ type: "image/jpeg", quality: 0.85 });
 }
 
 // ── Screenshot capture ─────────────────────────────────────────────────────────
@@ -197,13 +197,14 @@ async function buildAlertImage(stationCode, breachingRows, thresholdS) {
 async function captureTabScreenshot(tabId) {
   const tabInfo = await browser.tabs.get(tabId).catch(() => null);
   const windowId = tabInfo?.windowId ?? null;
-  const dataUrl = await browser.tabs.captureVisibleTab(windowId, { format: "png" });
+  // JPEG from the start — PNG screenshots were 0.5–1MB+ and timed out WhatsApp uploads.
+  const dataUrl = await browser.tabs.captureVisibleTab(windowId, { format: "jpeg", quality: 80 });
 
-  // Scale to fixed 900px wide so WhatsApp renders it at a readable size
-  // without distortion regardless of the browser viewport width.
+  // Scale to a readable width without huge payloads. JPEG ~0.7 keeps Site Summary under
+  // the worker accept timeout on free Render.
   // Use createImageBitmap + OffscreenCanvas — Image and FileReader are not
   // available in background scripts (no DOM).
-  const TARGET_W = 1400;
+  const TARGET_W = 1000;
   const resp = await fetch(dataUrl);
   const srcBlob = await resp.blob();
   const bitmap = await createImageBitmap(srcBlob);
@@ -213,7 +214,7 @@ async function captureTabScreenshot(tabId) {
   const ctx = canvas.getContext("2d");
   ctx.drawImage(bitmap, 0, 0, TARGET_W, h);
   bitmap.close();
-  const outBlob = await canvas.convertToBlob({ type: "image/png" });
+  const outBlob = await canvas.convertToBlob({ type: "image/jpeg", quality: 0.72 });
   const arrayBuf = await outBlob.arrayBuffer();
   const bytes = new Uint8Array(arrayBuf);
   let binary = "";
@@ -402,9 +403,9 @@ async function sendWhatsApp(stationCode, breachingRows, { overrideGroup, tabId }
   const windowId  = Math.floor(Date.now() / cooldownMs());
   const clientRef = `ssmon_${stationCode}_${windowId}`;
 
-  const sendBody = JSON.stringify({ client_ref: clientRef, to, image_base64: imageBase64, mime: "image/png", caption });
-  // Worker accept timeout is ~20s; keep client headroom above that for media upload + RTT.
-  const SEND_TIMEOUT_MS = 30_000;
+  const sendBody = JSON.stringify({ client_ref: clientRef, to, image_base64: imageBase64, mime: "image/jpeg", caption });
+  // Worker accept timeout is ~45s for screenshots; keep client headroom above that.
+  const SEND_TIMEOUT_MS = 60_000;
   const postSend = async (url) => fetchWithTimeout(`${url}/send`, {
     method: "POST",
     headers: { "Authorization": `Bearer ${CONFIG.WA_TOKEN}`, "Content-Type": "application/json" },
