@@ -172,21 +172,41 @@ const SEND_ACK_TIMEOUT_MS = Math.max(5_000, Number(process.env.SEND_ACK_TIMEOUT_
 /** Groups need longer: media upload + receipt fan-out is slower than DM SERVER_ACK. */
 const GROUP_DELIVERY_TIMEOUT_MS = Math.max(SEND_ACK_TIMEOUT_MS, Number(process.env.GROUP_DELIVERY_TIMEOUT_MS || 45_000));
 /**
- * Group sends must wait for a receipt / server ack before ✅.
- * Returning on Baileys accept-id alone logged success while war rooms stayed empty.
- * Set REQUIRE_GROUP_DELIVERY=0 only for emergency fast-fail probing.
+ * Optional: wait for group receipts before ✅. Default OFF — Baileys often never
+ * emits group receipts on this linked-device setup, which made Site Summary hang
+ * for 120s and still leave "Waiting for this message" stubs from timed-out uploads.
+ * False ✅ from accept-id alone is prevented by mediaUploadComplete + stub delete
+ * + non-poisoning late-accept handling, not by this wait.
  */
-const REQUIRE_GROUP_DELIVERY = !/^(0|false|no)$/i.test(String(process.env.REQUIRE_GROUP_DELIVERY ?? "1"));
+const REQUIRE_GROUP_DELIVERY = /^(1|true|yes)$/i.test(String(process.env.REQUIRE_GROUP_DELIVERY || ""));
 /**
- * Hard cap for sock.sendMessage. Cold linked-device sockets often need 30–40s after idle.
+ * Hard cap for sock.sendMessage. Give media uploads enough time to finish in-request
+ * so we do not abandon mid-upload (that creates permanent Waiting stubs in the group).
  */
-const SEND_ACCEPT_TIMEOUT_MS = Math.max(5_000, Number(process.env.SEND_ACCEPT_TIMEOUT_MS || 45_000));
+const SEND_ACCEPT_TIMEOUT_MS = Math.max(5_000, Number(process.env.SEND_ACCEPT_TIMEOUT_MS || 60_000));
+const SEND_ACCEPT_GRACE_MS = Math.max(0, Number(process.env.SEND_ACCEPT_GRACE_MS || 15_000));
 /** One WhatsApp outbound at a time so a hung upload cannot starve the next Site Summary send. */
 let sendChain = Promise.resolve();
 function withSendLock(work) {
   const run = sendChain.then(() => work(), () => work());
   sendChain = run.then(() => undefined, () => undefined);
   return run;
+}
+/** Wedged companion: repeated accept timeouts → soft reconnect (keeps link, clears hung uploads). */
+let consecutiveAcceptTimeouts = 0;
+function noteAcceptSuccess() {
+  consecutiveAcceptTimeouts = 0;
+}
+function noteAcceptTimeout() {
+  consecutiveAcceptTimeouts += 1;
+  if (consecutiveAcceptTimeouts < 2) return;
+  consecutiveAcceptTimeouts = 0;
+  logger.error("recycling WhatsApp socket after consecutive accept timeouts");
+  setTimeout(() => {
+    if (session.manualStop || session.reconnectTimer) return;
+    closeSocket(true);
+    scheduleReconnect();
+  }, 250);
 }
 const SERVER_ACK = proto.WebMessageInfo.Status.SERVER_ACK;
 const ERROR_STATUS = proto.WebMessageInfo.Status.ERROR;
@@ -829,12 +849,22 @@ async function sendToGroup(body) {
           SEND_ACCEPT_TIMEOUT_MS
         ))
       ]);
+      const deleteStub = async (messageId) => {
+        if (!messageId || !session.sock) return;
+        try {
+          await session.sock.sendMessage(body.to, { delete: { remoteJid: body.to, fromMe: true, id: messageId } });
+          logger.warn({ messageId, to: body.to }, "deleted incomplete WhatsApp media stub");
+        } catch (err) {
+          logger.warn({ messageId, to: body.to, err: err?.message || String(err) }, "could not delete incomplete media stub");
+        }
+      };
       const rememberLateAccept = (promise) => {
         promise.then(async (late) => {
           const lateId = late?.key?.id;
           if (!lateId) return;
           if ((hasImage || hasDocument) && !mediaUploadComplete(late.message)) {
-            logger.warn({ client_ref: body.client_ref, messageId: lateId, to: body.to }, "late send still missing media upload");
+            logger.warn({ client_ref: body.client_ref, messageId: lateId, to: body.to }, "late send still missing media upload — deleting stub");
+            await deleteStub(lateId);
             return;
           }
           // Keep proto for getMessage retries so peers can recover media if it did land.
@@ -854,18 +884,20 @@ async function sendToGroup(body) {
       } catch (acceptError) {
         if (acceptError?.status !== 504) throw acceptError;
         // Do not open a second sendMessage (that double-posts). Give the in-flight upload
-        // more time — cold sockets after deploy often finish just after the first cap.
-        logger.warn({ client_ref: body.client_ref, to: body.to, graceMs: 20_000 }, "accept timeout; waiting on in-flight send");
+        // more time — abandoning mid-upload leaves "Waiting for this message" stubs.
+        logger.warn({ client_ref: body.client_ref, to: body.to, graceMs: SEND_ACCEPT_GRACE_MS }, "accept timeout; waiting on in-flight send");
         try {
           sent = await Promise.race([
             sendPromise,
-            new Promise((_, reject) => setTimeout(() => reject(acceptError), 20_000))
+            new Promise((_, reject) => setTimeout(() => reject(acceptError), SEND_ACCEPT_GRACE_MS))
           ]);
         } catch (graceError) {
           rememberLateAccept(sendPromise);
+          noteAcceptTimeout();
           throw graceError;
         }
       }
+      noteAcceptSuccess();
       session.sock.sendPresenceUpdate("paused", body.to).catch(() => {});
       const messageId = sent?.key?.id ?? null;
       if (!messageId) throw Object.assign(new Error("WhatsApp did not return a message id."), { status: 502 });
@@ -875,6 +907,7 @@ async function sendToGroup(body) {
       // Stub without mediaKey/directPath → chats show "Waiting for this message" and never load.
       if ((hasImage || hasDocument) && !mediaUploadComplete(sent.message)) {
         logger.error({ messageId, to: body.to, client_ref: body.client_ref }, "media upload incomplete after sendMessage");
+        await deleteStub(messageId);
         throw Object.assign(new Error("WhatsApp did not finish uploading the image. Try again."), { status: 502 });
       }
       // Record this id before any optional delivery wait. The group echo must not enter report analysis.

@@ -206,7 +206,9 @@ async function captureTabScreenshot(tabId) {
   // available in background scripts (no DOM).
   // Keep under ~200KB so WhatsApp media upload finishes; oversized shots become
   // permanent "Waiting for this message" stubs when the CDN blob never lands.
-  const TARGET_W = 900;
+  // Keep screenshots small so WhatsApp CDN upload finishes; large JPEGs become
+  // permanent "Waiting for this message" stubs when the upload is abandoned.
+  const TARGET_W = 800;
   const resp = await fetch(dataUrl);
   const srcBlob = await resp.blob();
   const bitmap = await createImageBitmap(srcBlob);
@@ -216,7 +218,7 @@ async function captureTabScreenshot(tabId) {
   const ctx = canvas.getContext("2d");
   ctx.drawImage(bitmap, 0, 0, TARGET_W, h);
   bitmap.close();
-  const outBlob = await canvas.convertToBlob({ type: "image/jpeg", quality: 0.65 });
+  const outBlob = await canvas.convertToBlob({ type: "image/jpeg", quality: 0.55 });
   const arrayBuf = await outBlob.arrayBuffer();
   const bytes = new Uint8Array(arrayBuf);
   let binary = "";
@@ -410,8 +412,8 @@ async function sendWhatsApp(stationCode, breachingRows, { overrideGroup, tabId, 
     : `ssmon_${stationCode}_${windowId}`;
 
   const buildBody = (ref) => JSON.stringify({ client_ref: ref, to, image_base64: imageBase64, mime: "image/jpeg", caption });
-  // Accept + group-delivery wait can approach ~90s on a cold socket; keep headroom above that.
-  const SEND_TIMEOUT_MS = 120_000;
+  // Worker accept+grace is ~75s max; keep client headroom without hanging the Test button.
+  const SEND_TIMEOUT_MS = 90_000;
   const postSend = async (url, ref) => fetchWithTimeout(`${url}/send`, {
     method: "POST",
     headers: { "Authorization": `Bearer ${CONFIG.WA_TOKEN}`, "Content-Type": "application/json" },
