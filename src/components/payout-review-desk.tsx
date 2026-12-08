@@ -30,6 +30,7 @@ const STATUS: Record<string, { label: string; cls: string }> = {
   processing: { label: "Processing", cls: styles.processing },
   processing_blocked: { label: "Processing blocked", cls: styles.danger },
   resolved: { label: "Corrected", cls: styles.good },
+  approved: { label: "Approved", cls: styles.good },
   rejected: { label: "Rejected", cls: styles.muted }
 };
 const CATEGORIES: Record<string, string> = {
@@ -304,7 +305,7 @@ export async function PayoutReviewDesk({
     month: facetPublications.get(String(row.publication_id))?.month ?? "",
     search: [facetPublications.get(String(row.publication_id))?.search,row.reason,row.category].filter(Boolean).join(" ")
   }));
-  const statusLabels: Record<string,string> = { active: "All active stages", initial: "Initial review", final: "Final approval", processing: "Processing", closed: "All closed", resolved: "Resolved / previously closed", rejected: "Rejected", all: "All statuses" };
+  const statusLabels: Record<string,string> = { active: "All active stages", initial: "Initial review", final: "Final approval", processing: "Processing", closed: "All closed", resolved: "Resolved / previously closed", rejected: "Rejected", approved: "Approved", all: "All statuses" };
   const count = (statuses: string[]) => (countsResult.data ?? []).filter((row) => statuses.includes(row.status)).length;
   const applications=shown.length?await supabaseAdmin.from("workforce_dispute_application_jobs").select("dispute_id,state,last_error,applied_at,publication_id").eq("company_id",company).in("dispute_id",shown.map(d=>d.id)):{data:[],error:null};
   const applicationById=new Map((applications.data??[]).map(row=>[row.dispute_id,row]));
@@ -377,6 +378,7 @@ export async function PayoutReviewDesk({
             {dispute.status === "rejected" ? (
               <p className={styles.proposal}><b>Final decision:</b> “{dispute.resolution || dispute.proposed_note}”{dispute.final_approved_by_name || dispute.approved_by_name ? <small> · approved by {dispute.final_approved_by_name || dispute.approved_by_name}</small> : null}</p>
             ) : null}
+            {dispute.status === "approved" ? <p className={styles.approval}><b>Approved:</b> {dispute.approved_by_name} · {when(dispute.resolved_at)}{dispute.resolution ? <><br/>{dispute.resolution}</> : null}</p> : null}
             {dispute.status === "resolved" ? (
               <div className={styles.resolution}>
                 <p><b>{dispute.legacy_resolution_unverified ? "Closed previously · no new payout adjustment" : "Processor-applied correction · revised publication and net change system-verified"}</b></p>
@@ -391,6 +393,11 @@ export async function PayoutReviewDesk({
             {dispute.status === "open" ? (
               canInitial ? (
                 <div className={styles.initialActions}>
+                    <form action={action} className={styles.simpleAction}>
+                      <input name="dispute_id" type="hidden" value={dispute.id}/><input name="expected_version" type="hidden" value={dispute.version}/>
+                      <input name="note" maxLength={1000} placeholder="Approval note (optional)" aria-label="Approval note"/>
+                      <button className="button" name="transition" value="approve">Approve</button>
+                    </form>
                     <form id={`reject-${disputeId}`} action={action} className={styles.simpleAction}>
                       <input name="dispute_id" type="hidden" value={dispute.id} />
                       <input name="expected_version" type="hidden" value={String(dispute.version || 1)} />
@@ -406,6 +413,7 @@ export async function PayoutReviewDesk({
               sameInitialActor ? <p className={styles.hint}>You performed the initial review. A different final approver must decide.</p>
                 : canFinal ? (
                   <div className={styles.finalActions}>
+                    <form action={action} className={styles.simpleAction}><input name="dispute_id" type="hidden" value={dispute.id}/><input name="expected_version" type="hidden" value={dispute.version}/><input name="note" maxLength={1000} placeholder="Approval note (optional)" aria-label="Approval note"/><button className="button" name="transition" value="approve">Approve</button></form>
                     <form action={action} className={styles.simpleAction}><input name="dispute_id" type="hidden" value={dispute.id}/><input name="expected_version" type="hidden" value={dispute.version}/><input name="note" required maxLength={1000} aria-label="Rejection reason" placeholder="Reason the associate will see"/><button className="button secondary" name="transition" value="reject">Reject</button></form>
                     <form id={`final-${disputeId}`} action={action} className={styles.simpleAction}>
                       <input name="dispute_id" type="hidden" value={dispute.id} />
@@ -485,7 +493,7 @@ export async function PayoutReviewDesk({
         <div><span>Initial review</span><strong><DisputeLiveCount initial={count(["open"])} statuses={["open"]}/></strong></div>
         <div><span>Final approval</span><strong><DisputeLiveCount initial={count(["in_review", "pending_final_approval"])} statuses={["in_review", "pending_final_approval"]}/></strong></div>
         <div><span>Processing</span><strong><DisputeLiveCount initial={count(["approved_for_processing", "processing", "processing_blocked"])} statuses={["approved_for_processing", "processing", "processing_blocked"]}/></strong></div>
-        <div><span>Closed</span><strong><DisputeLiveCount initial={count(["resolved", "rejected"])} statuses={["resolved", "rejected"]}/></strong><a href="/payments/disputes?status=closed">View history</a></div>
+        <div><span>Closed</span><strong><DisputeLiveCount initial={count(["resolved", "rejected", "approved"])} statuses={["resolved", "rejected", "approved"]}/></strong><a href="/payments/disputes?status=closed">View history</a></div>
         <p className={styles.flow}>Associate → Manager review → Finance approval → Accounts correction → Verified closure</p>
       </div>
       {workflowResult.error || !companyWorkflow ? (
@@ -499,6 +507,7 @@ export async function PayoutReviewDesk({
         </div>
       ) : null}
       <nav className={styles.queueTabs} aria-label="Dispute queue"><a className={view==="mine"?styles.queueActive:undefined} href="/payments/disputes?view=mine">Needs my action</a><a className={view==="team"?styles.queueActive:undefined} href="/payments/disputes?view=team">My team / allocation</a></nav>
+      <nav className={styles.queueTabs} aria-label="Dispute decisions"><a className={selectedStatuses.includes("approved")?styles.queueActive:undefined} href="/payments/disputes?view=team&status=approved">Approved disputes</a><a className={selectedStatuses.includes("rejected")?styles.queueActive:undefined} href="/payments/disputes?view=team&status=rejected">Rejected disputes</a></nav>
       <DisputeAutoFilters selected={selectedFilters} query={params.q??""} view={view} run={payrollRun} size={size}
         facets={facetRows.filter(row=>!query||row.search.toLowerCase().includes(query)).map(row=>({...row,search:""}))}
         labels={{status:statusLabels,station:Object.fromEntries(stationCode),category:CATEGORIES}}/>

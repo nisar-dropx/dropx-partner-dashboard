@@ -30,6 +30,9 @@ async function payoutRoute(companyId: string, dispute: Record<string, unknown>) 
 
 function noticeFor(action: string, dispute: Record<string, unknown>): Notice | null {
   const status = String(dispute.status || "");
+  if (action === "approve" && status === "approved") {
+    return {eventCode:"payout_dispute_approved",decision:"Your payout dispute was approved and closed."};
+  }
   if (action === "approve_final" && status === "approved_for_processing") {
     return {
       eventCode: "payout_dispute_approved",

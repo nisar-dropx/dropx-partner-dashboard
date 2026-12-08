@@ -18,6 +18,14 @@ test('successive ticket saves keep the original counter basis and reject stale r
  const current=updates;updates=mergeDisputeChange(updates,{id:'one',fromStatus:'open',status:'pending_final_approval',version:2});
  assert.equal(updates,current);assert.equal(updates.get('one').version,3);
 });
+
+test('direct approval removes pending work and increases closed and approved counts once',()=>{
+ const saved={id:'one',fromStatus:'open',status:'approved',version:2,removed:true};
+ const updates=mergeDisputeChange(mergeDisputeChange(new Map(),saved),saved);
+ assert.equal(liveDisputeCount(1,['open'],updates.values()),0);
+ assert.equal(liveDisputeCount(3,['approved'],updates.values()),4);
+ assert.equal(liveDisputeCount(5,['resolved','rejected','approved'],updates.values()),6);
+});
 test('automatic filters retain multiple selections and queue scope while resetting pagination',()=>{
  const selected={status:['initial','final'],station:['A','B'],category:['counts','loss'],month:['2026-10','2026-11']};
  const href=disputeFilterHref('/payments/disputes',selected,'  worker  ','team','run-id',50);

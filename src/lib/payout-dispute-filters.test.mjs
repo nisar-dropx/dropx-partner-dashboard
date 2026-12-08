@@ -20,6 +20,15 @@ test('multi-select is OR within a filter and AND across filters; URL serializati
  assert.deepEqual(disputeSelections(['A,B','B','C']),['A','B','C']);
  for(const key of Object.keys(filters))assert.deepEqual(disputeSelections(filters[key].join(',')),filters[key]);
 });
+
+test('direct approvals are terminal and can be viewed separately from rejected disputes',()=>{
+ const approved={...rows[0],status:'approved'};
+ assert.equal(matchesDisputeFilters(approved,selected),false);
+ assert.equal(matchesDisputeFilters(approved,{...selected,status:['approved']}),true);
+ assert.equal(matchesDisputeFilters(approved,{...selected,status:['closed']}),true);
+ assert.equal(matchesDisputeFilters(approved,{...selected,status:['rejected']}),false);
+ assert.ok(disputeFilterOptions([...rows,approved],selected).status.includes('approved'));
+});
 test('facets use all matching metadata, ignore their own filter and preserve zero-match selections',()=>{
  const filters={...selected,station:['A'],category:['counts','missing']};
  const options=disputeFilterOptions(rows,filters);

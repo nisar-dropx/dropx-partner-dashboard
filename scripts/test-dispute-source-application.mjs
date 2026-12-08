@@ -131,5 +131,30 @@ export async function testDisputeApplication(db,{C,S,A1,A2,ok}) {
  await db.query(`update workforce_payout_disputes set status='open' where id=$1`,[attendance.D]);
  await assert.rejects(db.query(`select workforce_dispute_transition_v3($1,$2,$3,'Test',$4,'reject',(select version from workforce_payout_disputes where id=$2),array[$5]::uuid[],'{"note":"x"}')`,[C,attendance.D,A1,actorRoles,S]),/source correction has already been applied/i);
  ok('Applied source corrections cannot be abandoned by rejection',true);
+ const approvalMigration=readFileSync('supabase/migrations/20261208110000_payout_dispute_direct_approval.sql','utf8');
+ await db.exec(approvalMigration);await db.exec(approvalMigration);
+ const direct=await fixture('outstanding','attendance');
+ await db.query(`update workforce_payout_disputes set status='open',initial_reviewed_by=null,final_approved_by=null where id=$1`,[direct.D]);
+ const approveNow=async({actor=A1,roles=actorRoles,version=1,locations=[S],company=C,note=''}={})=>(await db.query(`select * from workforce_dispute_transition_v3($1,$2,$3,'Direct approval test',$4,'approve',$5,$6,$7)`,[company,direct.D,actor,roles,version,locations,JSON.stringify({note})])).rows[0];
+ await assert.rejects(approveNow({roles:[]}),/assigned reviewer/);
+ await assert.rejects(approveNow({locations:[]}),/scope/);
+ await assert.rejects(approveNow({company:uuid()}),/scope/);
+ await assert.rejects(approveNow({version:8}),/changed/);
+ await assert.rejects(approveNow({note:'x'.repeat(1001)}),/1,000/);
+ const beforeInputs=(await db.query('select count(*)::int n from input_batches')).rows[0].n;
+ const approved=await approveNow();
+ ok('Assigned reviewer approves directly without a second action or required note',approved.status==='approved'&&approved.version===2&&approved.final_approved_by===null&&approved.resolution==='Approved directly.');
+ ok('Direct approval does not queue or claim a financial correction',(await db.query('select count(*)::int n from workforce_dispute_application_jobs where dispute_id=$1',[direct.D])).rows[0].n===0&&(await db.query('select count(*)::int n from input_batches')).rows[0].n===beforeInputs);
+ const approvalEvents=(await db.query(`select * from workforce_payout_dispute_events where dispute_id=$1 and event_type='approve'`,[direct.D])).rows;
+ ok('Direct approval records terminal status, actor and no-payout-change audit',approvalEvents.length===1&&approvalEvents[0].to_status==='approved'&&approvalEvents[0].metadata.payout_changed===false);
+ await assert.rejects(approveNow(),/changed/);
+ await assert.rejects(approveNow({version:2}),/waiting for review/);
+ const finalDirect=await fixture('outstanding','attendance');
+ await db.query(`update workforce_payout_disputes set status='pending_final_approval',proposed_by=$2,final_approved_by=null where id=$1`,[finalDirect.D,A1]);
+ const approveFinalDirect=actor=>db.query(`select * from workforce_dispute_transition_v3($1,$2,$3,'Test',$4,'approve',1,array[$5]::uuid[],'{}')`,[C,finalDirect.D,actor,actorRoles,S]);
+ await assert.rejects(approveFinalDirect(A1),/different final reviewer/);
+ ok('Independent final reviewer can close the dispute by direct approval',(await approveFinalDirect(A2)).rows[0].status==='approved');
+ await assert.rejects(db.query(`select workforce_dispute_transition_v3($1,$2,$3,'Test',$4,'approve',(select version from workforce_payout_disputes where id=$2),array[$5]::uuid[],'{}')`,[C,processingRejection.D,A1,actorRoles,S]),/waiting for review/);
+ await assert.rejects(db.query(`select workforce_dispute_transition_v3($1,$2,$3,'Test',$4,'approve',(select version from workforce_payout_disputes where id=$2),array[$5]::uuid[],'{}')`,[C,attendance.D,A1,actorRoles,S]),/source correction has already been applied/i);
 }
 

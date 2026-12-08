@@ -17,6 +17,7 @@ const ACTIONS = new Set([
   "propose_correction",
   "propose_rejection",
   "reject",
+  "approve",
   "approve_final",
   "send_back",
   "claim_processing",
@@ -62,7 +63,7 @@ export async function performPayoutReview(form: FormData): Promise<PayoutReviewR
   const payload: Record<string, unknown> = { note: note || null, portal: ops ? "ops" : "workforce" };
   const companyId = requireCompanyId(auth);
   let actorRoleIds = auth.effectiveRoleIds;
-  if (!ops && ["approve_final", "send_back", "return_review", "reject"].includes(action)) {
+  if (!ops && ["approve_final", "send_back", "return_review", "reject", "approve"].includes(action)) {
     const dispute = await supabaseAdmin.from("workforce_payout_disputes")
       .select("station_id").eq("company_id", companyId).eq("id", disputeId).single();
     if (dispute.error || !dispute.data) throw new Error("Dispute is unavailable. Refresh and try again.");

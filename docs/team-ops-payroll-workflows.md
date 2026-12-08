@@ -1,3 +1,14 @@
+## Direct dispute approval — 8 December 2026
+
+Assigned reviewers can Approve a review-stage dispute directly. It closes as
+`approved`, leaves pending queues, and appears in Approved disputes/history.
+This accepts the dispute without applying a source correction or claiming a
+verified payout change. Existing correction processing remains available separately.
+Company/location scope, stage roles, optimistic versions, final-stage independence
+and the applied-source guard remain enforced. Approval notes are optional; every
+decision retains actor/time and an immutable event. Migration:
+`20261208110000_payout_dispute_direct_approval.sql`.
+
 ## Explicit excluded-count inclusion — 7 December 2026
 
 The day-wise exclusion popup can replace the payable production count for one

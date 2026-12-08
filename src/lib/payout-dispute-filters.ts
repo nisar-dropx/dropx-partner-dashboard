@@ -3,7 +3,7 @@ export const DISPUTE_STATUS_GROUPS: Record<string, string[] | null> = {
   mine: DISPUTE_ACTIVE_STATUSES, active: DISPUTE_ACTIVE_STATUSES,
   initial: ["open"], final: ["in_review", "pending_final_approval"],
   processing: ["approved_for_processing", "processing", "processing_blocked"],
-  resolved: ["resolved"], closed: ["resolved", "rejected"], rejected: ["rejected"], all: null
+  resolved: ["resolved"], closed: ["resolved", "rejected", "approved"], rejected: ["rejected"], approved: ["approved"], all: null
 };
 export function disputeSelections(value: string | string[] | undefined) {
   return [...new Set((Array.isArray(value) ? value : [value ?? ""]).flatMap(v => v.split(",")).map(v => v.trim()).filter(Boolean))];
