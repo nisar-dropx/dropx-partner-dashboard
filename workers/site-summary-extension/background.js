@@ -362,7 +362,7 @@ async function pickOpenWaUrl(candidates) {
   return "";
 }
 
-async function sendWhatsApp(stationCode, breachingRows, { overrideGroup, tabId } = {}) {
+async function sendWhatsApp(stationCode, breachingRows, { overrideGroup, tabId, forceTestRef } = {}) {
   const to = overrideGroup || groupFor(stationCode);
   if (!to) { addLog(`⚠ ${stationCode}: no group JID — skipped`); return { ok: false, reason: "no_group" }; }
 
@@ -402,16 +402,20 @@ async function sendWhatsApp(stationCode, breachingRows, { overrideGroup, tabId }
     imageBase64 = btoa(binary);
   }
 
-  const windowId  = Math.floor(Date.now() / cooldownMs());
-  const clientRef = `ssmon_${stationCode}_${windowId}`;
+  const windowId = Math.floor(Date.now() / cooldownMs());
+  // Cooldown window keeps automatic re-alerts idempotent. Manual tests (and 504
+  // retries below) use a fresh ref so a prior late/504 cache cannot fake ✅.
+  let clientRef = (forceTestRef || overrideGroup)
+    ? `ssmon_test_${stationCode}_${Date.now()}`
+    : `ssmon_${stationCode}_${windowId}`;
 
-  const sendBody = JSON.stringify({ client_ref: clientRef, to, image_base64: imageBase64, mime: "image/jpeg", caption });
-  // Worker accept timeout is ~45s for screenshots; keep client headroom above that.
-  const SEND_TIMEOUT_MS = 60_000;
-  const postSend = async (url) => fetchWithTimeout(`${url}/send`, {
+  const buildBody = (ref) => JSON.stringify({ client_ref: ref, to, image_base64: imageBase64, mime: "image/jpeg", caption });
+  // Worker accept+grace can reach ~65s on a cold socket; keep client headroom above that.
+  const SEND_TIMEOUT_MS = 80_000;
+  const postSend = async (url, ref) => fetchWithTimeout(`${url}/send`, {
     method: "POST",
     headers: { "Authorization": `Bearer ${CONFIG.WA_TOKEN}`, "Content-Type": "application/json" },
-    body: sendBody,
+    body: buildBody(ref),
   }, SEND_TIMEOUT_MS);
 
   // Prefer an open WhatsApp host (portal + Render A/B). Never POST to a suspended service.
@@ -448,7 +452,7 @@ async function sendWhatsApp(stationCode, breachingRows, { overrideGroup, tabId }
     if (!usedUrl) break;
     tried.add(usedUrl);
     try {
-      r = await postSend(usedUrl);
+      r = await postSend(usedUrl, clientRef);
       lastErr = "";
     } catch (e) {
       r = null;
@@ -461,13 +465,19 @@ async function sendWhatsApp(stationCode, breachingRows, { overrideGroup, tabId }
     if (r && isSuspendedHostResponse(r.status, lastBody)) {
       addLog(`⚠ ${usedUrl} suspended — skipping`);
     } else if (r && r.status === 504) {
-      // Cold WhatsApp socket after worker deploy — one same-host retry often succeeds.
+      // Cold socket: first attempt timed out. Retry with a NEW client_ref so we do a
+      // real second post — same-ref retry used to return a cached late id as ✅ with
+      // nothing visible in the war room.
+      const retryRef = `${clientRef}_r${Date.now()}`;
       addLog(`⚠ ${usedUrl} accept timeout — retrying once`);
-      await sleep(1500);
+      await sleep(2000);
       try {
-        r = await postSend(usedUrl);
+        r = await postSend(usedUrl, retryRef);
         lastBody = "";
-        if (r.ok) break;
+        if (r.ok) {
+          clientRef = retryRef;
+          break;
+        }
         lastBody = await r.text();
       } catch (e) {
         r = null;
@@ -504,6 +514,9 @@ async function sendTest() {
     oid: "TEST", items: "3", associate: "testuser",
     elapsedText: "00:26", elapsedS: 26, slaText: "00:15", slaS: 15, red: true,
   }];
+  // Force a unique client_ref path: reuse the testing-group branch (timestamp ref)
+  // even when posting to the live war room, so Test never hits a cooldown cache.
+  const forceUnique = { forceTestRef: true };
   const tab = await getSiteSummaryTab().catch(() => null);
   if (tab) {
     try {
@@ -515,7 +528,11 @@ async function sendTest() {
       const stationCode = CONFIG.STORE_MAP[storeId] || "TEST";
       const realRows    = (data?.rows || []).filter(r => r.elapsedS != null && r.elapsedS > 0);
       const rows        = realRows.length ? realRows : fakeRows;
-      const result = await sendWhatsApp(stationCode, rows, { overrideGroup: overrideGroup || undefined, tabId: tab.id });
+      const result = await sendWhatsApp(stationCode, rows, {
+        overrideGroup: overrideGroup || undefined,
+        tabId: tab.id,
+        ...forceUnique,
+      });
       addLog(`🔔 Test sent for ${stationCode}`);
       return { ok: true, ...result };
     } catch (e) {
@@ -525,7 +542,10 @@ async function sendTest() {
     }
   }
   try {
-    const result = await sendWhatsApp(CONFIG.STATIONS[0] || "TEST", fakeRows, { overrideGroup: overrideGroup || undefined });
+    const result = await sendWhatsApp(CONFIG.STATIONS[0] || "TEST", fakeRows, {
+      overrideGroup: overrideGroup || undefined,
+      ...forceUnique,
+    });
     addLog("🔔 Test sent (fake data — no Site Summary tab open)");
     return { ok: true, ...result };
   } catch (e) {
