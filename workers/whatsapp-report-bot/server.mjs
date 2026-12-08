@@ -639,6 +639,25 @@ async function startSocket({ method, phone = null }) {
       return undefined;
     },
   });
+  // Baileys still calls sock.groupMetadata when the cache callback misses. Patch it so
+  // a warm entry is reused — otherwise every war-room send pays a ~40–50s IQ.
+  const rawGroupMetadata = sock.groupMetadata.bind(sock);
+  sock.groupMetadata = async (jid) => {
+    const hit = session.groupMetadata.get(jid);
+    if (hit && Array.isArray(hit.participants) && hit.participants.length > 0) {
+      return hit;
+    }
+    const meta = await rawGroupMetadata(jid);
+    if (meta?.id) {
+      session.groupMetadata.set(meta.id, meta);
+      session.groups.set(meta.id, {
+        subject: meta.subject ?? "",
+        size: Array.isArray(meta.participants) ? meta.participants.length : 0,
+        announce: Boolean(meta.announce)
+      });
+    }
+    return meta;
+  };
   session.sock = sock;
   setState("connecting");
   logger.info({ registered }, "starting whatsapp socket");
