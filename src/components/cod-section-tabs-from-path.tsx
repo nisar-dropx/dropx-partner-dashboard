@@ -5,6 +5,7 @@ import { CodSectionTabs } from "@/components/cod-section-tabs";
 
 type CodTabKey =
   | "status"
+  | "eod"
   | "executive-reconciliation"
   | "submission"
   | "cash-in-associate"
@@ -12,6 +13,7 @@ type CodTabKey =
   | "portal-checks";
 
 function tabFromPath(pathname: string): CodTabKey {
+  if (pathname.includes("/cod/eod")) return "eod";
   if (pathname.includes("/cod/status")) return "status";
   if (pathname.includes("/cod/submission")) return "submission";
   if (pathname.includes("/cod/cash-in-associate")) return "cash-in-associate";

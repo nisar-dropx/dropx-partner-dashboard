@@ -1,8 +1,8 @@
 'use client';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { facetRows } from '@/lib/dependent-filters';
-import { CompactFilter } from './compact-filter';
-import styles from './status.module.css';
+import { CompactFilter } from '../status/compact-filter';
+import styles from './eod.module.css';
 
 type StationEod = {
   locationId: string;
@@ -34,7 +34,7 @@ const toneLabel: Record<ToneFilter, string> = {
   unavailable: 'Not evaluated',
 };
 
-export function CodEodStrip({ locationIds }: { locationIds: string[] }) {
+export function CodEodClient({ locationIds }: { locationIds: string[] }) {
   const [stations, setStations] = useState<StationEod[]>([]);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
@@ -80,17 +80,17 @@ export function CodEodStrip({ locationIds }: { locationIds: string[] }) {
   };
 
   return (
-    <section className={styles.eodStrip} aria-label="EOD cash and RTS">
-      <div className={styles.eodHead}>
+    <div className={styles.root}>
+      <div className={styles.toolbar}>
         <div>
-          <strong>EOD cash · RTS</strong>
-          <small>Route close + 1h grace → OpsPulse Completed · SCC roster · BoardRTS · certificate at DA close time. Alerts go to Dark Store Testing until production unlock.</small>
+          <strong>Today’s EOD cash · RTS</strong>
+          <small>Route close + 1h grace → OpsPulse Completed · SCC roster · BoardRTS · certificate at DA close time. WhatsApp alerts stay on Dark Store Testing until production unlock.</small>
         </div>
         <button type="button" className={styles.refresh} disabled={loading} onClick={() => void load()}>
-          {loading ? 'Refreshing…' : 'Refresh EOD strip'}
+          {loading ? 'Refreshing…' : 'Refresh'}
         </button>
       </div>
-      <div className={styles.eodKpis}>
+      <div className={styles.kpis} aria-label="EOD totals">
         <article><span>Incomplete entries</span><strong className={totals.incomplete ? styles.bad : styles.good}>{totals.incomplete}</strong></article>
         <article><span>Missing on SCC</span><strong className={totals.missingScc ? styles.bad : styles.good}>{totals.missingScc}</strong></article>
         <article><span>In 1h grace</span><strong className={styles.active}>{totals.waitingGrace}</strong></article>
@@ -98,14 +98,16 @@ export function CodEodStrip({ locationIds }: { locationIds: string[] }) {
         <article><span>Certificates sent</span><strong className={styles.neutral}>{totals.certificates}</strong></article>
       </div>
       <div className={styles.filters}>
-        <CompactFilter label="EOD stations" values={codes} onChange={setCodes} options={facets.options('station', stations.map((s) => ({ value: s.stationCode, label: s.stationCode })))} />
-        <CompactFilter label="EOD status" values={tone} onChange={setTone} options={facets.options('tone', (Object.keys(toneLabel) as ToneFilter[]).map((value) => ({ value, label: toneLabel[value] })))} />
+        <CompactFilter label="Stations" values={codes} onChange={setCodes} options={facets.options('station', stations.map((s) => ({ value: s.stationCode, label: s.stationCode })))} />
+        <CompactFilter label="Status" values={tone} onChange={setTone} options={facets.options('tone', (Object.keys(toneLabel) as ToneFilter[]).map((value) => ({ value, label: toneLabel[value] })))} />
       </div>
       {error && <p className={styles.error} role="alert">{error}</p>}
-      {!error && !stations.length && !loading && <p className={styles.note}>No EOD evaluations yet for today. The 15-minute cron fills this after the first run (`/api/cron/cod-eod-reconciliation?test=1`).</p>}
+      {!error && !stations.length && !loading && (
+        <p className={styles.note}>No EOD evaluations yet for today. The 15-minute cron fills this after the first run (`/api/cron/cod-eod-reconciliation?test=1`).</p>
+      )}
       {!!visible.length && (
-        <div className={styles.eodTableWrap}>
-          <table className={styles.eodTable}>
+        <div className={styles.tableWrap}>
+          <table className={styles.table}>
             <thead>
               <tr>
                 <th>Station</th>
@@ -136,6 +138,9 @@ export function CodEodStrip({ locationIds }: { locationIds: string[] }) {
           </table>
         </div>
       )}
-    </section>
+      {!loading && !error && stations.length > 0 && !visible.length && (
+        <p className={styles.empty}>No stations match these filters.</p>
+      )}
+    </div>
   );
 }

@@ -194,7 +194,8 @@ function modelOperations(mode: OperatingMode): NavItem {
       { code: "station_audits", label: "Physical Shipment Audit", href: "/physical-audit" },
       { code: "station_audits", label: "Station Audits", href: "/audits" },
       { code: "cod_reports", label: "COD Slip Review", href: "/cod/pending" },
-      { code: "cod_reports", label: "COD Status", href: "/cod/status" }
+      { code: "cod_reports", label: "COD Status", href: "/cod/status" },
+      { code: "cod_reports", label: "EOD cash · RTS", href: "/cod/eod" }
     ]
   };
 }

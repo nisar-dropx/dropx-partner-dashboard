@@ -11,7 +11,8 @@ const codSections = [
   { href: "/cod/validation", key: "validation", label: "Validation", visible: false },
   { href: "/cod/portal-checks", key: "portal-checks", label: "Portal Checks", visible: false },
   { href: "/cod/pending", key: "pending", label: "COD Slip Review", visible: true },
-  { href: "/cod/status", key: "status", label: "COD Status", visible: true }
+  { href: "/cod/status", key: "status", label: "COD Status", visible: true },
+  { href: "/cod/eod", key: "eod", label: "EOD cash · RTS", visible: true }
 ] as const;
 
 export function CodSectionTabs({ active }: { active: typeof codSections[number]["key"] }) {

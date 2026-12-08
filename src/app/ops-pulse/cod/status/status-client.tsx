@@ -11,7 +11,6 @@ import { CodExcelDownload } from './excel-download';
 import { CompactFilter } from './compact-filter';
 import { StationTeam } from './station-team';
 import { CmsFollowUp } from './cms-followup';
-import { CodEodStrip } from './eod-strip';
 import { overdueCodRemittances } from '@/lib/ops-pulse/cod-cms-followup';
 import { codRefreshDue } from '@/lib/ops-pulse/cod-refresh';
 import { formatOpsDate, formatOpsDateTime } from '@/lib/ops-pulse/date-format';
@@ -161,7 +160,6 @@ export function CodStatusClient({ locations }: { locations: CodStatusLocation[] 
       {dateMode==='custom' && <label>Collection date<input type="date" aria-label="Collection date" value={customDate} max={today} onChange={e=>{if(validCollectionDate(e.target.value,today))setCustomDate(e.target.value);}}/></label>}
       <small>Prepare Deposit and Remittances remain live balances; the portal does not attribute those totals to a collection date.</small>
     </section>
-    <CodEodStrip locationIds={locations.map((l) => l.id)} />
     <div className={styles.filters}>
       <input aria-label="Find station" placeholder="Find station…" value={search} onChange={e=>setSearch(e.target.value)} />
       <CompactFilter label="Region" values={region} onChange={setRegion} options={facets.options('region', [...options.regions.map(option),{value:'__unmapped',label:'Region not mapped'}])}/>

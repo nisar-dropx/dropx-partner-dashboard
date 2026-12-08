@@ -6,7 +6,7 @@ import { COD_EOD_STATION_DRIVER_ID, istDate } from "@/lib/ops-pulse/cod-eod-core
 
 export const dynamic = "force-dynamic";
 
-/** Compact EOD alert-state strip for COD Status (permission-scoped). */
+/** EOD cash · RTS page data (permission-scoped). */
 export async function GET(request: Request) {
   const auth = await requirePagePermission("cod_reports", "access");
   const companyId = requireCompanyId(auth);
