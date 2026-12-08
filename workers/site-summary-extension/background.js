@@ -301,11 +301,12 @@ async function sendWhatsApp(stationCode, breachingRows, { overrideGroup, tabId }
   const clientRef = `ssmon_${stationCode}_${windowId}`;
 
   const sendBody = JSON.stringify({ client_ref: clientRef, to, image_base64: imageBase64, mime: "image/png", caption });
+  // Worker may queue behind other sends (presence + media + group receipt ≈ up to ~90s).
   const postSend = async (url) => fetchWithTimeout(`${url}/send`, {
     method: "POST",
     headers: { "Authorization": `Bearer ${CONFIG.WA_TOKEN}`, "Content-Type": "application/json" },
     body: sendBody,
-  }, 20_000);
+  }, 90_000);
 
   let usedUrl = await resolveWaUrl(false);
   let r;
