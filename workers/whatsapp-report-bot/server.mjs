@@ -185,7 +185,7 @@ const REQUIRE_GROUP_DELIVERY = /^(1|true|yes)$/i.test(String(process.env.REQUIRE
  * (linked-device fan-out often never happens). Keep short so cold sockets fail fast.
  * Set 0 to disable. Full REQUIRE_GROUP_DELIVERY still uses GROUP_DELIVERY_TIMEOUT_MS.
  */
-const GROUP_RECEIPT_WAIT_MS = Math.max(0, Number(process.env.GROUP_RECEIPT_WAIT_MS || 15_000));
+const GROUP_RECEIPT_WAIT_MS = Math.max(0, Number(process.env.GROUP_RECEIPT_WAIT_MS || 25_000));
 /**
  * Hard cap for sock.sendMessage. Give media uploads enough time to finish in-request
  * so we do not abandon mid-upload (that creates permanent Waiting stubs in the group).
@@ -1065,13 +1065,15 @@ async function sendToGroup(body) {
       }, "send accepted");
       // Group fan-out proof: Baileys often returns an id while war rooms stay empty on Render
       // (old Railway host in dropx-monitor.zip was faster/more reliable). Do not ✅ without a receipt.
+      let unconfirmed = false;
       if (!isDirect && GROUP_RECEIPT_WAIT_MS > 0) {
         const waitMs = REQUIRE_GROUP_DELIVERY ? GROUP_DELIVERY_TIMEOUT_MS : GROUP_RECEIPT_WAIT_MS;
         try {
           await waitForGroupDelivery(messageId, body.to, waitMs);
         } catch (confirmError) {
-          sentRefs.set(body.client_ref, { id: messageId, unconfirmed: true });
-          await writeJsonAtomic(SENT_FILE, sentRefs.entries()).catch(() => {});
+          // Message already has a WA id (and media uploaded). Returning 504 here made Site
+          // Summary retry with a new client_ref and double-post while logging ❌.
+          unconfirmed = true;
           logger.warn({
             client_ref: body.client_ref,
             messageId,
@@ -1079,10 +1081,14 @@ async function sendToGroup(body) {
             waitMs,
             err: confirmError instanceof Error ? confirmError.message : String(confirmError)
           }, "WhatsApp accepted the message but delivery was not confirmed in time");
-          throw Object.assign(
-            confirmError instanceof Error ? confirmError : new Error(String(confirmError)),
-            { status: 504, id: messageId }
-          );
+          if (REQUIRE_GROUP_DELIVERY) {
+            sentRefs.set(body.client_ref, { id: messageId, unconfirmed: true });
+            await writeJsonAtomic(SENT_FILE, sentRefs.entries()).catch(() => {});
+            throw Object.assign(
+              confirmError instanceof Error ? confirmError : new Error(String(confirmError)),
+              { status: 504, id: messageId }
+            );
+          }
         }
       } else if (isDirect && REQUIRE_GROUP_DELIVERY) {
         try {
@@ -1096,7 +1102,7 @@ async function sendToGroup(body) {
           );
         }
       }
-      // Persist only after confirmation (or when group receipt wait is disabled).
+      if (unconfirmed) result.unconfirmed = true;
       sentRefs.set(body.client_ref, result);
       await writeJsonAtomic(SENT_FILE, sentRefs.entries()).catch(() => {});
       const quotedEntry = quotedId ? chatLog.list(body.to).find((entry) => entry.id === quotedId) : null;

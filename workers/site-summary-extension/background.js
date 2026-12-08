@@ -466,9 +466,17 @@ async function sendWhatsApp(stationCode, breachingRows, { overrideGroup, tabId, 
     if (r && isSuspendedHostResponse(r.status, lastBody)) {
       addLog(`⚠ ${usedUrl} suspended — skipping`);
     } else if (r && r.status === 504) {
-      // Cold socket: first attempt timed out. Retry with a NEW client_ref so we do a
-      // real second post — same-ref retry used to return a cached late id as ✅ with
-      // nothing visible in the war room.
+      // 504 with a WhatsApp id = message already handed to WA (receipt wait expired).
+      // Retrying with a new client_ref double-posts the same alert in the war room while
+      // the extension still logs ❌ — that is what TTB3 just did.
+      let postedId = parseSendId(lastBody);
+      if (postedId) {
+        addLog(`⚠ ${stationCode} → posted (${postedId}) but group ack was slow — not retrying`);
+        r = { ok: true, status: 200 };
+        lastBody = "";
+        break;
+      }
+      // True accept timeout (no id yet): one fresh-ref retry on a cold socket.
       const retryRef = `${clientRef}_r${Date.now()}`;
       addLog(`⚠ ${usedUrl} accept timeout — retrying once`);
       await sleep(2000);
@@ -480,6 +488,13 @@ async function sendWhatsApp(stationCode, breachingRows, { overrideGroup, tabId, 
           break;
         }
         lastBody = await r.text();
+        postedId = r.status === 504 ? parseSendId(lastBody) : null;
+        if (postedId) {
+          addLog(`⚠ ${stationCode} → posted (${postedId}) but group ack was slow — not retrying`);
+          r = { ok: true, status: 200 };
+          lastBody = "";
+          break;
+        }
       } catch (e) {
         r = null;
         lastErr = e?.message || "network error";
@@ -504,6 +519,15 @@ async function sendWhatsApp(stationCode, breachingRows, { overrideGroup, tabId, 
   const dest = overrideGroup ? "testing" : "war_room";
   addLog(`✅ ${stationCode} → alert sent (worst ${worstClock}) → ${dest === "testing" ? "testing group" : "war room"}`);
   return { ok: true, station: stationCode, dest, to };
+}
+
+function parseSendId(body) {
+  try {
+    const id = JSON.parse(body || "{}")?.id;
+    return typeof id === "string" && id ? id : null;
+  } catch {
+    return null;
+  }
 }
 
 // ── Send Test ──────────────────────────────────────────────────────────────────
