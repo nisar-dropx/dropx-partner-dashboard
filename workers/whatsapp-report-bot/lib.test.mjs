@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, rm, stat, utimes, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { bearerMatches, chatContent, chatEntry, ChatLog, classifyContent, classifyOperationalContent, cleanMentions, EventQueue, Lru, messageSeconds, myIds, normalizeConfig, normalizeOperationalEvent, participantIsMe, pruneBefore, pruneOlderThan, startOfLocalDayMs, validateSend } from "./lib.mjs";
+import { bearerMatches, chatContent, chatEntry, ChatLog, classifyContent, classifyOperationalContent, cleanMentions, EventQueue, imageMagicOk, Lru, mediaUploadComplete, messageSeconds, myIds, normalizeConfig, normalizeOperationalEvent, participantIsMe, pruneBefore, pruneOlderThan, startOfLocalDayMs, validateSend } from "./lib.mjs";
 
 test("LID-era group roster matches the linked account via Contact.jid, not phoneNumber", () => {
   const mine = myIds({ user: { id: "917902403828:3@s.whatsapp.net", lid: "152170791960762@lid" } });
@@ -69,6 +69,15 @@ test("bearer check is exact and never passes with an empty secret", () => {
   assert.equal(bearerMatches(secret, secret), false);
   assert.equal(bearerMatches("Bearer ", ""), false);
   assert.equal(bearerMatches(undefined, secret), false);
+});
+
+test("image magic and media upload completeness", () => {
+  assert.equal(imageMagicOk(Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 0, 0, 0, 0, 0, 0, 0])), true);
+  assert.equal(imageMagicOk(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0, 0, 0, 0, 0, 0, 0, 0])), true);
+  assert.equal(imageMagicOk(Buffer.from([0x00, 0x01, 0x02, 0x03, 0, 0, 0, 0, 0, 0, 0, 0])), false);
+  assert.equal(mediaUploadComplete({ conversation: "hi" }), true);
+  assert.equal(mediaUploadComplete({ imageMessage: { mediaKey: Buffer.from("x"), directPath: "/v/t" } }), true);
+  assert.equal(mediaUploadComplete({ imageMessage: { caption: "no upload" } }), false, "stub without mediaKey must not count as sent");
 });
 
 test("only images and image documents are classified as media", () => {

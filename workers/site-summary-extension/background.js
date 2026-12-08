@@ -204,7 +204,9 @@ async function captureTabScreenshot(tabId) {
   // the worker accept timeout on free Render.
   // Use createImageBitmap + OffscreenCanvas — Image and FileReader are not
   // available in background scripts (no DOM).
-  const TARGET_W = 1000;
+  // Keep under ~200KB so WhatsApp media upload finishes; oversized shots become
+  // permanent "Waiting for this message" stubs when the CDN blob never lands.
+  const TARGET_W = 900;
   const resp = await fetch(dataUrl);
   const srcBlob = await resp.blob();
   const bitmap = await createImageBitmap(srcBlob);
@@ -214,7 +216,7 @@ async function captureTabScreenshot(tabId) {
   const ctx = canvas.getContext("2d");
   ctx.drawImage(bitmap, 0, 0, TARGET_W, h);
   bitmap.close();
-  const outBlob = await canvas.convertToBlob({ type: "image/jpeg", quality: 0.72 });
+  const outBlob = await canvas.convertToBlob({ type: "image/jpeg", quality: 0.65 });
   const arrayBuf = await outBlob.arrayBuffer();
   const bytes = new Uint8Array(arrayBuf);
   let binary = "";

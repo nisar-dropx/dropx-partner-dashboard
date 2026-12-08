@@ -32,8 +32,10 @@ import {
   ChatLog,
   chatEntry,
   cleanMentions,
+  imageMagicOk,
   Lru,
   MEDIA_REF,
+  mediaUploadComplete,
   messageSeconds,
   myIds,
   newRef,
@@ -126,9 +128,18 @@ if (!/^https?:\/\//.test(PORTAL_URL)) {
 
 const queue = new EventQueue(EVENTS_DIR);
 const messageCache = new Lru(500); // recent group messages, for quoting replies
+/** Full outbound protos for Baileys getMessage retries (stops "Waiting for this message"). */
+const outboundMessages = new Lru(2000); // id -> message proto
 // Live chat view for the portal: recent messages per group, persisted across restarts.
 const chatLog = new ChatLog(500);
 const botMessageIds = new Lru(2000); // ids the bot itself sent, never forwarded back
+
+function rememberOutbound(sent) {
+  const id = sent?.key?.id;
+  if (!id || !sent?.message) return;
+  outboundMessages.set(id, sent.message);
+  messageCache.set(id, sent);
+}
 
 // Debounced chat persistence: a pending write per group, flushed within 2s of a change.
 // Files are stored as { groupId, messages } so they can be re-hydrated on restart.
@@ -512,7 +523,19 @@ async function startSocket({ method, phone = null }) {
     // Re-fire init queries on every reconnect so WhatsApp re-delivers any
     // pending group events missed while the socket was down.
     fireInitQueries: true,
-    getMessage: async (key) => messageCache.get(key.id)?.message ?? undefined
+    // Peers ask for the original ciphertext/media when decrypt fails. Without this they
+    // show "Waiting for this message" forever (especially group media after a cold send).
+    maxMsgRetryCount: 5,
+    getMessage: async (key) => {
+      const id = key?.id;
+      if (!id) return undefined;
+      const outbound = outboundMessages.get(id);
+      if (outbound) return outbound;
+      const cached = messageCache.get(id)?.message;
+      if (cached) return cached;
+      logger.warn({ id, remoteJid: key?.remoteJid ?? null }, "getMessage miss — peer cannot recover media");
+      return undefined;
+    }
   });
   session.sock = sock;
   setState("connecting");
@@ -800,6 +823,7 @@ async function sendToGroup(body) {
         const bytes = Buffer.from(body.image_base64, "base64");
         if (!bytes.length) throw Object.assign(new Error("image_base64 is empty."), { status: 422 });
         if (bytes.length > MAX_MEDIA_BYTES) throw Object.assign(new Error("image is too large."), { status: 413 });
+        if (!imageMagicOk(bytes)) throw Object.assign(new Error("image_base64 is not a valid PNG/JPEG/WebP."), { status: 422 });
         const caption = String(body.caption ?? body.text ?? "").trim().slice(0, 1024);
         payload = { image: bytes, caption, mimetype: body.mime || "image/jpeg", ...(mentions.length ? { mentions } : {}) };
         messageType = "image";
@@ -818,8 +842,12 @@ async function sendToGroup(body) {
         promise.then(async (late) => {
           const lateId = late?.key?.id;
           if (!lateId) return;
+          if ((hasImage || hasDocument) && !mediaUploadComplete(late.message)) {
+            logger.warn({ client_ref: body.client_ref, messageId: lateId, to: body.to }, "late send still missing media upload");
+            return;
+          }
           botMessageIds.set(lateId, true);
-          messageCache.set(lateId, late);
+          rememberOutbound(late);
           if (late.status != null) noteMessageStatus(lateId, late.status);
           const existing = sentRefs.get(body.client_ref);
           if (!existing || existing.pending || !existing.id) {
@@ -851,9 +879,15 @@ async function sendToGroup(body) {
       session.sock.sendPresenceUpdate("paused", body.to).catch(() => {});
       const messageId = sent?.key?.id ?? null;
       if (!messageId) throw Object.assign(new Error("WhatsApp did not return a message id."), { status: 502 });
+      // Stub without mediaKey/directPath → chats show "Waiting for this message" and never load.
+      if ((hasImage || hasDocument) && !mediaUploadComplete(sent.message)) {
+        logger.error({ messageId, to: body.to, client_ref: body.client_ref }, "media upload incomplete after sendMessage");
+        throw Object.assign(new Error("WhatsApp did not finish uploading the image. Try again."), { status: 502 });
+      }
       // Record this id before any optional delivery wait. The group echo must not enter report analysis.
+      // Keep the full proto in outboundMessages so getMessage can satisfy peer media retries.
       botMessageIds.set(messageId, true);
-      messageCache.set(messageId, sent);
+      rememberOutbound(sent);
       if (sent.status != null) noteMessageStatus(messageId, sent.status);
       // Persist the WhatsApp id as soon as the socket accepts the message so retries with the
       // same client_ref never double-post.

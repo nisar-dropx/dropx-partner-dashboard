@@ -69,6 +69,30 @@ export function newRef() {
   return crypto.randomBytes(18).toString("base64url");
 }
 
+/** PNG / JPEG / WebP magic — reject garbage before WhatsApp uploads a broken blob. */
+export function imageMagicOk(bytes) {
+  if (!bytes || bytes.length < 12) return false;
+  const png = bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47;
+  const jpeg = bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
+  const webp = bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46
+    && bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50;
+  return png || jpeg || webp;
+}
+
+/**
+ * Baileys peers ask getMessage to re-relay media. If upload never finished, imageMessage
+ * lacks mediaKey/directPath and chats show "Waiting for this message" forever.
+ */
+export function mediaUploadComplete(message) {
+  if (!message || typeof message !== "object") return false;
+  const media = message.imageMessage || message.documentMessage || message.videoMessage || message.audioMessage || message.stickerMessage;
+  if (!media) return true; // plain text / non-media
+  const key = media.mediaKey;
+  const hasKey = Boolean(key && (typeof key === "string" ? key.length : key.length || key.byteLength || key.data?.length));
+  const hasLoc = Boolean(media.directPath || media.url);
+  return hasKey && hasLoc;
+}
+
 /** Insertion-ordered map that forgets the oldest entries past `max`. */
 export class Lru {
   constructor(max) {
