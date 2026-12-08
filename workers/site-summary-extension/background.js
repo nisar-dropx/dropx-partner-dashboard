@@ -197,28 +197,27 @@ async function buildAlertImage(stationCode, breachingRows, thresholdS) {
 async function captureTabScreenshot(tabId) {
   const tabInfo = await browser.tabs.get(tabId).catch(() => null);
   const windowId = tabInfo?.windowId ?? null;
-  // JPEG from the start — PNG screenshots were 0.5–1MB+ and timed out WhatsApp uploads.
-  const dataUrl = await browser.tabs.captureVisibleTab(windowId, { format: "jpeg", quality: 80 });
+  // JPEG (not PNG): old monitor used 1400px PNG and was sharp, but uploads often
+  // stalled on Render. Stay JPEG for reliable WhatsApp CDN upload, at higher
+  // width/quality now that Baileys 7 delivers war-room media again.
+  const dataUrl = await browser.tabs.captureVisibleTab(windowId, { format: "jpeg", quality: 92 });
 
-  // Scale to a readable width without huge payloads. JPEG ~0.7 keeps Site Summary under
-  // the worker accept timeout on free Render.
-  // Use createImageBitmap + OffscreenCanvas — Image and FileReader are not
-  // available in background scripts (no DOM).
-  // Keep under ~200KB so WhatsApp media upload finishes; oversized shots become
-  // permanent "Waiting for this message" stubs when the CDN blob never lands.
-  // Keep screenshots small so WhatsApp CDN upload finishes; large JPEGs become
-  // permanent "Waiting for this message" stubs when the upload is abandoned.
-  const TARGET_W = 800;
+  // Use createImageBitmap + OffscreenCanvas — Image/FileReader are unavailable in MV3 workers.
+  // ~1200px @ 0.82 keeps table text readable on phones without returning to 0.5–1MB PNGs.
+  const TARGET_W = 1200;
   const resp = await fetch(dataUrl);
   const srcBlob = await resp.blob();
   const bitmap = await createImageBitmap(srcBlob);
-  const scale = TARGET_W / bitmap.width;
+  const scale = Math.min(1, TARGET_W / bitmap.width);
+  const w = Math.round(bitmap.width * scale);
   const h = Math.round(bitmap.height * scale);
-  const canvas = new OffscreenCanvas(TARGET_W, h);
+  const canvas = new OffscreenCanvas(w, h);
   const ctx = canvas.getContext("2d");
-  ctx.drawImage(bitmap, 0, 0, TARGET_W, h);
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = "high";
+  ctx.drawImage(bitmap, 0, 0, w, h);
   bitmap.close();
-  const outBlob = await canvas.convertToBlob({ type: "image/jpeg", quality: 0.55 });
+  const outBlob = await canvas.convertToBlob({ type: "image/jpeg", quality: 0.82 });
   const arrayBuf = await outBlob.arrayBuffer();
   const bytes = new Uint8Array(arrayBuf);
   let binary = "";
