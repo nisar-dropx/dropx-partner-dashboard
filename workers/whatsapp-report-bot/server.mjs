@@ -180,6 +180,13 @@ const GROUP_DELIVERY_TIMEOUT_MS = Math.max(SEND_ACK_TIMEOUT_MS, Number(process.e
  */
 const REQUIRE_GROUP_DELIVERY = /^(1|true|yes)$/i.test(String(process.env.REQUIRE_GROUP_DELIVERY || ""));
 /**
+ * After Baileys returns an id, wait this long for a real group receipt before ✅.
+ * Accept-id alone was logging Site Summary success while war rooms stayed empty
+ * (linked-device fan-out often never happens). Keep short so cold sockets fail fast.
+ * Set 0 to disable. Full REQUIRE_GROUP_DELIVERY still uses GROUP_DELIVERY_TIMEOUT_MS.
+ */
+const GROUP_RECEIPT_WAIT_MS = Math.max(0, Number(process.env.GROUP_RECEIPT_WAIT_MS || 15_000));
+/**
  * Hard cap for sock.sendMessage. Give media uploads enough time to finish in-request
  * so we do not abandon mid-upload (that creates permanent Waiting stubs in the group).
  */
@@ -315,7 +322,7 @@ function waitForServerAck(messageId, seedStatus = null) {
  * Require a real receipt / server status — never a local fromMe upsert echo.
  * Upsert-only "success" made Site Summary / PPI log ✅ while war rooms stayed empty.
  */
-function waitForGroupDelivery(messageId, groupJid) {
+function waitForGroupDelivery(messageId, groupJid, timeoutMs = GROUP_DELIVERY_TIMEOUT_MS) {
   if (recentGroupDeliveries.get(messageId) === groupJid) return Promise.resolve(true);
   const known = recentMessageStatus.get(messageId);
   if (known === ERROR_STATUS) {
@@ -326,7 +333,7 @@ function waitForGroupDelivery(messageId, groupJid) {
     const timer = setTimeout(() => {
       pendingGroupDeliveries.delete(messageId);
       reject(Object.assign(new Error("WhatsApp did not confirm the message in the group. It may not have been delivered — check the bot is still a member and allowed to post."), { status: 504 }));
-    }, GROUP_DELIVERY_TIMEOUT_MS);
+    }, timeoutMs);
     pendingGroupDeliveries.set(messageId, {
       groupJid,
       resolve(value) {
@@ -930,8 +937,9 @@ async function sendToGroup(body) {
       const quoted = quotedId
         ? messageCache.get(quotedId) ?? { key: { remoteJid: body.to, id: quotedId, fromMe: false, participant: body.quoted.participant || undefined }, message: { conversation: "" } }
         : undefined;
-      // Mark online without the old 1.5–3s composing delay (that alone made every send feel stuck).
+      // Mark online; a brief composing pulse helps cold linked-device fan-out on Render.
       session.sock.sendPresenceUpdate("available").catch(() => {});
+      if (!isDirect) session.sock.sendPresenceUpdate("composing", body.to).catch(() => {});
       const mentions = cleanMentions(body.mentions);
       const hasImage = typeof body.image_base64 === "string" && body.image_base64.length > 0;
       const hasDocument = typeof body.document_base64 === "string" && body.document_base64.length > 0;
@@ -1038,8 +1046,6 @@ async function sendToGroup(body) {
       botMessageIds.set(messageId, true);
       rememberOutbound(sent);
       if (sent.status != null) noteMessageStatus(messageId, sent.status);
-      // Persist the WhatsApp id as soon as the socket accepts the message so retries with the
-      // same client_ref never double-post.
       const result = { id: messageId, timing };
       logger.info({
         client_ref: body.client_ref,
@@ -1048,12 +1054,12 @@ async function sendToGroup(body) {
         ...timing,
         media: hasImage || hasDocument ? mediaUploadComplete(sent.message) : null
       }, "send accepted");
-      sentRefs.set(body.client_ref, result);
-      await writeJsonAtomic(SENT_FILE, sentRefs.entries()).catch(() => {});
-      if (REQUIRE_GROUP_DELIVERY) {
+      // Group fan-out proof: Baileys often returns an id while war rooms stay empty on Render
+      // (old Railway host in dropx-monitor.zip was faster/more reliable). Do not ✅ without a receipt.
+      if (!isDirect && GROUP_RECEIPT_WAIT_MS > 0) {
+        const waitMs = REQUIRE_GROUP_DELIVERY ? GROUP_DELIVERY_TIMEOUT_MS : GROUP_RECEIPT_WAIT_MS;
         try {
-          if (isDirect) await waitForServerAck(messageId, sent.status ?? null);
-          else await waitForGroupDelivery(messageId, body.to);
+          await waitForGroupDelivery(messageId, body.to, waitMs);
         } catch (confirmError) {
           sentRefs.set(body.client_ref, { id: messageId, unconfirmed: true });
           await writeJsonAtomic(SENT_FILE, sentRefs.entries()).catch(() => {});
@@ -1061,6 +1067,7 @@ async function sendToGroup(body) {
             client_ref: body.client_ref,
             messageId,
             to: body.to,
+            waitMs,
             err: confirmError instanceof Error ? confirmError.message : String(confirmError)
           }, "WhatsApp accepted the message but delivery was not confirmed in time");
           throw Object.assign(
@@ -1068,7 +1075,21 @@ async function sendToGroup(body) {
             { status: 504, id: messageId }
           );
         }
+      } else if (isDirect && REQUIRE_GROUP_DELIVERY) {
+        try {
+          await waitForServerAck(messageId, sent.status ?? null);
+        } catch (confirmError) {
+          sentRefs.set(body.client_ref, { id: messageId, unconfirmed: true });
+          await writeJsonAtomic(SENT_FILE, sentRefs.entries()).catch(() => {});
+          throw Object.assign(
+            confirmError instanceof Error ? confirmError : new Error(String(confirmError)),
+            { status: 504, id: messageId }
+          );
+        }
       }
+      // Persist only after confirmation (or when group receipt wait is disabled).
+      sentRefs.set(body.client_ref, result);
+      await writeJsonAtomic(SENT_FILE, sentRefs.entries()).catch(() => {});
       const quotedEntry = quotedId ? chatLog.list(body.to).find((entry) => entry.id === quotedId) : null;
       chatLog.add(body.to, {
         id: messageId, from: null, name: null, from_me: true, bot: true, ts: Math.floor(Date.now() / 1000), type: messageType, text: messageText,

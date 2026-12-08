@@ -412,7 +412,7 @@ async function sendWhatsApp(stationCode, breachingRows, { overrideGroup, tabId, 
     : `ssmon_${stationCode}_${windowId}`;
 
   const buildBody = (ref) => JSON.stringify({ client_ref: ref, to, image_base64: imageBase64, mime: "image/jpeg", caption });
-  // Worker accept+grace is ~75s max; keep client headroom without hanging the Test button.
+  // War-room Baileys accept is ~45s on Render + up to 15s receipt wait; keep headroom.
   const SEND_TIMEOUT_MS = 90_000;
   const postSend = async (url, ref) => fetchWithTimeout(`${url}/send`, {
     method: "POST",
