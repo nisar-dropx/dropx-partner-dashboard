@@ -9,34 +9,48 @@ import {
 } from "./cod-eod-alerts-format.ts";
 import { COD_EOD_TESTING_GROUP_JID } from "./cod-eod-core.ts";
 
-test("alert formatters use clear captions plus table payloads, not ASCII tables", () => {
+test("alert captions follow Dark Store war-room tone and tag like DSR", () => {
+  const tags = "@919111111111 @919222222222";
   const incomplete = formatIncompleteEntryAlert({
-    stationCode: "TIRC",
+    stationCode: "KTUO",
     businessDate: "2026-12-08",
     rows: [{ driverId: "1", driverName: "Asha", expectedAmount: 100.5, opsPulseStatus: "Missing", routeCompletedAt: Date.parse("2026-12-08T18:00:00+05:30") }],
+    mentionToken: tags,
   });
-  assert.match(incomplete.caption, /Cash sheet still incomplete/);
-  assert.match(incomplete.caption, /TIRC/);
+  assert.equal(incomplete.caption.split("\n")[0], "KTUO");
+  assert.match(incomplete.caption, /^\* 1 DA closed route over 1 hour ago/m);
+  assert.match(incomplete.caption, /Enter denominations on Executive Reconciliation/);
+  assert.match(incomplete.caption, /@919111111111 @919222222222$/);
+  assert.doesNotMatch(incomplete.caption, /OpsPulse entry|Business date|grace elapsed/i);
   assert.equal(incomplete.caption.includes("```"), false);
-  assert.deepEqual(incomplete.tables[0].columns, ["DA ID", "DA name", "Expected ₹", "Cash sheet", "Route closed"]);
-  assert.equal(incomplete.tables[0].rows.length, 1);
-  assert.equal(incomplete.tables[0].rows[0][0], "1");
-  assert.equal(incomplete.tables[0].rows[0][3], "Not entered");
+  assert.deepEqual(incomplete.tables[0].columns, ["DA name", "COD due", "SCC status / amount", "OpsPulse status / amount", "DA shortage", "Pending since"]);
+  assert.match(String(incomplete.tables[0].rows[0][3]), /^Pending \//);
+  assert.match(incomplete.tables[0].title, /^Cash sheet incomplete · KTUO$/);
 
   const missing = formatMissingSccAlert({
     stationCode: "TIRC",
     businessDate: "2026-12-08",
     rows: [{ driverId: "9", driverName: "Ravi", amount: 55 }],
-    mentionToken: "@919999999999",
+    mentionToken: tags,
   });
-  assert.match(missing.caption, /DA missing on SCC/);
-  assert.doesNotMatch(missing.caption, /getDrivers|roster miss/i);
-  assert.match(missing.caption, /@919999999999/);
+  assert.equal(missing.caption.split("\n")[0], "TIRC");
+  assert.match(missing.caption, /not on today's SCC list/);
+  assert.match(missing.caption, /Confirm the correct DA on SCC/);
+  assert.match(missing.caption, /@919111111111 @919222222222$/);
+  assert.doesNotMatch(missing.caption, /getDrivers|roster miss|@TL$/i);
   assert.equal(missing.tables[0].rows[0][2], "₹55.00");
-  assert.match(missing.tables[0].title, /DA missing on SCC/);
 
-  const rts = formatRtsPendingAlert({ stationCode: "TIRC", businessDate: "2026-12-08", pendingCount: 3, pendingValue: 450 });
-  assert.match(rts.caption, /RTS still pending/);
+  const rts = formatRtsPendingAlert({
+    stationCode: "TIRC",
+    businessDate: "2026-12-08",
+    pendingCount: 3,
+    pendingValue: 450,
+    mentionToken: tags,
+  });
+  assert.equal(rts.caption.split("\n")[0], "TIRC");
+  assert.match(rts.caption, /still open on Board RTS/);
+  assert.match(rts.caption, /Clear Board RTS before EOD close/);
+  assert.match(rts.caption, /@919111111111 @919222222222$/);
   assert.equal(rts.tables[0].rows[0][1], 3);
 
   const cert = formatEodCertificateAlert({
@@ -54,12 +68,13 @@ test("alert formatters use clear captions plus table payloads, not ASCII tables"
       rtsComplete: true,
       difference: 0,
     },
+    mentionToken: tags,
   });
+  assert.equal(cert.caption.split("\n")[0], "TIRC");
   assert.match(cert.caption, /EOD cash certificate/);
+  assert.match(cert.caption, /Amazon ₹140\.50 · sheet ₹140\.50 · difference ₹0\.00/);
+  assert.match(cert.caption, /@919111111111 @919222222222$/);
   assert.equal(cert.tables.length, 2);
-  assert.ok(cert.tables[0].rows.some((row) => String(row[0]).includes("Amazon expected")));
-  assert.ok(cert.tables[1].rows.some((row) => String(row[0]).includes("₹100")));
-  assert.ok(cert.tables[1].rows.some((row) => String(row[0]) === "Other" && String(row[2]) === "₹40.50"));
   assert.ok(cert.tables[1].rows.some((row) => String(row[0]) === "Total notes" && String(row[2]) === "₹140.50"));
 });
 

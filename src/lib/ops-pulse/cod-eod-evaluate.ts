@@ -4,6 +4,12 @@ import { missingFromSccDrivers, missingSccAlert, sccStatusForAssociate, type Mis
 import { resolveRouteCompletedAt, routeGraceEndsAt } from "./cod-eod-route-clock.ts";
 import { rtsPendingAlert, rtsStationCompletion } from "./cod-eod-rts.ts";
 import { eodCertificateReady, type DenominationCounts } from "./cod-eod-certificate.ts";
+import {
+  depositSummaryStageAlert,
+  driverValidationStageAlert,
+  isDriverCleared,
+  rememberStageTimestamp,
+} from "./cod-eod-stages.ts";
 import type { RtsRow } from "./rts-report.ts";
 
 export type CodEodJourneyInput = {
@@ -103,6 +109,8 @@ export function buildEodDriverRows(params: {
         firstSeenAt: params.nowMs,
       });
       const opsPulseStatus = opsPulseStatusForDriver(row.driverId, params.entries, row.expectedAmount);
+      const entry = params.entries.find((e) => String(e.providerEmployeeId ?? "").trim().toUpperCase() === key);
+      const collectedAmount = entry?.collectedAmount == null ? null : round(Number(entry.collectedAmount) || 0);
       const sccStatus = sccStatusForAssociate({
         pendingRecon: row.pendingRecon,
         foundOnRoster: row.foundOnRoster,
@@ -117,6 +125,7 @@ export function buildEodDriverRows(params: {
       });
       return {
         ...row,
+        collectedAmount,
         opsPulseStatus,
         sccStatus,
         routeCompletedAt,
@@ -137,12 +146,22 @@ export function evaluateStationEod(params: {
   storedStation: {
     lastRtsAlertAt: number | null;
     eodCertificateSentAt: number | null;
+    cashSubmittedAt: number | null;
+    driverClearedAt: number | null;
+    lastDriverValidationAlertAt: number | null;
+    lastDepositSummaryAlertAt: number | null;
   };
   rtsVersion: number | null | undefined;
   rtsRows: RtsRow[];
   denominationRows: DenominationCounts[];
   expectedCashTotal: number;
   dayClosureFinalSubmitted: boolean;
+  /** Live cash-sheet submit timestamp from day closure (null if draft / not submitted). */
+  cashSubmittedAtLive: number | null;
+  /** Day-closure submission_status — non-Draft keeps a prior cash stamp if the snapshot briefly fails to parse. */
+  cashSubmissionStatus?: string | null;
+  driverCheckStatus: string | null | undefined;
+  depositCheckStatus: string | null | undefined;
   driverReconDueTime: string | null | undefined;
   now: Date;
 }) {
@@ -156,7 +175,27 @@ export function evaluateStationEod(params: {
     nowMs,
   });
 
-  const incompleteDue = drivers.filter((d) => d.incomplete.due);
+  const driverCleared = isDriverCleared(params.driverCheckStatus);
+  const cashStatus = String(params.cashSubmissionStatus ?? "").trim();
+  const cashStillSubmitted = params.cashSubmittedAtLive != null
+    || (cashStatus !== "" && cashStatus !== "Draft" && params.storedStation.cashSubmittedAt != null);
+  const cashSubmittedAt = rememberStageTimestamp({
+    stillTrue: cashStillSubmitted,
+    previouslyStored: params.storedStation.cashSubmittedAt,
+    nowMs: params.cashSubmittedAtLive ?? params.storedStation.cashSubmittedAt ?? nowMs,
+  });
+  // Prefer the live submit clock when present so 30m grace starts from actual submit.
+  const cashSubmittedClock = params.cashSubmittedAtLive ?? cashSubmittedAt;
+  const driverClearedAt = rememberStageTimestamp({
+    stillTrue: driverCleared,
+    previouslyStored: params.storedStation.driverClearedAt,
+    nowMs,
+  });
+
+  // Once the station cash sheet is submitted, move nags to stage alerts (driver → deposit).
+  const incompleteDue = cashSubmittedClock != null
+    ? []
+    : drivers.filter((d) => d.incomplete.due);
   const missingCandidates = missingFromSccDrivers(params.expectedByDriver);
   const alreadyAlerted = new Set(
     drivers
@@ -168,6 +207,21 @@ export function evaluateStationEod(params: {
     if (stored.missingSccAlertedAt != null) alreadyAlerted.add(normalizeDriverKey(stored.driverId));
   }
   const missing = missingSccAlert({ candidates: missingCandidates, alreadyAlertedIds: alreadyAlerted });
+
+  const driverValidationAlert = driverValidationStageAlert({
+    cashSubmittedAt: cashSubmittedClock,
+    driverCleared,
+    finalSubmitted: params.dayClosureFinalSubmitted,
+    nowMs,
+    lastAlertAt: params.storedStation.lastDriverValidationAlertAt,
+  });
+  const depositSummaryAlert = depositSummaryStageAlert({
+    driverClearedAt,
+    driverCleared,
+    finalSubmitted: params.dayClosureFinalSubmitted,
+    nowMs,
+    lastAlertAt: params.storedStation.lastDepositSummaryAlertAt,
+  });
 
   const rtsCompletion = rtsStationCompletion({ rtsVersion: params.rtsVersion, rows: params.rtsRows });
   const dueMinutes = params.driverReconDueTime;
@@ -198,6 +252,15 @@ export function evaluateStationEod(params: {
     drivers,
     incompleteDue,
     missing,
+    stages: {
+      cashSubmittedAt: cashSubmittedClock,
+      driverCleared,
+      driverClearedAt,
+      driverCheckStatus: params.driverCheckStatus ?? null,
+      depositCheckStatus: params.depositCheckStatus ?? null,
+      driverValidationAlert,
+      depositSummaryAlert,
+    },
     rtsCompletion,
     rtsAlert,
     certificate,

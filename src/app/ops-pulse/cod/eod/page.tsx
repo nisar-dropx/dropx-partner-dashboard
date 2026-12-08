@@ -15,7 +15,7 @@ export default async function CodEodPage() {
         <PageHead
           eyebrow="Operations · COD"
           title="EOD cash · RTS"
-          subtitle="Route close, OpsPulse cash-sheet completion, SCC roster misses, BoardRTS, and the end-of-day cash certificate."
+          subtitle="Cash sheet → driver validation → deposit & summary, plus SCC misses, BoardRTS, and the EOD cash certificate. Click a station for DA detail."
         />
         <CodSectionTabs active="eod" />
         <CodEodClient locationIds={locations.map((row) => row.id)} />

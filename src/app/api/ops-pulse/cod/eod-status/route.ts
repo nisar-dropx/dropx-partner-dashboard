@@ -2,11 +2,16 @@ import { NextResponse } from "next/server";
 import { requirePagePermission } from "@/lib/authorization";
 import { requireCompanyId } from "@/lib/company-scope";
 import { supabaseAdmin } from "@/lib/supabase-admin";
-import { COD_EOD_STATION_DRIVER_ID, istDate } from "@/lib/ops-pulse/cod-eod-core";
+import { istDate } from "@/lib/ops-pulse/cod-eod-core";
+import { parseCashSubmittedAt } from "@/lib/ops-pulse/cod-eod-stages";
+import {
+  applyLiveDayClosureOverlays,
+  summarizeCodEodAlertState,
+} from "@/lib/ops-pulse/cod-eod-status-summary";
 
 export const dynamic = "force-dynamic";
 
-/** EOD cash · RTS page data (permission-scoped). */
+/** EOD cash · RTS page data (permission-scoped), including DA detail for station drill-down. */
 export async function GET(request: Request) {
   const auth = await requirePagePermission("cod_reports", "access");
   const companyId = requireCompanyId(auth);
@@ -20,7 +25,7 @@ export async function GET(request: Request) {
 
   let query = supabaseAdmin
     .from("cod_eod_alert_state")
-    .select("location_id,station_code,driver_id,driver_name,expected_amount,route_completed_at,grace_ends_at,ops_pulse_status,scc_status,last_incomplete_alert_at,incomplete_alert_count,missing_scc_alerted_at,rts_pending_count,rts_complete,eod_certificate_sent_at,last_evaluated_at")
+    .select("location_id,station_code,driver_id,driver_name,expected_amount,route_completed_at,grace_ends_at,ops_pulse_status,scc_status,last_incomplete_alert_at,incomplete_alert_count,missing_scc_alerted_at,rts_pending_count,rts_complete,eod_certificate_sent_at,last_evaluated_at,cash_submitted_at,driver_cleared_at,cash_submission_status,driver_check_status,deposit_check_status,final_submitted,final_submitted_at")
     .eq("company_id", companyId)
     .eq("business_date", businessDate);
 
@@ -32,72 +37,48 @@ export async function GET(request: Request) {
   const { data, error } = await query.limit(5000);
   if (error) return NextResponse.json({ error: error.message }, { status: 500 });
 
-  const byStation = new Map<string, {
+  const summarized = summarizeCodEodAlertState(data ?? []).filter((station) =>
+    auth.hasAllLocationAccess || auth.locationScopeIds.includes(station.locationId),
+  );
+
+  const locationIds = [...new Set(summarized.map((station) => station.locationId))];
+  let overlays: Array<{
     locationId: string;
-    stationCode: string;
-    incomplete: number;
-    missingScc: number;
-    waitingGrace: number;
-    completed: number;
-    rtsPending: number | null;
-    rtsComplete: boolean | null;
-    certificateSent: boolean;
-    lastEvaluatedAt: string | null;
-    drivers: Array<Record<string, unknown>>;
-  }>();
+    submissionStatus: string | null;
+    cashSubmittedAtLive: number | null;
+    driverCheckStatus: string | null;
+    depositCheckStatus: string | null;
+    finalSubmitted: boolean;
+  }> = [];
 
-  const now = Date.now();
-  for (const row of data ?? []) {
-    const locationId = row.location_id as string;
-    const station = byStation.get(locationId) ?? {
-      locationId,
-      stationCode: row.station_code as string,
-      incomplete: 0,
-      missingScc: 0,
-      waitingGrace: 0,
-      completed: 0,
-      rtsPending: null as number | null,
-      rtsComplete: null as boolean | null,
-      certificateSent: false,
-      lastEvaluatedAt: null as string | null,
-      drivers: [] as Array<Record<string, unknown>>,
-    };
+  if (locationIds.length) {
+    const { data: closures, error: closureError } = await supabaseAdmin
+      .from("cod_day_closures")
+      .select("location_id,is_final_submitted,submission_status,validation_snapshot,driver_check_status,deposit_check_status")
+      .eq("company_id", companyId)
+      .eq("business_date", businessDate)
+      .in("location_id", locationIds);
+    if (closureError) return NextResponse.json({ error: closureError.message }, { status: 500 });
 
-    if (String(row.driver_id ?? "") === COD_EOD_STATION_DRIVER_ID) {
-      station.rtsPending = row.rts_pending_count == null ? null : Number(row.rts_pending_count);
-      station.rtsComplete = row.rts_complete == null ? null : !!row.rts_complete;
-      station.certificateSent = !!row.eod_certificate_sent_at;
-      station.lastEvaluatedAt = (row.last_evaluated_at as string | null) ?? station.lastEvaluatedAt;
-      byStation.set(locationId, station);
-      continue;
-    }
-
-    const graceEnds = row.grace_ends_at ? Date.parse(row.grace_ends_at as string) : null;
-    const ops = String(row.ops_pulse_status ?? "");
-    if (ops === "Completed") station.completed += 1;
-    else if (graceEnds != null && now >= graceEnds) station.incomplete += 1;
-    else if (row.route_completed_at) station.waitingGrace += 1;
-
-    if (String(row.scc_status ?? "") === "Missing from SCC" || row.missing_scc_alerted_at) {
-      station.missingScc += 1;
-    }
-
-    station.drivers.push({
-      driverId: row.driver_id,
-      driverName: row.driver_name,
-      expectedAmount: Number(row.expected_amount) || 0,
-      opsPulseStatus: row.ops_pulse_status,
-      sccStatus: row.scc_status,
-      routeCompletedAt: row.route_completed_at,
-      graceEndsAt: row.grace_ends_at,
-      incompleteAlertCount: row.incomplete_alert_count,
+    overlays = (closures ?? []).map((row) => {
+      const snapshot = row.validation_snapshot && typeof row.validation_snapshot === "object" && !Array.isArray(row.validation_snapshot)
+        ? row.validation_snapshot as Record<string, unknown>
+        : null;
+      return {
+        locationId: String(row.location_id),
+        submissionStatus: (row.submission_status as string | null) ?? null,
+        cashSubmittedAtLive: parseCashSubmittedAt({
+          submissionStatus: row.submission_status as string | null,
+          validationSnapshot: snapshot,
+        }),
+        driverCheckStatus: (row.driver_check_status as string | null) ?? null,
+        depositCheckStatus: (row.deposit_check_status as string | null) ?? null,
+        finalSubmitted: !!row.is_final_submitted,
+      };
     });
-    station.lastEvaluatedAt = (row.last_evaluated_at as string | null) ?? station.lastEvaluatedAt;
-    byStation.set(locationId, station);
   }
 
-  return NextResponse.json({
-    date: businessDate,
-    stations: [...byStation.values()].sort((a, b) => a.stationCode.localeCompare(b.stationCode)),
-  });
+  const stations = applyLiveDayClosureOverlays(summarized, overlays);
+
+  return NextResponse.json({ date: businessDate, stations });
 }

@@ -19,7 +19,8 @@ test("EOD alert tables render as sharp PNG images with caption-only text", async
 
   const body = await eodAlertSendBody(incomplete, true);
   assert.match(body.caption, /^\[TEST\]/);
-  assert.match(body.caption, /Cash sheet still incomplete/);
+  assert.match(body.caption, /cash sheet still open/);
+  assert.match(body.caption, /Enter denominations on Executive Reconciliation/);
   assert.equal(body.mime, "image/png");
   assert.ok(body.image_base64?.length > 100);
   assert.equal("text" in body && body.text != null && body.image_base64 == null, false);
@@ -33,7 +34,7 @@ test("RTS summary also ships as an image table", async () => {
     pendingValue: 1200.5,
   });
   const body = await eodAlertSendBody(rts, false);
-  assert.match(body.caption, /RTS still pending/);
+  assert.match(body.caption, /still open on Board RTS/);
   assert.doesNotMatch(body.caption, /```/);
   const meta = await sharp(Buffer.from(body.image_base64, "base64")).metadata();
   assert.equal(meta.format, "png");
