@@ -1,3 +1,11 @@
+## Confirmed work mapping edits — 8 December 2026
+
+Provider mappings can now change dates, payment terms, station or owner without
+reopening confirmed Worked ID reviews. The confirmed review/evidence remains
+recorded. Allocation serialization, independent publication/bank locks, ordinary
+write permissions and mapping history remain in place. Migration:
+`20261208114000_allow_confirmed_work_mapping_changes.sql`.
+
 ## Direct dispute approval — 8 December 2026
 
 Assigned reviewers can Approve a review-stage dispute directly. It closes as

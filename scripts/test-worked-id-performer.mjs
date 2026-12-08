@@ -92,5 +92,19 @@ export async function testPerformer(db,{id,company,station,worker,owner,actor,so
  assert.equal((await db.query("select has_function_privilege('authenticated','save_worked_id_import_batch(uuid,uuid,jsonb,boolean)','EXECUTE') ok")).rows[0].ok,false);
  console.log('Excel/bulk review: dry-run rollback, mixed decisions, atomic failure, row errors, duplicate/day limits and private access passed.');
 
+ const mappingOverride=readFileSync('supabase/migrations/20261208114000_allow_confirmed_work_mapping_changes.sql','utf8');
+ await db.exec(mappingOverride);await db.exec(mappingOverride);
+ const reviewBefore=(await db.query('select coalesce(jsonb_agg(to_jsonb(r) order by id),\'[]\') records from workforce_worked_id_reviews r')).rows[0].records;
+ await db.exec('begin');
+ await db.query("update field_executive_provider_mappings set effective_to='2026-11-18' where provider_member_id='OWNER'");
+ await db.query("update field_executive_provider_mappings set effective_to=null where provider_member_id='OWNER'");
+ await db.query("update field_executive_provider_mappings set station_id=$1,workforce_id=$2 where provider_member_id='BORROWER-Y'",[z,owner]);
+ assert.equal((await db.query("select station_id from field_executive_provider_mappings where provider_member_id='BORROWER-Y'")).rows[0].station_id,z,'Confirmed work no longer blocks station/owner edits');
+ await db.query("insert into field_executive_provider_mappings select (jsonb_populate_record(null::field_executive_provider_mappings,to_jsonb(m)||jsonb_build_object('id',$1::uuid,'provider_member_id','CONFIRMED-EDIT'))).* from field_executive_provider_mappings m where provider_member_id='BORROWER-Y'",[id(2900)]);
+ await db.query("delete from field_executive_provider_mappings where provider_member_id='CONFIRMED-EDIT'");
+ assert.deepEqual((await db.query('select coalesce(jsonb_agg(to_jsonb(r) order by id),\'[]\') records from workforce_worked_id_reviews r')).rows[0].records,reviewBefore,'Mapping edits preserve confirmed reviews without reopening or deleting evidence');
+ assert.equal((await db.query("select has_function_privilege('authenticated','guard_confirmed_work_mapping()','execute') allowed")).rows[0].allowed,false);
+ await db.exec('rollback');
+ console.log('Confirmed-work mapping edits: dates, station, owner, insert/delete, repeat-safe migration, unchanged review evidence and private trigger access passed.');
  console.log('Performer assignment: dated X → Y report, parent/XPT, existing own deliveries, single attendance, source conservation, stale counts and reopen passed.');
 }
