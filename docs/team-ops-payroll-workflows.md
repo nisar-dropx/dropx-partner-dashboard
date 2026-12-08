@@ -612,6 +612,25 @@ shared table, function or status value must be checked in both repos.
   already used by another file in either repo.
 - **Every migration must be safe to run twice.** Each one has a PGlite test that applies it twice.
 
+## Driver absence station eligibility — 8 December 2026
+
+Adhoc Driver leave choices require the person's home station, a dated direct payment
+allocation, or a dated non-NIL provider mapping. NIL-only provider IDs support
+reporting and do not authorize another station to mark the person absent.
+
+For a confirmed wrong-station selection, the service-only
+`revoke_wrong_station_driver_absence` records the original request and attendance
+in `payment_adhoc_driver_events` and releases the absence through the existing
+request guard. It retains bank payments, refuses finalized/issued Workforce pay,
+preserves actual punches, removes only request-owned absence marks and queues
+normal payout refreshes. A matching revocation event prevents later request updates
+from recreating the same absence. Valid station assignments require confirmation;
+different names in remarks or provider activity alone do not authorize a reversal.
+
+Validation: `node scripts/test-adhoc-driver-station-absence.mjs` exercises repeat
+application, NIL and real cross-station mappings, bank/payroll locks, audit rollback,
+punch preservation, idempotency, non-reactivation and service-only permissions.
+
 ## Recovery save timeout and payment locks — 3 December 2026
 
 Routine recovery no longer needs a second approval solely because an allocated person
