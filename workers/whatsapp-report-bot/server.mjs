@@ -148,17 +148,6 @@ function scheduleChatPersist(groupId) {
 let sentRefs = new Lru(1000); // client_ref -> result, so a retried /send never posts twice
 /** In-flight /send work keyed by client_ref so retries await the same attempt. */
 const sendInFlight = new Map();
-/**
- * One WhatsApp send at a time. Concurrent /send from Site Summary, expiry
- * reminders, PPI and IRT otherwise pile onto Baileys and time out with 504
- * ("socket accepted") while some messages still land later as "Waiting…".
- */
-let sendTail = Promise.resolve();
-function enqueueSend(task) {
-  const run = sendTail.then(task, task);
-  sendTail = run.then(() => undefined, () => undefined);
-  return run;
-}
 /** Waiters for WhatsApp server ack (status ≥ SERVER_ACK) keyed by message id. */
 const pendingAcks = new Map();
 /** Group delivery waiters — only resolve on positive evidence (echo / participant receipt). */
@@ -170,8 +159,6 @@ const recentGroupDeliveries = new Lru(500);
 const SEND_ACK_TIMEOUT_MS = Math.max(5_000, Number(process.env.SEND_ACK_TIMEOUT_MS || 25_000));
 /** Groups need longer: media upload + receipt fan-out is slower than DM SERVER_ACK. */
 const GROUP_DELIVERY_TIMEOUT_MS = Math.max(SEND_ACK_TIMEOUT_MS, Number(process.env.GROUP_DELIVERY_TIMEOUT_MS || 45_000));
-/** How long we wait for Baileys sendMessage itself (media is slower than text). */
-const SEND_ACCEPT_TIMEOUT_MS = Math.max(30_000, Number(process.env.SEND_ACCEPT_TIMEOUT_MS || 45_000));
 const SERVER_ACK = proto.WebMessageInfo.Status.SERVER_ACK;
 const ERROR_STATUS = proto.WebMessageInfo.Status.ERROR;
 let config = normalizeConfig(null);
@@ -700,7 +687,7 @@ async function sendToGroup(body) {
     }
   }
 
-  const work = enqueueSend(async () => {
+  const work = (async () => {
     // Claim the idempotency key before the pre-send delay so a retried cron cannot
     // double-post while the first call is still composing.
     sentRefs.set(body.client_ref, { id: null, pending: true });
@@ -783,12 +770,11 @@ async function sendToGroup(body) {
       } else {
         payload = { text: body.text, ...(mentions.length ? { mentions } : {}) };
       }
-      const acceptMs = hasImage || hasDocument ? SEND_ACCEPT_TIMEOUT_MS : Math.min(SEND_ACCEPT_TIMEOUT_MS, 30_000);
       const sent = await Promise.race([
         session.sock.sendMessage(body.to, payload, quoted ? { quoted } : {}),
         new Promise((_, reject) => setTimeout(
           () => reject(Object.assign(new Error("WhatsApp send timed out before the socket accepted the message."), { status: 504 })),
-          acceptMs
+          30_000
         ))
       ]);
       await session.sock.sendPresenceUpdate("paused", body.to).catch(() => {});
@@ -800,10 +786,25 @@ async function sendToGroup(body) {
       // Needed so Baileys can satisfy retry/resend queries (getMessage) for this outbound id.
       messageCache.set(messageId, sent);
       if (sent.status != null) noteMessageStatus(messageId, sent.status);
-      // Socket write alone is not delivery. Direct chats wait for SERVER_ACK;
-      // groups wait for a real receipt/status (never a local fromMe upsert).
-      if (isDirect) await waitForServerAck(messageId, sent.status ?? null);
-      else await waitForGroupDelivery(messageId, body.to);
+      // Persist the WhatsApp id as soon as the socket accepts the message. If group
+      // delivery confirmation times out later, retries must return this same id —
+      // never post a second copy ("Waiting for this message" / duplicate cards).
+      const result = { id: messageId };
+      sentRefs.set(body.client_ref, result);
+      await writeJsonAtomic(SENT_FILE, sentRefs.entries()).catch(() => {});
+      try {
+        // Socket write alone is not delivery. Direct chats wait for SERVER_ACK;
+        // groups wait for a real receipt/status (never a local fromMe upsert).
+        if (isDirect) await waitForServerAck(messageId, sent.status ?? null);
+        else await waitForGroupDelivery(messageId, body.to);
+      } catch (confirmError) {
+        logger.warn({
+          client_ref: body.client_ref,
+          messageId,
+          to: body.to,
+          err: confirmError instanceof Error ? confirmError.message : String(confirmError)
+        }, "WhatsApp accepted the message but delivery was not confirmed in time; returning id so retries do not double-post");
+      }
       const quotedEntry = quotedId ? chatLog.list(body.to).find((entry) => entry.id === quotedId) : null;
       chatLog.add(body.to, {
         id: messageId, from: null, name: null, from_me: true, bot: true, ts: Math.floor(Date.now() / 1000), type: messageType, text: messageText,
@@ -811,9 +812,6 @@ async function sendToGroup(body) {
         mentions
       });
       scheduleChatPersist(body.to);
-      const result = { id: messageId };
-      sentRefs.set(body.client_ref, result);
-      await writeJsonAtomic(SENT_FILE, sentRefs.entries()).catch(() => {});
       return result;
     } catch (error) {
       // Release only a still-pending claim so a completed send is never forgotten.
@@ -822,7 +820,7 @@ async function sendToGroup(body) {
     } finally {
       sendInFlight.delete(body.client_ref);
     }
-  });
+  })();
 
   sendInFlight.set(body.client_ref, work);
   return work;
