@@ -28,5 +28,5 @@ test("AWEZ and ERSE are excluded from Cortex Amazon EDSP board stations", () => 
 
 
 test("removed AP stations are excluded from EDSP board eligibility",()=>{
- for(const code of ["NLRE","NLRC","GDRD"])assert.equal(isAmazonEdspBoardStation(code),false);
+ for(const code of ["NLRE","NLRC","GDRD","XAPH"])assert.equal(isAmazonEdspBoardStation(code),false);
 });
