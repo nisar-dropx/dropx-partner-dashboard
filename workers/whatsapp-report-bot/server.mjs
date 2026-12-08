@@ -910,17 +910,21 @@ async function sendToGroup(body) {
     try {
       if (!session.sock || session.state !== "open") throw Object.assign(new Error("WhatsApp is not connected."), { status: 503 });
       const isDirect = DIRECT_JID.test(body.to);
+      const timing = { ensure_ms: 0, accept_ms: 0, participants: 0 };
       if (!isDirect) {
         // Membership from participating list; participants[] cached per jid for Baileys.
         if (!session.groups.has(body.to)) await refreshGroups();
         if (!session.groups.has(body.to)) {
           throw Object.assign(new Error("The linked number is not a member of this group."), { status: 422 });
         }
+        const ensureStarted = Date.now();
         try {
           await ensureGroupSendCache(body.to);
         } catch (error) {
           logger.warn({ to: body.to, err: error?.message || String(error) }, "group metadata cache warm failed; send may be slow");
         }
+        timing.ensure_ms = Date.now() - ensureStarted;
+        timing.participants = groupParticipants(session.groupMetadata.get(body.to)).length;
       }
       const quotedId = body.quoted?.id && typeof body.quoted.id === "string" ? body.quoted.id : null;
       const quoted = quotedId
@@ -989,6 +993,7 @@ async function sendToGroup(body) {
           logger.warn({ client_ref: body.client_ref, messageId: lateId, to: body.to }, "send finished after accept timeout (not claimed as success)");
         }).catch(() => {});
       };
+      const acceptStarted = Date.now();
       const sendPromise = session.sock.sendMessage(body.to, payload, {
         ...(quoted ? { quoted } : {}),
         // Force the socket-level cache path; without participants Baileys still IQs metadata.
@@ -997,7 +1002,9 @@ async function sendToGroup(body) {
       let sent;
       try {
         sent = await raceAccept(sendPromise);
+        timing.accept_ms = Date.now() - acceptStarted;
       } catch (acceptError) {
+        timing.accept_ms = Date.now() - acceptStarted;
         if (acceptError?.status !== 504) throw acceptError;
         // Do not open a second sendMessage (that double-posts). Give the in-flight upload
         // more time — abandoning mid-upload leaves "Waiting for this message" stubs.
@@ -1033,7 +1040,14 @@ async function sendToGroup(body) {
       if (sent.status != null) noteMessageStatus(messageId, sent.status);
       // Persist the WhatsApp id as soon as the socket accepts the message so retries with the
       // same client_ref never double-post.
-      const result = { id: messageId };
+      const result = { id: messageId, timing };
+      logger.info({
+        client_ref: body.client_ref,
+        to: body.to,
+        messageId,
+        ...timing,
+        media: hasImage || hasDocument ? mediaUploadComplete(sent.message) : null
+      }, "send accepted");
       sentRefs.set(body.client_ref, result);
       await writeJsonAtomic(SENT_FILE, sentRefs.entries()).catch(() => {});
       if (REQUIRE_GROUP_DELIVERY) {
@@ -1195,6 +1209,29 @@ async function handle(req, res) {
   if (req.method === "GET" && url.pathname === "/groups") {
     if (session.state !== "open") return json(res, 503, { error: "WhatsApp is not connected." });
     return json(res, 200, { groups: await refreshGroups() });
+  }
+  // Auth'd diagnostic: participant id shape for one group (Site Summary fan-out debugging).
+  if (req.method === "GET" && url.pathname === "/debug/group-cache") {
+    const jid = String(url.searchParams.get("jid") || "");
+    if (!GROUP_JID.test(jid)) return json(res, 400, { error: "jid required" });
+    if (session.state !== "open") return json(res, 503, { error: "WhatsApp is not connected." });
+    if (!session.groups.has(jid)) await refreshGroups();
+    await ensureGroupSendCache(jid).catch(() => null);
+    const meta = session.groupMetadata.get(jid);
+    const parts = groupParticipants(meta);
+    return json(res, 200, {
+      jid,
+      cached: Boolean(meta),
+      participant_count: parts.length,
+      addressing_mode: meta?.addressingMode ?? null,
+      sample: parts.slice(0, 5).map((p) => ({
+        id: p?.id ?? null,
+        lid: p?.lid ?? null,
+        jid: p?.jid ?? null,
+        phoneNumber: p?.phoneNumber ?? null,
+        admin: p?.admin ?? null
+      }))
+    });
   }
   if (req.method === "POST" && url.pathname === "/config") {
     const incoming = normalizeConfig(await readBody(req));
