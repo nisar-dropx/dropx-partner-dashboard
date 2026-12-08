@@ -496,21 +496,37 @@ async function refreshGroups() {
   }
 }
 
+function groupParticipants(meta) {
+  const raw = meta?.participants;
+  if (Array.isArray(raw)) return raw;
+  if (raw && typeof raw === "object") return Object.values(raw);
+  return [];
+}
+
 /** One groupMetadata IQ per jid, cached — Baileys needs participants[] or it re-fetches every send. */
 async function ensureGroupSendCache(jid) {
   const hit = session.groupMetadata.get(jid);
-  if (hit && Array.isArray(hit.participants) && hit.participants.length > 0) return hit;
+  const cachedParts = groupParticipants(hit);
+  if (hit && cachedParts.length > 0) {
+    // Normalize so Baileys' Array.isArray(participants) check passes.
+    if (!Array.isArray(hit.participants)) hit.participants = cachedParts;
+    return hit;
+  }
   if (!session.sock || session.state !== "open") return null;
   const existing = groupMetaInflight.get(jid);
   if (existing) return existing;
   const pending = (async () => {
+    // Prefer the raw IQ (not the patched sock method) when the cache is cold.
     const meta = await session.sock.groupMetadata(jid);
+    const parts = groupParticipants(meta);
+    meta.participants = parts;
     session.groupMetadata.set(jid, meta);
     session.groups.set(jid, {
       subject: meta.subject ?? session.groups.get(jid)?.subject ?? "",
-      size: Array.isArray(meta.participants) ? meta.participants.length : 0,
+      size: parts.length,
       announce: Boolean(meta.announce)
     });
+    logger.info({ jid, participants: parts.length }, "warmed group metadata for send cache");
     return meta;
   })();
   groupMetaInflight.set(jid, pending);
@@ -632,27 +648,32 @@ async function startSocket({ method, phone = null }) {
       return undefined;
     },
     // Prevent per-send groupMetadata IQ (war rooms were 40–90s; Testing ~1s).
-    // Baileys only uses this when participants[] is present — otherwise it still IQs.
+    // Baileys only uses this when Array.isArray(participants) && length — normalize first.
     cachedGroupMetadata: async (jid) => {
       const hit = session.groupMetadata.get(jid);
-      if (hit && Array.isArray(hit.participants) && hit.participants.length > 0) return hit;
-      return undefined;
+      const parts = groupParticipants(hit);
+      if (!hit || parts.length === 0) return undefined;
+      if (!Array.isArray(hit.participants)) hit.participants = parts;
+      return hit;
     },
   });
-  // Baileys still calls sock.groupMetadata when the cache callback misses. Patch it so
-  // a warm entry is reused — otherwise every war-room send pays a ~40–50s IQ.
+  // Baileys may still call the internal groupMetadata helper; patch the public method
+  // and keep the cache normalized for the socket-level callback above.
   const rawGroupMetadata = sock.groupMetadata.bind(sock);
   sock.groupMetadata = async (jid) => {
     const hit = session.groupMetadata.get(jid);
-    if (hit && Array.isArray(hit.participants) && hit.participants.length > 0) {
+    const cachedParts = groupParticipants(hit);
+    if (hit && cachedParts.length > 0) {
+      if (!Array.isArray(hit.participants)) hit.participants = cachedParts;
       return hit;
     }
     const meta = await rawGroupMetadata(jid);
     if (meta?.id) {
+      meta.participants = groupParticipants(meta);
       session.groupMetadata.set(meta.id, meta);
       session.groups.set(meta.id, {
         subject: meta.subject ?? "",
-        size: Array.isArray(meta.participants) ? meta.participants.length : 0,
+        size: meta.participants.length,
         announce: Boolean(meta.announce)
       });
     }
