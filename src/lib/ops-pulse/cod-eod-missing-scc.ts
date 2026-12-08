@@ -10,7 +10,7 @@ export type MissingSccCandidate = {
   tasId?: string | null;
 };
 
-/** DAs with cash that SCC getDrivers cannot map — exclude stores/access points. */
+/** DAs with cash that Amazon SCC does not list for the station — exclude stores/access points. */
 export function missingFromSccDrivers(rows: MissingSccCandidate[]) {
   const byId = new Map<string, { driverId: string; driverName: string; amount: number }>();
   for (const row of rows) {
@@ -42,7 +42,7 @@ export function missingSccAlert(params: {
   }
   return {
     due: true as const,
-    reason: `${fresh.length} DA(s) have cash but are missing from the SCC driver roster.`,
+    reason: `${fresh.length} DA(s) have cash but are not on today's Amazon SCC driver list.`,
     rows: fresh,
   };
 }

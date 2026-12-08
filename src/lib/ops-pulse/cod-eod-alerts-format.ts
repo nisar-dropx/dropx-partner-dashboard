@@ -8,12 +8,20 @@ export type EodAlertTable = {
 
 export type EodAlertMessage = {
   caption: string;
-  table: EodAlertTable | null;
+  /** One or more tables rendered as a single sharp PNG. */
+  tables: EodAlertTable[];
 };
 
 function clockIst(epochMs: number | null) {
   if (epochMs == null || !Number.isFinite(epochMs)) return "—";
-  return new Date(epochMs).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", hour12: false });
+  return new Date(epochMs).toLocaleString("en-IN", {
+    timeZone: "Asia/Kolkata",
+    day: "2-digit",
+    month: "short",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  });
 }
 
 export function formatIncompleteEntryAlert(params: {
@@ -23,22 +31,22 @@ export function formatIncompleteEntryAlert(params: {
 }): EodAlertMessage {
   return {
     caption: [
-      `*EOD incomplete OpsPulse entry* · ${params.stationCode}`,
-      `Date ${params.businessDate} IST`,
-      "Route closed + 1 hour grace elapsed. Cash sheet still not Completed.",
-      "Enter denominations on the executive cash sheet until status is Completed.",
+      `*Cash sheet still incomplete* · ${params.stationCode}`,
+      `Business date ${params.businessDate} (IST)`,
+      `${params.rows.length} DA(s) finished the route over 1 hour ago, but the executive cash sheet is not Completed.`,
+      "Open Executive Reconciliation → enter denominations → save until status shows Completed.",
     ].join("\n"),
-    table: {
-      title: `COD EOD incomplete entry · ${params.stationCode}`,
-      columns: ["DA ID", "DA name", "Expected", "OpsPulse", "Route closed"],
+    tables: [{
+      title: `${params.stationCode} · cash sheet incomplete`,
+      columns: ["DA ID", "DA name", "Expected ₹", "Cash sheet", "Route closed"],
       rows: params.rows.map((row) => [
         row.driverId || "—",
         row.driverName || "—",
         moneyInr(row.expectedAmount),
-        row.opsPulseStatus,
+        row.opsPulseStatus === "Missing" ? "Not entered" : row.opsPulseStatus,
         clockIst(row.routeCompletedAt),
       ]),
-    },
+    }],
   };
 }
 
@@ -49,22 +57,24 @@ export function formatMissingSccAlert(params: {
   mentionToken?: string | null;
 }): EodAlertMessage {
   const mention = params.mentionToken?.trim() || "@TL";
+  const total = round(params.rows.reduce((sum, row) => sum + Number(row.amount || 0), 0));
   return {
     caption: [
-      `*SCC roster miss* · ${params.stationCode}`,
-      `Date ${params.businessDate} IST`,
-      "Cash exists but the DA is not on the SCC getDrivers roster. Verify identity and reconcile.",
+      `*Cash found · DA missing on SCC* · ${params.stationCode}`,
+      `Business date ${params.businessDate} (IST)`,
+      `${params.rows.length} DA(s) have ${moneyInr(total)} cash, but they are not on today's Amazon SCC driver list for this station.`,
+      "Confirm the correct DA ID / name on SCC, then complete cash recon.",
       mention,
     ].join("\n"),
-    table: {
-      title: `COD SCC roster miss · ${params.stationCode}`,
-      columns: ["DA ID", "DA name", "Amount"],
+    tables: [{
+      title: `${params.stationCode} · DA missing on SCC`,
+      columns: ["DA ID", "DA name", "Cash ₹"],
       rows: params.rows.map((row) => [
         row.driverId || "—",
         row.driverName || "—",
         moneyInr(row.amount),
       ]),
-    },
+    }],
   };
 }
 
@@ -76,19 +86,20 @@ export function formatRtsPendingAlert(params: {
 }): EodAlertMessage {
   return {
     caption: [
-      `*RTS pendency* · ${params.stationCode}`,
-      `Date ${params.businessDate} IST`,
-      "Clear prior-day RTS on the station board before EOD close.",
+      `*RTS still pending* · ${params.stationCode}`,
+      `Business date ${params.businessDate} (IST)`,
+      `${params.pendingCount} prior-day shipment(s) are still open on the station board (known value ${moneyInr(params.pendingValue)}).`,
+      "Clear Board RTS before EOD close.",
     ].join("\n"),
-    table: {
-      title: `COD RTS pendency · ${params.stationCode}`,
-      columns: ["Station", "Pending shipments", "Known value"],
+    tables: [{
+      title: `${params.stationCode} · RTS still pending`,
+      columns: ["Station", "Shipments pending", "Known value ₹"],
       rows: [[
         params.stationCode,
         params.pendingCount,
         moneyInr(params.pendingValue),
       ]],
-    },
+    }],
   };
 }
 
@@ -108,35 +119,44 @@ export function formatEodCertificateAlert(params: {
     difference: number;
   };
 }): EodAlertMessage {
+  // denominationTotal already includes otherAmount from denominationBreakdown().
+  const notesTotal = round(params.summary.denominationTotal);
   const denomRows = params.summary.denominationLines
     .filter((line) => line.count > 0)
-    .map((line) => [`₹${line.label}`, line.count, moneyInr(line.amount)]);
+    .map((line) => [`₹${line.label}`, String(line.count), moneyInr(line.amount)]);
   if (params.summary.otherAmount > 0.01) {
     denomRows.push(["Other", "—", moneyInr(params.summary.otherAmount)]);
   }
-  if (!denomRows.length) denomRows.push(["—", "—", "No denomination counts"]);
+  if (!denomRows.length) denomRows.push(["—", "—", "None entered"]);
+  denomRows.push(["Total notes", "—", moneyInr(notesTotal)]);
 
   return {
     caption: [
       `*EOD cash certificate* · ${params.stationCode}`,
-      `Date ${params.businessDate} IST · due ${params.dueTime}`,
-      `Expected ${moneyInr(params.summary.expectedCashTotal)} vs entered ${moneyInr(params.summary.enteredCollectedTotal)} (Δ ${moneyInr(round(params.summary.difference))}).`,
-      "Aligns with day-closure final submit + eod-closure screenshot checks.",
+      `Business date ${params.businessDate} (IST) · DA close ${params.dueTime}`,
+      `Amazon expected ${moneyInr(params.summary.expectedCashTotal)} · cash sheet ${moneyInr(params.summary.enteredCollectedTotal)} · difference ${moneyInr(round(params.summary.difference))}.`,
+      `Day closure final submit: ${params.summary.dayClosureFinalSubmitted ? "Done" : "Not yet"} · RTS: ${params.summary.rtsComplete == null ? "Unknown" : params.summary.rtsComplete ? "Clear" : "Still pending"}.`,
     ].join("\n"),
-    table: {
-      title: `COD EOD cash certificate · ${params.stationCode}`,
-      columns: ["Metric", "Detail", "Amount"],
-      rows: [
-        ["Cash-recon expected", "Station total", moneyInr(params.summary.expectedCashTotal)],
-        ["Entered collected", "Cash sheet", moneyInr(params.summary.enteredCollectedTotal)],
-        ["Denomination total", "Notes counted", moneyInr(params.summary.denominationTotal)],
-        ["Returned to DA", "Return notes", moneyInr(params.summary.returnedAmount)],
-        ["Difference", "Entered − expected", moneyInr(params.summary.difference)],
-        ["Day closure final", params.summary.dayClosureFinalSubmitted ? "Submitted" : "Not submitted", "—"],
-        ["RTS complete", params.summary.rtsComplete == null ? "Unknown" : params.summary.rtsComplete ? "Yes" : "No", "—"],
-        ...denomRows.map(([label, count, amount]) => [`Note ${label}`, `Count ${count}`, amount]),
-      ],
-    },
+    tables: [
+      {
+        title: `${params.stationCode} · EOD cash summary`,
+        columns: ["Check", "Status / value"],
+        rows: [
+          ["Amazon expected cash", moneyInr(params.summary.expectedCashTotal)],
+          ["Cash sheet collected", moneyInr(params.summary.enteredCollectedTotal)],
+          ["Notes counted (incl. other)", moneyInr(notesTotal)],
+          ["Returned to DA", moneyInr(params.summary.returnedAmount)],
+          ["Difference (sheet − Amazon)", moneyInr(params.summary.difference)],
+          ["Day closure final submit", params.summary.dayClosureFinalSubmitted ? "Done" : "Not yet"],
+          ["RTS", params.summary.rtsComplete == null ? "Unknown" : params.summary.rtsComplete ? "Clear" : "Still pending"],
+        ],
+      },
+      {
+        title: `${params.stationCode} · denomination count`,
+        columns: ["Note", "Count", "Amount ₹"],
+        rows: denomRows,
+      },
+    ],
   };
 }
 

@@ -60,7 +60,7 @@ test("certificate summary mentions expected vs entered totals", () => {
     rtsComplete: null,
     difference: -10,
   });
-  assert.match(text, /Cash-recon expected/);
+  assert.match(text, /Amazon expected cash/);
   assert.match(text, /500×2/);
-  assert.match(text, /RTS complete: Unknown/);
+  assert.match(text, /RTS: Unknown/);
 });

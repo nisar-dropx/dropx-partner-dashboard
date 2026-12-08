@@ -115,13 +115,13 @@ export function formatCertificateSummary(payload: {
     .map((line) => `${line.label}×${line.count}=${moneyInr(line.amount)}`)
     .join(" · ");
   return [
-    `Cash-recon expected: ${moneyInr(payload.expectedCashTotal)}`,
-    `Entered collected: ${moneyInr(payload.enteredCollectedTotal)}`,
-    `Denomination total: ${moneyInr(payload.denominationTotal)}${payload.otherAmount ? ` + other ${moneyInr(payload.otherAmount)}` : ""}`,
+    `Amazon expected cash: ${moneyInr(payload.expectedCashTotal)}`,
+    `Cash sheet collected: ${moneyInr(payload.enteredCollectedTotal)}`,
+    `Notes counted (incl. other): ${moneyInr(payload.denominationTotal)}`,
     denomText ? `Notes: ${denomText}` : "Notes: no denomination counts entered",
     payload.returnedAmount > 0.01 ? `Returned to DA: ${moneyInr(payload.returnedAmount)}` : null,
-    `Difference (entered − expected): ${moneyInr(payload.difference)}`,
-    `Day closure final submit: ${payload.dayClosureFinalSubmitted ? "Yes" : "No"}`,
-    `RTS complete: ${payload.rtsComplete == null ? "Unknown" : payload.rtsComplete ? "Yes" : "No"}`,
+    `Difference (sheet − Amazon): ${moneyInr(payload.difference)}`,
+    `Day closure final submit: ${payload.dayClosureFinalSubmitted ? "Done" : "Not yet"}`,
+    `RTS: ${payload.rtsComplete == null ? "Unknown" : payload.rtsComplete ? "Clear" : "Still pending"}`,
   ].filter(Boolean).join("\n");
 }
