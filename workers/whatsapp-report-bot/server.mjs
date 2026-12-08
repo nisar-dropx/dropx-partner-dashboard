@@ -363,6 +363,8 @@ const session = {
   manualStop: false,
   reconnectFailures: 0,
   reconnectTimer: null,
+  /** Full Baileys group metadata — feeds cachedGroupMetadata so sends skip slow IQs. */
+  groupMetadata: new Map(),
   connectedAt: 0, // ms since epoch when state went "open"
   groups: new Map(), // id -> { subject, size, announce }
   waVersion: null,
@@ -439,6 +441,7 @@ function setState(state, error = null) {
 async function wipeSession() {
   await clearRemoteSession(authCall).catch((error) => logger.error({ err: error }, "could not clear the saved session"));
   session.groups.clear();
+  session.groupMetadata.clear();
 }
 
 function closeSocket(graceful = false) {
@@ -463,7 +466,11 @@ async function refreshGroups() {
   if (!session.sock || session.state !== "open") return [];
   const all = await session.sock.groupFetchAllParticipating();
   session.groups.clear();
+  session.groupMetadata.clear();
   for (const group of Object.values(all)) {
+    // Keep the full object for makeWASocket({ cachedGroupMetadata }) — without it Baileys
+    // fetches groupMetadata on every sendMessage (~40–90s on large war rooms).
+    session.groupMetadata.set(group.id, group);
     session.groups.set(group.id, { subject: group.subject ?? "", size: Array.isArray(group.participants) ? group.participants.length : 0, announce: Boolean(group.announce) });
   }
   return [...session.groups.entries()].map(([id, group]) => ({ id, ...group }));
@@ -578,7 +585,9 @@ async function startSocket({ method, phone = null }) {
       if (cached) return cached;
       logger.warn({ id, remoteJid: key?.remoteJid ?? null }, "getMessage miss — peer cannot recover media");
       return undefined;
-    }
+    },
+    // Prevent per-send groupMetadata IQ (war rooms were 40–90s; Testing ~1s).
+    cachedGroupMetadata: async (jid) => session.groupMetadata.get(jid),
   });
   session.sock = sock;
   setState("connecting");
@@ -763,6 +772,7 @@ async function startSocket({ method, phone = null }) {
     });
     if (removedMe) {
       session.groups.delete(id);
+      session.groupMetadata.delete(id);
       queue.push({ type: "group_left", group_id: id }).catch(() => {});
     }
   });
@@ -802,10 +812,9 @@ async function sendToGroup(body) {
       if (!session.sock || session.state !== "open") throw Object.assign(new Error("WhatsApp is not connected."), { status: 503 });
       const isDirect = DIRECT_JID.test(body.to);
       if (!isDirect) {
-        // Membership comes from groupFetchAllParticipating — do NOT await groupMetadata here.
-        // War-room metadata was taking ~40–50s per send (Testing ~1.5s); that alone made
-        // Site Summary look broken vs the old fast monitor.
-        if (!session.groups.has(body.to)) await refreshGroups();
+        // Membership + Baileys cachedGroupMetadata come from groupFetchAllParticipating.
+        // Never await sock.groupMetadata here — that alone was ~40–90s on war rooms.
+        if (!session.groups.has(body.to) || !session.groupMetadata.has(body.to)) await refreshGroups();
         if (!session.groups.has(body.to)) {
           throw Object.assign(new Error("The linked number is not a member of this group."), { status: 422 });
         }
