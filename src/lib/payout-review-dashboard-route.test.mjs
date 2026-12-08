@@ -43,7 +43,8 @@ test("Dashboard and Ops expose the configured three-person payout-correction flo
   assert.match(reviewActions, /Number\.isSafeInteger/);
   assert.doesNotMatch(reviewActions, /text\("expected_delta_rupees"\)/);
   assert.match(reviewActions, /buildGuidedPlan/);
-  assert.match(desk, /name="transition" value="propose_rejection"/);
+  assert.match(desk, /name="transition" value="reject"/);
+  assert.doesNotMatch(desk, /name="transition" value="propose_rejection"/);
   assert.match(desk, /name="transition" value="propose_correction"/);
   assert.match(desk, /name="transition" value="approve_final"/);
   assert.match(desk, /name="transition" value="send_back"/);
