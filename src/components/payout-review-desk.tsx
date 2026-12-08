@@ -327,7 +327,7 @@ export async function PayoutReviewDesk({
         <input type="hidden" name="view" value={view}/>
         {payrollRun ? <input type="hidden" name="run" value={payrollRun}/> : null}
         <input name="q" type="search" aria-label="Search disputes" placeholder="Search associate, DropX ID or reason" defaultValue={params.q} />
-        <AttendanceMultiSelect name="status" label="Dispute status" allLabel="All active stages" defaultValues={selectedFilters.status} options={filterOptions.status.map(value => ({value,label:statusLabels[value] ?? value}))}/>
+        <AttendanceMultiSelect name="status" label="Dispute status" allLabel="All active stages" defaultValues={selectedFilters.status.filter(value => value !== "active")} options={filterOptions.status.filter(value => value !== "active").map(value => ({value,label:statusLabels[value] ?? value}))}/>
         <AttendanceMultiSelect name="station" label="Station" allLabel="All stations" defaultValues={selectedFilters.station} options={filterOptions.station.map(value => ({value,label:stationCode.get(value) ?? value}))}/>
         <AttendanceMultiSelect name="category" label="Category" allLabel="All categories" defaultValues={selectedFilters.category} options={filterOptions.category.map(value => ({value,label:CATEGORIES[value] ?? value}))}/>
         <AttendanceMultiSelect name="month" label="Pay period" allLabel="Any month" defaultValues={selectedFilters.month} options={filterOptions.month.map(value => ({value,label:/^\d{4}-\d{2}$/.test(value) ? new Date(value+"-01T00:00:00Z").toLocaleDateString("en-IN",{month:"short",year:"numeric",timeZone:"UTC"}) : value}))}/>
