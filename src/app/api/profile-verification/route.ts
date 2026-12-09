@@ -5,10 +5,11 @@ import { getAuthorization, hasPermission, isCompanyOwner } from "@/lib/authoriza
 import { requireCompanyId } from "@/lib/company-scope";
 import { canAccessDesignationPortal } from "@/lib/designation-portal-access";
 import { matchNames } from "@/lib/name-match";
+import { checkPanAadhaarViaItPortal, isIdspayPanAadhaarConclusive } from "@/lib/pan-aadhaar-it-portal";
 import { verifyPanWithFallback } from "@/lib/pan-verification";
 import { isMissingVerificationTable, saveProfileVerification } from "@/lib/profile-verifications";
 import { supabaseAdmin } from "@/lib/supabase-admin";
-import { callVerificationProvider } from "@/lib/verification-api-audit";
+import { callVerificationProvider, VerificationProviderTransportError } from "@/lib/verification-api-audit";
 import {
   isWorkforceProfileType,
   nonEmployeeConfigForProfileType,
@@ -18,7 +19,8 @@ import {
 
 const IDSPAY_BASE_URL = "https://javabackend.idspay.in/api/v1/prod";
 
-export const maxDuration = 30;
+export const maxDuration = 60;
+export const preferredRegion = "bom1";
 
 type VerificationKind = "pan" | "pan_aadhaar" | "dl" | "vehicle" | "bank" | "pf_uan";
 
@@ -349,33 +351,61 @@ export async function POST(request: NextRequest) {
       if (!pan || !aadhar) throw new Error("PAN and Aadhaar number are required.");
       if (!/^[A-Z0-9]{10}$/.test(pan)) throw new Error("Invalid PAN.");
       if (!/^\d{12}$/.test(aadhar)) throw new Error("Invalid Aadhaar number.");
-      const { body } = await callVerificationProvider({
-        ...auditContext,
-        endpoint: "/srv2/validation/pan-aadhaar-link",
-        payload: { ...credentials, pan, aadhar, aadhaar: aadhar }
-      });
-      const code = Number(body?.result_code);
-      const resultCode = text(
-        body?.data?.code || body?.result?.code || body?.code
-      ).toUpperCase();
-      const resultMessage = text(body?.result?.message).toLowerCase();
-      const responseText = deepText(body).toLowerCase();
-      const verified = code === 101 ||
-        resultCode === "LINK-001" ||
-        resultMessage.includes("already linked") ||
-        responseText.includes("already linked to given aadhaar") ||
-        responseText.includes("is already linked");
-      const result = {
-        verified,
-        manualReview: !verified,
-        inputKey: inputKey([pan, aadhar]),
-        message: resultCode === "LINK-001"
-          ? "Pan and Aadhaar Linked"
-          : text(body?.data?.message) ||
-            text(body?.result?.message) ||
-            text(body?.message) ||
-            (verified ? "PAN Aadhaar link verified." : "PAN Aadhaar link verification failed.")
-      };
+      let body: any = null;
+      try {
+        ({ body } = await callVerificationProvider({
+          ...auditContext,
+          endpoint: "/srv2/validation/pan-aadhaar-link",
+          payload: { ...credentials, pan, aadhar, aadhaar: aadhar },
+          isSuccessfulResponse: (_res, b) => isIdspayPanAadhaarConclusive(b)
+        }));
+      } catch (error) {
+        if (!(error instanceof VerificationProviderTransportError)) throw error;
+      }
+
+      let result: Record<string, unknown>;
+      if (isIdspayPanAadhaarConclusive(body)) {
+        const code = Number(body?.result_code);
+        const resultCode = text(
+          body?.data?.code || body?.result?.code || body?.code
+        ).toUpperCase();
+        const resultMessage = text(body?.result?.message).toLowerCase();
+        const responseText = deepText(body).toLowerCase();
+        const verified = code === 101 ||
+          resultCode === "LINK-001" ||
+          resultMessage.includes("already linked") ||
+          responseText.includes("already linked to given aadhaar") ||
+          responseText.includes("is already linked");
+        result = {
+          verified,
+          manualReview: !verified,
+          inputKey: inputKey([pan, aadhar]),
+          message: resultCode === "LINK-001"
+            ? "Pan and Aadhaar Linked"
+            : text(body?.data?.message) ||
+              text(body?.result?.message) ||
+              text(body?.message) ||
+              (verified ? "PAN Aadhaar link verified." : "PAN Aadhaar link verification failed.")
+        };
+      } else {
+        const fallback = await checkPanAadhaarViaItPortal(pan, aadhar);
+        if (fallback) {
+          result = {
+            verified: fallback.linked,
+            manualReview: !fallback.linked,
+            inputKey: inputKey([pan, aadhar]),
+            message: fallback.message,
+            source: "income_tax_portal"
+          };
+        } else {
+          result = {
+            verified: false,
+            manualReview: true,
+            inputKey: inputKey([pan, aadhar]),
+            message: "Automatic PAN-Aadhaar verification is unavailable. Please verify manually on the Income Tax e-filing portal and mark as reviewed."
+          };
+        }
+      }
       return await persistResult(result);
     }
 

@@ -3,6 +3,7 @@ import { cookies } from "next/headers";
 import { NextRequest, NextResponse } from "next/server";
 import { connectSessionCookieName, normalizeConnectMobile } from "@/lib/connect-auth";
 import { matchNames } from "@/lib/name-match";
+import { checkPanAadhaarViaItPortal } from "@/lib/pan-aadhaar-it-portal";
 import { verifyPanWithFallback } from "@/lib/pan-verification";
 import { isMissingVerificationTable } from "@/lib/profile-verifications";
 import {
@@ -16,7 +17,8 @@ import { isWorkforceProfileType, workforceTable } from "@/lib/workforce-profiles
 
 const IDSPAY_BASE_URL = "https://javabackend.idspay.in/api/v1/prod";
 
-export const maxDuration = 30;
+export const maxDuration = 60;
+export const preferredRegion = "bom1";
 
 type VerificationKind = "pan" | "pan_aadhaar" | "dl" | "vehicle" | "bank" | "pf_uan";
 
@@ -462,27 +464,63 @@ export async function POST(request: NextRequest) {
       if (!pan || !aadhar) throw new Error("PAN and Aadhaar number are required.");
       if (!/^[A-Z0-9]{10}$/.test(pan)) throw new Error("Invalid PAN.");
       if (!/^\d{12}$/.test(aadhar)) throw new Error("Invalid Aadhaar number.");
-      const { body } = await callVerificationProvider({
-        ...auditContext,
-        endpoint: "/srv2/validation/pan-aadhaar-link",
-        payload: { ...credentials, pan, aadhar, aadhaar: aadhar },
-        // Only cache a real LINK-001/LINK-002 answer for 24 hours.
-        // Auth errors and unrecognised responses come back as HTTP 200 from
-        // IDSPay, so without this guard they would be cached for 24 hours and
-        // every retry for the same PAN+Aadhaar would serve the stale error.
-        isSuccessfulResponse: (_res, b) => {
-          const r = b && typeof b === "object" ? b as Record<string, unknown> : {};
-          const d = r.data && typeof r.data === "object" ? r.data as Record<string, unknown> : {};
-          const res = r.result && typeof r.result === "object" ? r.result as Record<string, unknown> : {};
-          const code = text(d.code || res.code || r.code).toUpperCase();
-          return code === "LINK-001" || code === "LINK-002";
-        }
-      });
+      let body: any = null;
+      try {
+        ({ body } = await callVerificationProvider({
+          ...auditContext,
+          endpoint: "/srv2/validation/pan-aadhaar-link",
+          payload: { ...credentials, pan, aadhar, aadhaar: aadhar },
+          // Only cache a real LINK-001/LINK-002 answer for 24 hours.
+          // Auth errors and unrecognised responses come back as HTTP 200 from
+          // IDSPay, so without this guard they would be cached for 24 hours and
+          // every retry for the same PAN+Aadhaar would serve the stale error.
+          isSuccessfulResponse: (_res, b) => {
+            const r = b && typeof b === "object" ? b as Record<string, unknown> : {};
+            const d = r.data && typeof r.data === "object" ? r.data as Record<string, unknown> : {};
+            const res = r.result && typeof r.result === "object" ? r.result as Record<string, unknown> : {};
+            const code = text(d.code || res.code || r.code).toUpperCase();
+            return code === "LINK-001" || code === "LINK-002";
+          }
+        }));
+      } catch (error) {
+        if (!(error instanceof VerificationProviderTransportError)) throw error;
+      }
       const resultCode = text(
         body?.data?.code || body?.result?.code || body?.code
       ).toUpperCase();
-      const verified = resultCode === "LINK-001";
-      const reviewRequired = resultCode === "LINK-002";
+      if (resultCode === "LINK-001" || resultCode === "LINK-002") {
+        const verified = resultCode === "LINK-001";
+        const reviewRequired = resultCode === "LINK-002";
+        const rawMessage = text(body?.data?.message) ||
+          text(body?.result?.message) ||
+          text(body?.message) ||
+          "PAN Aadhaar link verification failed.";
+        const result = {
+          verified,
+          manualReview: reviewRequired,
+          blockSubmit: !verified && !reviewRequired,
+          inputKey: inputKey([pan, aadhar]),
+          message: rawMessage
+        };
+        return respond(result);
+      }
+
+      // IDSPay did not return a conclusive LINK-001/LINK-002 result — fall back
+      // to the Income Tax e-portal (direct from bom1, then Cloudflare worker).
+      const fallback = await checkPanAadhaarViaItPortal(pan, aadhar);
+      if (fallback) {
+        const verified = fallback.linked;
+        const reviewRequired = !verified && !fallback.invalidInput;
+        return respond({
+          verified,
+          manualReview: reviewRequired,
+          blockSubmit: !verified && !reviewRequired,
+          inputKey: inputKey([pan, aadhar]),
+          message: fallback.message,
+          source: "income_tax_portal"
+        });
+      }
+
       const rawMessage = text(body?.data?.message) ||
         text(body?.result?.message) ||
         text(body?.message) ||
@@ -490,19 +528,17 @@ export async function POST(request: NextRequest) {
       // IDSPay returns credential/account errors as a user-visible message.
       // Replace them with a neutral service-unavailable message so the DA
       // does not see a provider-internal phrase.
-      const isProviderAuthError = /not authorized|unauthorized|access.*denied|invalid.*api|api.*invalid|invalid.*token|token.*invalid/i.test(rawMessage);
+      const isProviderAuthError = !body || /not authorized|unauthorized|access.*denied|invalid.*api|api.*invalid|invalid.*token|token.*invalid/i.test(rawMessage);
       const providerMessage = isProviderAuthError
         ? "PAN-Aadhaar verification is unavailable right now. Please try again later."
         : rawMessage;
       const result = {
-        verified,
-        // Only LINK-002 is eligible for review. Other provider failures must
-        // remain a blocking error, rather than being presented as a warning.
-        manualReview: reviewRequired,
-        blockSubmit: !verified && !reviewRequired,
+        verified: false,
+        // Only LINK-002 / confirmed not-linked is eligible for review. Provider
+        // failures must remain a blocking error, rather than a warning.
+        manualReview: false,
+        blockSubmit: true,
         inputKey: inputKey([pan, aadhar]),
-        // This is shown directly in DropX One. Keep it exactly as supplied by
-        // the provider; submission handling supplies no extra wording.
         message: providerMessage
       };
       return respond(result);

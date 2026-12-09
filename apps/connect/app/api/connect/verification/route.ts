@@ -8,6 +8,8 @@ import {
   verificationProfileTypeAliases
 } from "../../../../../../src/lib/profile-verification-alias";
 
+export const maxDuration = 60;
+
 const dashboardUrl =
   process.env.DASHBOARD_URL?.replace(/\/$/, "") ||
   "https://dashboard.dropxlogistics.com";
