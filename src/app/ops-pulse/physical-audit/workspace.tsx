@@ -8,6 +8,7 @@ import {
   History,
   RefreshCw,
   Download,
+  FileSpreadsheet,
   ChevronDown,
   WifiOff,
   Volume2,
@@ -128,6 +129,11 @@ export function PhysicalAuditWorkspace({
     [photo, setPhoto] = useState<File | null>(null),
     [photoNote, setPhotoNote] = useState(""),
     [remarks, setRemarks] = useState("");
+  const [showImport, setShowImport] = useState(false),
+    [importPreview, setImportPreview] = useState<string[]>([]),
+    [importFile, setImportFile] = useState<File | null>(null),
+    [importing, setImporting] = useState(false),
+    [importResult, setImportResult] = useState("");
   const [scannerFocused, setScannerFocused] = useState(false);
   const [notify, setNotify] = useState(false),
     [acknowledgeCustody, setAcknowledgeCustody] = useState(false),
@@ -287,6 +293,10 @@ export function PhysicalAuditWorkspace({
     setShowPhoto(false);
     setPhoto(null);
     setPhotoNote("");
+    setShowImport(false);
+    setImportPreview([]);
+    setImportFile(null);
+    setImportResult("");
     setNotice("");
     setRecentScans(rows => rows.filter(r => r.auditId === view?.audit.id));
     setScanDetail(null);
@@ -401,11 +411,14 @@ export function PhysicalAuditWorkspace({
       window.removeEventListener("blur", reset);
     };
   }, [view?.audit.id, view?.canEdit, scanReady, busy]);
-  const scans = view?.events.filter((e) => e.kind === "scan") || [],
-    summary = useMemo(() => stockSummary(view?.items || [], scans), [view]);
+  const scans = useMemo(
+    () => view?.events.filter((e) => e.kind === "scan") || [],
+    [view],
+  ),
+    summary = useMemo(() => stockSummary(view?.items || [], scans), [view, scans]);
   const currentFact = recentScans[0] ? scanFacts[`${view?.audit.id}:${recentScans[0].tid}`] : undefined;
   const currentScan = recentScans[0] ? auditFeedbackWithLookup(recentScans[0], currentFact?.data, view?.audit.station_code || station) : undefined;
-  const scanned = new Map(scans.map((e) => [e.tracking_id, e]));
+  const scanned = useMemo(() => new Map(scans.map((e) => [e.tracking_id, e])), [scans]);
   const rows = useMemo(() => {
     if (!view) return [];
     const known=new Map<string,StockItem>([...(view.audit.baseline?.rows || []),...view.custody].map((r:StockItem)=>[r.tid,r]));
@@ -426,7 +439,7 @@ export function PhysicalAuditWorkspace({
         status: "Extra",
       })),
     ];
-  }, [view]);
+  }, [view, scanned, summary]);
   const searched = rows.filter((r) =>
     `${r.displayTid || r.tid} ${r.state}`
       .toLowerCase()
@@ -548,6 +561,57 @@ export function PhysicalAuditWorkspace({
       setError((e as Error).message);
     } finally {
       setBusy("");
+    }
+  }
+  async function parseExcelTids(file: File): Promise<string[]> {
+    const { read, utils } = await import("xlsx");
+    const buf = await file.arrayBuffer();
+    const wb = read(buf, { type: "array" });
+    const sheet = wb.Sheets[wb.SheetNames[0]];
+    const rows: any[][] = utils.sheet_to_json(sheet, { header: 1, defval: "" });
+    const tids: string[] = [];
+    for (const row of rows) {
+      for (const cell of row) {
+        const val = String(cell ?? "").trim().toUpperCase();
+        if (/^[A-Z0-9][A-Z0-9_-]{3,79}$/.test(val)) tids.push(val);
+      }
+    }
+    return [...new Set(tids)];
+  }
+  async function handleImportFile(file: File) {
+    setImportFile(file);
+    setImportResult("");
+    try {
+      const tids = await parseExcelTids(file);
+      setImportPreview(tids);
+    } catch {
+      setImportPreview([]);
+      setImportResult("Could not read the file. Upload an .xlsx or .xls file.");
+    }
+  }
+  async function submitImport() {
+    if (!view || !importPreview.length) return;
+    setImporting(true);
+    setImportResult("");
+    try {
+      // Send all TIDs in one API call (server parallelises internally).
+      // The 2000-TID server limit matches what parseExcelTids deduplicates to.
+      const CHUNK = 500;
+      let lastView: AuditView | null = null;
+      for (let i = 0; i < importPreview.length; i += CHUNK) {
+        const chunk = importPreview.slice(i, i + CHUNK);
+        setImportResult(`Saving ${i + chunk.length} of ${importPreview.length}…`);
+        lastView = await api({ action: "import-batch", id: view.audit.id, tids: chunk });
+      }
+      if (lastView) { setView(lastView); live.current = lastView; }
+      setImportResult(`Done. ${importPreview.length} tracking IDs imported.`);
+      setImportPreview([]);
+      setImportFile(null);
+      setShowImport(false);
+    } catch (e) {
+      setImportResult((e as Error).message);
+    } finally {
+      setImporting(false);
     }
   }
   async function download(format: "xlsx" | "pdf" | "age") {
@@ -885,6 +949,9 @@ export function PhysicalAuditWorkspace({
                     <button onClick={() => setShowPhoto(!showPhoto)}>
                       <Camera size={16} /> Label issue
                     </button>
+                    <button onClick={() => { setShowImport(!showImport); setImportResult(""); }}>
+                      <FileSpreadsheet size={16} /> Import Excel
+                    </button>
                   </div>
                   {sound.unavailable && sound.enabled && <small>Click Test sound to enable audio. Check device volume if silent.</small>}
                 </div>
@@ -920,6 +987,33 @@ export function PhysicalAuditWorkspace({
                   >
                     Retry saving
                   </button>
+                </div>
+              )}
+              {showImport && (
+                <div className={styles.inline}>
+                  <h3><FileSpreadsheet size={16} /> Import from Excel</h3>
+                  <p>
+                    Upload an .xlsx or .xls file. All cells that look like tracking IDs are extracted automatically — no need to pick a column.
+                    Each unique ID is submitted as a scan on your behalf.
+                  </p>
+                  <input
+                    type="file"
+                    accept=".xlsx,.xls"
+                    onChange={(e) => { const f = e.target.files?.[0]; if (f) void handleImportFile(f); }}
+                  />
+                  {importPreview.length > 0 && (
+                    <>
+                      <p><strong>{importPreview.length} tracking IDs found.</strong> First few: {importPreview.slice(0, 5).join(", ")}{importPreview.length > 5 ? ` and ${importPreview.length - 5} more.` : "."}</p>
+                      <button
+                        className={styles.primary}
+                        disabled={importing || !importPreview.length}
+                        onClick={() => void submitImport()}
+                      >
+                        {importing ? importResult || "Importing…" : `Import ${importPreview.length} tracking IDs`}
+                      </button>
+                    </>
+                  )}
+                  {importResult && <p>{importResult}</p>}
                 </div>
               )}
               {showPhoto && (

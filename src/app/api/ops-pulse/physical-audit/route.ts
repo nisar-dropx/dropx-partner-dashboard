@@ -146,6 +146,40 @@ export async function POST(request: Request) {
       );
     }
     if (!uuid(input.id)) throw Error("Invalid audit.");
+    if (input.action === "import-batch") {
+      const header = await physicalAuditHeader(input.id, access);
+      if (header.created_by !== access.auth.userId)
+        throw Error("Only the auditor can import into an open audit.");
+      if (header.status !== "scanning")
+        throw Error("This audit is closed. Import is not allowed.");
+      const tids: unknown[] = Array.isArray(input.tids) ? input.tids : [];
+      if (!tids.length || tids.length > 2000)
+        throw Error("Send between 1 and 2000 tracking IDs per import.");
+      const valid = tids.filter(
+        (t): t is string =>
+          typeof t === "string" && /^[A-Z0-9][A-Z0-9_-]{3,79}$/.test(t),
+      );
+      if (valid.length !== tids.length)
+        throw Error("One or more tracking IDs are invalid.");
+      // Parallelise within each chunk of 20 to stay within connection limits.
+      for (let i = 0; i < valid.length; i += 20) {
+        await Promise.all(
+          valid.slice(i, i + 20).map((tid) =>
+            recordPhysicalEvent(
+              access,
+              header.id,
+              randomUUID(),
+              "scan",
+              tid,
+              { input: "excel_import", device: "excel_import", scannedAt: null },
+            ),
+          ),
+        );
+      }
+      return Response.json(
+        auditViewResponse(await getPhysicalAudit(input.id, access), access),
+      );
+    }
     if (input.action === "scan" || input.action === "scan-batch") {
       const header = await physicalAuditHeader(input.id, access);
       if (header.created_by !== access.auth.userId)
