@@ -10,6 +10,7 @@ const pgliteMigration = migration.replace(/create extension if not exists pgcryp
 const tableSource = readFileSync(new URL("../src/components/workforce-payout-table.tsx", import.meta.url), "utf8");
 const routeSource = readFileSync(new URL("../src/app/api/payments/workforce-payouts/send-review/route.ts", import.meta.url), "utf8");
 const pageSource = readFileSync(new URL("../src/app/payments/workforce-payouts/page.tsx", import.meta.url), "utf8");
+const rowEnrichmentSource = readFileSync(new URL("../src/lib/workforce-payout-row-enrichment.ts", import.meta.url), "utf8");
 const reviewActionSource = readFileSync(new URL("../src/lib/payout-review-actions.ts", import.meta.url), "utf8");
 const reviewDeskSource = readFileSync(new URL("../src/components/payout-review-desk.tsx", import.meta.url), "utf8");
 const publicationMigration = readFileSync(new URL("../supabase/migrations/20261008004000_workforce_payout_notification_publication.sql", import.meta.url), "utf8");
@@ -52,7 +53,7 @@ assert.match(routeSource, /normalized\.some\(\(item\) => !allowedLocationIds\.ha
 assert.match(routeSource, /p_locations: allowedLocationScope/);
 assert.match(pageSource, /canPublishNotifications=\{canEdit\}/);
 assert.match(
-  pageSource,
+  rowEnrichmentSource,
   /status === "sent" \|\| status === "superseded" \|\| status === "disabled"[\s\S]*\? "Payment published"/,
   "App-only publications must render as published instead of falling back to Under Review."
 );
