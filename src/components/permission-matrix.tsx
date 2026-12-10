@@ -46,7 +46,7 @@ const dashboardGroups: PermissionGroup[] = [
   { key: "inbox", label: "Inbox", codes: ["inbox"] },
   { key: "business_documents", label: "Business Documents", codes: ["business_documents"] },
   { key: "payments", label: "Payments", codes: ["expense_requests", "payment_requests", "payment_approvals", "payment_process", "workforce_payouts", "payment_recoveries", "workforce_payout_disputes", "workforce_advances", "payable_balance", "payment_reports"], hiddenCodes: ["payments"] },
-  { key: "reports", label: "Reports", codes: ["attendance_reports", "attendance_integrity", "raw_punch_reports", "verification_api_reports", "event_log_reports"], hiddenCodes: ["reports"] },
+  { key: "reports", label: "Reports", codes: ["attendance_reports", "attendance_integrity", "location_integrity", "raw_punch_reports", "verification_api_reports", "event_log_reports"], hiddenCodes: ["reports"] },
   { key: "trash", label: "Trash", codes: ["trash"] },
   { key: "notifications", label: "Notifications", codes: ["notifications_whatsapp", "notifications_history", "notifications_email", "notifications_app"] },
   { key: "users", label: "Users & Access", codes: ["users"] },
@@ -61,7 +61,7 @@ const peopleGroups: PermissionGroup[] = [
     codes: ["people_all", "people_review", "people_exceptions"],
     matches: (page) => workforceCategoryCodes.has(page.code) || page.code.startsWith("workforce_category_")
   },
-  { key: "reports", label: "Attendance", codes: ["attendance_reports", "attendance_integrity", "raw_punch_reports", "verification_api_reports", "event_log_reports"], hiddenCodes: ["reports"] },
+  { key: "reports", label: "Attendance", codes: ["attendance_reports", "attendance_integrity", "location_integrity", "raw_punch_reports", "verification_api_reports", "event_log_reports"], hiddenCodes: ["reports"] },
   { key: "inbox", label: "Inbox", codes: ["inbox"] },
   { key: "business_documents", label: "Business Documents", codes: ["business_documents"] },
   { key: "payments", label: "Payments", codes: ["advance_requests", "expense_requests", "payment_requests", "payment_approvals", "payment_process", "workforce_payouts", "payment_recoveries", "payable_balance", "payment_reports"], hiddenCodes: ["payments"] },

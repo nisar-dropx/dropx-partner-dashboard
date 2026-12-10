@@ -1,0 +1,46 @@
+"use server";
+
+import { revalidatePath } from "next/cache";
+import { redirect } from "next/navigation";
+import { getAuthorization, hasPermission } from "@/lib/authorization";
+import { requireCompanyId } from "@/lib/company-scope";
+import { supabaseAdmin } from "@/lib/supabase-admin";
+
+function clean(value: FormDataEntryValue | null) {
+  return String(value ?? "").trim();
+}
+
+export async function saveLocationIntegrityEnabled(formData: FormData) {
+  const authorization = await getAuthorization();
+  if (!authorization) throw new Error("Login required.");
+  const companyId = requireCompanyId(authorization);
+
+  // Only HR / full integrity editors can flip the master toggle.
+  if (!hasPermission(authorization, "location_integrity", "edit")) {
+    redirect("/attendance/location-integrity?error=" + encodeURIComponent("You don't have permission to change this setting."));
+  }
+  if (!supabaseAdmin) throw new Error("Supabase service role key is not configured.");
+
+  const enabled = clean(formData.get("location_integrity_enabled")) === "true";
+
+  // Only update this one column — never touch any other hr_company_settings column here.
+  const result = await supabaseAdmin
+    .from("hr_company_settings")
+    .update({ location_integrity_enabled: enabled })
+    .eq("company_id", companyId)
+    .select("company_id");
+
+  if (result.error) {
+    if (/column.*does not exist|schema cache/i.test(result.error.message)) {
+      redirect("/attendance/location-integrity?error=" + encodeURIComponent("Run the location_integrity migration in Supabase first."));
+    }
+    throw new Error(result.error.message);
+  }
+
+  if (!result.data?.length) {
+    redirect("/attendance/location-integrity?error=" + encodeURIComponent("No company settings row found — contact engineering to initialize it."));
+  }
+
+  revalidatePath("/attendance/location-integrity");
+  redirect("/attendance/location-integrity?notice=" + encodeURIComponent(enabled ? "Location Integrity monitoring enabled." : "Location Integrity monitoring disabled."));
+}

@@ -149,6 +149,7 @@ export const accessPages = [
   { code: "reports", name: "Reports", sort_order: 130 },
   { code: "attendance_reports", name: "Attendance Reports", sort_order: 131 },
   { code: "attendance_integrity", name: "Attendance Integrity", sort_order: 131 },
+  { code: "location_integrity", name: "Location Integrity", sort_order: 132 },
   { code: "raw_punch_reports", name: "Raw Punches", sort_order: 132 },
   { code: "verification_api_reports", name: "Verification API Reports", sort_order: 133 },
   { code: "event_log_reports", name: "Event Log", sort_order: 134 },

@@ -56,7 +56,8 @@ export const navItems: NavItem[] = [
       { code: "people_review", label: "Profile Review", href: "/people/review" },
       { code: "people_exceptions", label: "Exceptions", href: "/people/exceptions" },
       { code: "people_review", hideBadge: true, label: "Workforce Lifecycle", href: "/people/workforce-lifecycle" },
-      { code: "attendance_integrity", label: "Attendance Integrity", href: "/attendance/integrity" }
+      { code: "attendance_integrity", label: "Attendance Integrity", href: "/attendance/integrity" },
+      { code: "location_integrity", label: "Location Integrity", href: "/attendance/location-integrity" }
     ]
   },
   { code: "delivery_associates", label: "Workforce", icon: "+", children: [
