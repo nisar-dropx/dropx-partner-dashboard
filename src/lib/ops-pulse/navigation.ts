@@ -73,7 +73,8 @@ const attendanceReports: NavItem = { code: "ops_attendance_reports", label: "Tea
   { code: "ops_salary_hold", label: "Workforce Payment Holds", href: "/attendance/workforce-holds" },
   { code: "ops_workforce_mileage", label: "DA distance pilot", href: "/attendance/da-distance" },
   { code: "ops_workforce_mileage", label: "Mileage Claims", href: "/attendance/workforce-mileage" },
-  { code: "ops_losses", label: "Losses", href: "/team-ops/losses" }
+  { code: "ops_losses", label: "Losses", href: "/team-ops/losses" },
+  { code: "location_integrity", label: "Location Integrity", href: "/attendance/location-integrity" }
 ] };
 
 const businessDocuments: NavItem = {
@@ -269,7 +270,8 @@ export function opsNavCatalogForMode(mode: OperatingMode): NavItem[] {
         { code: "ops_rostering", label: "Rostering", href: "/rostering" },
         { code: "ops_my_team", label: "My Team & Org", href: "/attendance/my-team" },
         { code: "ops_attendance_reports", label: "Attendance Reports", href: "/attendance" },
-        { code: "ops_unplanned_leaves", label: "Unplanned Leaves", href: "/attendance/unplanned-leaves" }
+        { code: "ops_unplanned_leaves", label: "Unplanned Leaves", href: "/attendance/unplanned-leaves" },
+        { code: "location_integrity", label: "Location Integrity", href: "/attendance/location-integrity" }
       ]
     },
     businessDocuments,payments,
