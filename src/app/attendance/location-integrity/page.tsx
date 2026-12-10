@@ -340,24 +340,6 @@ export default async function LocationIntegrityPage({
             </div>
           </form>
 
-          {/* Placeholder buttons for future enforcement features */}
-          <div style={{ marginTop: 20, borderTop: "1px solid var(--border, #e5e7eb)", paddingTop: 16 }}>
-            <p className="subtle" style={{ marginBottom: 8, fontWeight: 500 }}>
-              Coming soon — not yet active:
-            </p>
-            <div className="button-row">
-              <button className="button secondary" disabled title="Not yet implemented">
-                Enable face punching
-              </button>
-              <button className="button secondary" disabled title="Not yet implemented">
-                Enable geofence punch enforcement
-              </button>
-            </div>
-            <p className="subtle" style={{ marginTop: 6 }}>
-              These will require employees to submit a selfie when outside the geofence. They are
-              disabled while Location Integrity is in visibility-only mode.
-            </p>
-          </div>
         </section>
       ) : null}
 
