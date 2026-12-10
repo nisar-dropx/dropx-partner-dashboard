@@ -62,6 +62,9 @@ export function denominationBreakdown(rows: DenominationCounts[]) {
   return { lines, other, returned, collected, receivedTotal };
 }
 
+/** Last 15-minute cron slot before midnight IST (23:45) so EOD certificate still ships before date rollover. */
+export const COD_EOD_CERTIFICATE_CUTOFF_MINUTES = 23 * 60 + 45;
+
 export function eodCertificateReady(params: {
   now: Date;
   driverReconDueTime: string | null | undefined;
@@ -78,13 +81,24 @@ export function eodCertificateReady(params: {
   if (dueMinutes == null) {
     return { due: false as const, reason: "driver_recon_due_time is not configured." };
   }
-  if (istMinutes(params.now) < dueMinutes) {
+  const nowMinutes = istMinutes(params.now);
+  if (nowMinutes < dueMinutes) {
     return { due: false as const, reason: "Before DA reconciliation closing time." };
+  }
+  const stationClosed = params.dayClosureFinalSubmitted && params.rtsComplete !== false;
+  const midnightCutoffReached = nowMinutes >= COD_EOD_CERTIFICATE_CUTOFF_MINUTES;
+  if (!stationClosed && !midnightCutoffReached) {
+    return {
+      due: false as const,
+      reason: "Waiting for day closure final submit and RTS clear (up to 12:00 AM IST).",
+    };
   }
   const denoms = denominationBreakdown(params.denominationRows);
   return {
     due: true as const,
-    reason: "At/after driver_recon_due_time — send station EOD cash certificate.",
+    reason: stationClosed
+      ? "Station closed after DA recon due time — send EOD cash certificate."
+      : "Pre-midnight cutoff reached (23:45 IST) — send final EOD cash certificate.",
     payload: {
       expectedCashTotal: round(params.expectedCashTotal),
       enteredCollectedTotal: denoms.collected,

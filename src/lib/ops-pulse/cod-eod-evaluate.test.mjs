@@ -49,7 +49,7 @@ test("station evaluation wires incomplete, missing SCC, RTS and certificate deci
   assert.equal(result.missing.due, true);
   assert.equal(result.missing.rows[0].driverId, "DA3");
   assert.equal(result.rtsAlert.due, true);
-  assert.equal(result.certificate.due, true);
+  assert.equal(result.certificate.due, false, "waits for final submit & RTS clear until pre-midnight cutoff");
   assert.equal(result.drivers.find((d) => d.driverId === "DA2").opsPulseStatus, "Completed");
   assert.equal(result.drivers.find((d) => d.driverId === "DA2").sccStatus, "Pending recon");
   assert.equal(result.stages.driverValidationAlert.due, false);

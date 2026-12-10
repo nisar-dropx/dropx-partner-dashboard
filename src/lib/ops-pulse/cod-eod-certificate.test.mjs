@@ -12,20 +12,9 @@ test("denomination totals use face values and ignore invalid counts", () => {
   assert.equal(total.collected, 1215.56);
 });
 
-test("EOD certificate waits for due time and sends once", () => {
+test("EOD certificate waits for closure up to 12am cutoff and sends once", () => {
   const before = eodCertificateReady({
     now: new Date("2026-12-08T20:59:00+05:30"),
-    driverReconDueTime: "21:00",
-    alreadySentAt: null,
-    expectedCashTotal: 1000,
-    denominationRows: [{ cash_500_count: 2, collected_amount: 1000 }],
-    dayClosureFinalSubmitted: false,
-    rtsComplete: false,
-  });
-  assert.equal(before.due, false);
-
-  const ready = eodCertificateReady({
-    now: new Date("2026-12-08T21:00:00+05:30"),
     driverReconDueTime: "21:00",
     alreadySentAt: null,
     expectedCashTotal: 1000,
@@ -33,13 +22,57 @@ test("EOD certificate waits for due time and sends once", () => {
     dayClosureFinalSubmitted: true,
     rtsComplete: true,
   });
-  assert.equal(ready.due, true);
-  assert.equal(ready.payload.difference, 0);
+  assert.equal(before.due, false);
+
+  const stillOpenAt2100 = eodCertificateReady({
+    now: new Date("2026-12-08T21:00:00+05:30"),
+    driverReconDueTime: "21:00",
+    alreadySentAt: null,
+    expectedCashTotal: 1000,
+    denominationRows: [{ cash_500_count: 2, collected_amount: 1000 }],
+    dayClosureFinalSubmitted: false,
+    rtsComplete: false,
+  });
+  assert.equal(stillOpenAt2100.due, false);
+
+  const stillRtsPendingAt2330 = eodCertificateReady({
+    now: new Date("2026-12-08T23:30:00+05:30"),
+    driverReconDueTime: "21:00",
+    alreadySentAt: null,
+    expectedCashTotal: 1000,
+    denominationRows: [{ cash_500_count: 2, collected_amount: 1000 }],
+    dayClosureFinalSubmitted: true,
+    rtsComplete: false,
+  });
+  assert.equal(stillRtsPendingAt2330.due, false);
+
+  const readyWhenClosed = eodCertificateReady({
+    now: new Date("2026-12-08T22:15:00+05:30"),
+    driverReconDueTime: "21:00",
+    alreadySentAt: null,
+    expectedCashTotal: 1000,
+    denominationRows: [{ cash_500_count: 2, collected_amount: 1000 }],
+    dayClosureFinalSubmitted: true,
+    rtsComplete: true,
+  });
+  assert.equal(readyWhenClosed.due, true);
+  assert.equal(readyWhenClosed.payload.difference, 0);
+
+  const cutoffBeforeMidnight = eodCertificateReady({
+    now: new Date("2026-12-08T23:45:00+05:30"),
+    driverReconDueTime: "21:00",
+    alreadySentAt: null,
+    expectedCashTotal: 1000,
+    denominationRows: [{ cash_500_count: 2, collected_amount: 1000 }],
+    dayClosureFinalSubmitted: false,
+    rtsComplete: false,
+  });
+  assert.equal(cutoffBeforeMidnight.due, true);
 
   const again = eodCertificateReady({
-    now: new Date("2026-12-08T22:00:00+05:30"),
+    now: new Date("2026-12-08T23:55:00+05:30"),
     driverReconDueTime: "21:00",
-    alreadySentAt: Date.parse("2026-12-08T21:00:00+05:30"),
+    alreadySentAt: Date.parse("2026-12-08T22:15:00+05:30"),
     expectedCashTotal: 1000,
     denominationRows: [],
     dayClosureFinalSubmitted: true,
