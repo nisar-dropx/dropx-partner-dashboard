@@ -459,7 +459,15 @@ function PayoutActionMenu({ children, label }: { children: ReactNode; label: str
 export function WorkforcePayoutTable({ audience = "workforce", banks = [], canDeductAdvances = false, canEdit = false, canManageMappingLocks = false, canProcessPayments = false, canPublishNotifications = false, hasAllLocationAccess = false, initialSearch = "", locations: controlledLocations, mappingUnlocks = [], onLocationsChange, periodEnd, periodStart, rows: sourceRows }: { audience?: "workforce" | "helpers"; banks?: WorkforcePayoutBankOption[]; canDeductAdvances?: boolean; canEdit?: boolean; canManageMappingLocks?: boolean; canProcessPayments?: boolean; canPublishNotifications?: boolean; hasAllLocationAccess?: boolean; initialSearch?: string; locations?: string[]; mappingUnlocks?: WorkforcePayoutMappingUnlock[]; onLocationsChange?: (locations: string[]) => void; periodStart: string; periodEnd: string; rows: WorkforcePayoutRow[] }) {
   const router = useRouter();
   const paymentStatus = useWorkforcePaymentStatus(sourceRows, audience, periodStart, periodEnd);
-  const rows = paymentStatus.rows;
+  const [rowOverrides, setRowOverrides] = useState<Map<string, Partial<WorkforcePayoutRow>>>(() => new Map());
+  useEffect(() => { setRowOverrides(new Map()); }, [sourceRows]);
+  const rows = useMemo(
+    () => paymentStatus.rows.map((row) => {
+      const override = rowOverrides.get(row.id);
+      return override ? { ...row, ...override } : row;
+    }),
+    [paymentStatus.rows, rowOverrides]
+  );
   const subjectLabel = audience === "helpers" ? "Helper" : "Workforce";
   const subjectLabelLower = subjectLabel.toLowerCase();
   const [search, setSearch] = useState(initialSearch);
@@ -839,6 +847,43 @@ export function WorkforcePayoutTable({ audience = "workforce", banks = [], canDe
     };
   }, [expandedId, filtered.length, safePage, visible.length]);
 
+  async function refreshRows(pairs: Array<{ rowId: string; subjectId: string; stationId: string; netAmount?: number }>) {
+    if (!pairs.length) return;
+    try {
+      const firstRow = rows.find(r => r.reviewSubjectId === pairs[0]?.subjectId);
+      const response = await fetch("/api/payments/workforce-payouts/row-status", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          audience,
+          periodStart,
+          periodEnd,
+          dependencyHash: firstRow?.publicationDependencyHash ?? "",
+          rows: pairs.map(p => ({
+            rowId: p.rowId,
+            subjectId: p.subjectId,
+            stationId: p.stationId,
+            netAmount: p.netAmount ?? rows.find(r => r.id === p.rowId)?.netAmount ?? 0
+          }))
+        })
+      });
+      if (!response.ok) { router.refresh(); return; }
+      const result = await response.json();
+      if (!Array.isArray(result.rows) || !result.rows.length) return;
+      setRowOverrides((current) => {
+        const next = new Map(current);
+        for (const updated of result.rows) {
+          if (typeof updated.id === "string") {
+            next.set(updated.id, { ...next.get(updated.id), ...updated });
+          }
+        }
+        return next;
+      });
+    } catch {
+      router.refresh();
+    }
+  }
+
   async function resendWhatsapp() {
     if(!resendDialog || resendState.busy)return;
     setResendState({busy:true,error:"",notice:""});
@@ -996,7 +1041,9 @@ export function WorkforcePayoutTable({ audience = "workforce", banks = [], canDe
         error: "",
         notice: `${totals.submitted} ${subjectLabel} payout${totals.submitted === 1 ? "" : "s"} published${channelSummary ? `; ${channelSummary} queued.` : "."}`
       });
-      router.refresh();
+      await refreshRows(reviewSelectedRows
+        .filter(r => r.reviewSubjectId && r.locationId)
+        .map(r => ({ rowId: r.id, subjectId: r.reviewSubjectId!, stationId: r.locationId!, netAmount: r.netAmount })));
     } catch (error) {
       if (completedChunks) {
         setSelected(new Set());
@@ -1053,7 +1100,9 @@ export function WorkforcePayoutTable({ audience = "workforce", banks = [], canDe
           ? `${money(totals.deducted)} deducted from ${totals.updated} payout${totals.updated === 1 ? "" : "s"} under ADVANCE.`
           : "No pending advance could be deducted from the selected payouts."
       });
-      router.refresh();
+      await refreshRows(advanceSelectedRows
+        .filter(r => r.reviewSubjectId && r.locationId)
+        .map(r => ({ rowId: r.id, subjectId: r.reviewSubjectId!, stationId: r.locationId!, netAmount: r.netAmount })));
     } catch (error) {
       if (completedChunks) {
         setSelected(new Set());
