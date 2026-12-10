@@ -18,7 +18,6 @@ export async function GET(request: Request) {
   try {
     const run = await refreshReviewSources();
     if (run.failedSources?.length || run.waitingStations?.length) console.warn("[edd-source-refresh] recovering", run);
-    else console.info("[edd-source-refresh] complete", run);
     return NextResponse.json({ status: run.failedSources?.length || run.waitingStations?.length ? "recovering" : "ok", run }, { headers: { "Cache-Control": "private, no-store" } });
   } catch (error) {
     console.error("[edd-source-refresh] failed", error instanceof Error ? error.message : "Unknown error");

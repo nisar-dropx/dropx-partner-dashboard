@@ -9,7 +9,7 @@ const emptySnapshot: PaymentNotificationSnapshot = {
   items: []
 };
 
-const REFRESH_INTERVAL_MS = 15_000;
+const REFRESH_INTERVAL_MS = 60_000;
 
 type PaymentNotificationContextValue = {
   isRefreshing: boolean;

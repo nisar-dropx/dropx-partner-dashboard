@@ -363,7 +363,9 @@ export function BulkWhatsAppPanel({
     }
 
     void wakeCampaignProcessor();
-    const interval = window.setInterval(() => void wakeCampaignProcessor(), 8000);
+    const interval = window.setInterval(() => {
+      if (!cancelled && document.visibilityState === "visible") router.refresh();
+    }, 15_000);
     return () => {
       cancelled = true;
       window.clearInterval(interval);

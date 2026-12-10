@@ -35,7 +35,7 @@ export function InboxNotificationListener({ enabled }: { enabled: boolean }) {
     };
 
     async function poll() {
-      if (stopped || !canNotify()) return;
+      if (stopped || !canNotify() || !navigator.onLine) return;
       const since = initializeSince();
       try {
         const response = await fetch(`/api/inbox/notifications?since=${encodeURIComponent(since)}`, { cache: "no-store" });
@@ -67,10 +67,15 @@ export function InboxNotificationListener({ enabled }: { enabled: boolean }) {
     }
 
     poll();
-    const timer = window.setInterval(poll, 15_000);
+    const timer = window.setInterval(poll, 60_000);
+    const handleVisibility = () => {
+      if (document.visibilityState === "visible") void poll();
+    };
+    document.addEventListener("visibilitychange", handleVisibility);
     return () => {
       stopped = true;
       window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", handleVisibility);
     };
   }, [enabled]);
 

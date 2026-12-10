@@ -30,7 +30,7 @@ export async function GET(request:Request){
   const codEvening=reports[5],codMorning=reports[6];
   const delivery=await deliverPortalDigestQueue(digestDatabase(),'ops',{queued:0,accepted:0,uncertain:0,skipped:0,errors:[]});
   reports.push(delivery);
-  console.info('Ops notifications completed',JSON.stringify(reports));
+  if(reports.some(r=>r.errors.length))console.warn('Ops notifications completed with errors',JSON.stringify(reports));
   return Response.json({reviewDigest:reports[0],performanceDataUpdated:reports[1],adHocDigest:reports[2],payoutReview:reports[3],helperPayoutReview:reports[4],codEvening,codMorning,idMappingMorning:reports[7],idMappingAfternoon:reports[8],registrationMorning:reports[9],registrationAfternoon:reports[10],lossRecoveryActions:reports[11],nowReviews:reports[12],nowActivities:reports[13],insightMorning:reports[14],insightEvening:reports[15],rosterMorning:reports[16],lossStageReminders:reports.slice(17,23),advanceFinance:reports[23],payoutWhatsappResends:reports[24],delivery},{status:reports.some(r=>r.errors.length)?500:200});
 }
  catch(error){console.error('Ops recurring notification failed',error instanceof Error?error.message:'Unknown error');return Response.json({error:'Notification processing failed. Check server logs.'},{status:500});}

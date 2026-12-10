@@ -756,8 +756,18 @@ export function StationBoardView({ initial, stationNames = {}, clusters = [], in
     let polling = false;
     let failures = 0;
     let completeClearTimer: number | undefined;
+    let pollTimer: number | undefined;
     let completeBannerShown = false;
+    let refreshActive = false;
     const controller = new AbortController();
+    const scheduleNext = () => {
+      if (cancelled) return;
+      if (pollTimer) window.clearTimeout(pollTimer);
+      pollTimer = window.setTimeout(() => {
+        if (!cancelled && document.visibilityState === "visible") void poll();
+        else scheduleNext();
+      }, refreshActive ? 15_000 : 60_000);
+    };
     async function poll() {
       if (cancelled || polling) return;
       polling = true;
@@ -775,6 +785,7 @@ export function StationBoardView({ initial, stationNames = {}, clusters = [], in
         const reasonNote = boardRefreshReasonNote(next.refreshFailedStations);
         const total = next.refreshTotal || 0;
         const running = Boolean(next.refreshRunning && total);
+        refreshActive = running;
         setBackfillProgress(running
           ? {
               done: next.refreshDone || 0,
@@ -789,7 +800,7 @@ export function StationBoardView({ initial, stationNames = {}, clusters = [], in
           setBackfillNote(note);
           setBackfillReasonNote(reasonNote);
         } else if (/^Refresh complete/i.test(note)) {
-          // Show completion once, then clear — do not re-flash every 15s poll.
+          // Show completion once, then clear — do not re-flash every poll.
           if (!completeBannerShown) {
             completeBannerShown = true;
             setBackfillNote(note);
@@ -809,15 +820,22 @@ export function StationBoardView({ initial, stationNames = {}, clusters = [], in
         }
       } catch {
         if (!cancelled && ++failures >= 3) setBackfillNote('Refresh status unavailable · showing the last saved data. Reconnecting…');
-      } finally { polling = false; }
+      } finally {
+        polling = false;
+        scheduleNext();
+      }
     }
+    const handleVisibility = () => {
+      if (!cancelled && document.visibilityState === "visible") void poll();
+    };
+    document.addEventListener("visibilitychange", handleVisibility);
     void poll();
-    const timer = window.setInterval(() => void poll(), 15_000);
     return () => {
       cancelled = true;
       controller.abort();
-      window.clearInterval(timer);
+      if (pollTimer) window.clearTimeout(pollTimer);
       if (completeClearTimer) window.clearTimeout(completeClearTimer);
+      document.removeEventListener("visibilitychange", handleVisibility);
     };
   }, [payload.businessDate]);
 

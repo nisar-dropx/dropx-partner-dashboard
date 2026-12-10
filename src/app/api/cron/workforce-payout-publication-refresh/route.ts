@@ -49,7 +49,7 @@ export async function GET(request: Request) {
       warnings: result.warnings
     };
     if (degraded || result.warnings.length) console.warn(JSON.stringify(log));
-    else console.info(JSON.stringify(log));
+    else if (result.claimed > 0 || result.completed > 0 || result.published > 0) console.info(JSON.stringify(log));
     return NextResponse.json(
       { ...result, disputeApplications,disputeVerification,healthy: !degraded },
       { status: degraded ? 503 : 200, headers: { "Cache-Control": "private, no-store" } }

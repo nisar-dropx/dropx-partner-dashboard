@@ -34,9 +34,8 @@ export async function GET(request: Request) {
   if (!secret || request.headers.get("authorization") !== `Bearer ${secret}`) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
-  // Keep workers awake on every host — the cycle below runs only on OpsPulse.
-  await keepWorkersAwake();
   if (!isEddCronHost(new URL(request.url).hostname)) return NextResponse.json({ skipped: "Report Bot runs on OpsPulse only" });
+  await keepWorkersAwake();
   const deadline = Date.now() + 280_000;
   const db = reportBotDb();
   const clock=new Date();
