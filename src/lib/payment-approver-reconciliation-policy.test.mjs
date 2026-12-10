@@ -37,3 +37,20 @@ test("clears a stale named owner when the configured step has no live approver",
     current_step_order: 1
   }, null, 1), false);
 });
+
+test("always retries NO_APPROVER_CONFIGURED even when still no approver is found", () => {
+  // Without this, the reconciler skips the row because approver_user_id is already
+  // null and the resolved target is also null — so the row stays stuck forever.
+  assert.equal(paymentApproverNeedsReconciliation({
+    approval_status: "NO_APPROVER_CONFIGURED",
+    current_approver_user_id: null,
+    current_approver_role_id: null,
+    current_step_order: 1
+  }, null, 1), true);
+  assert.equal(paymentApproverNeedsReconciliation({
+    approval_status: "NO_APPROVER_CONFIGURED",
+    current_approver_user_id: null,
+    current_approver_role_id: null,
+    current_step_order: 1
+  }, { userId: "new-manager", roleId: "cluster-manager" }, 1), true);
+});
