@@ -42,5 +42,6 @@ export async function saveLocationIntegrityEnabled(formData: FormData) {
   }
 
   revalidatePath("/attendance/location-integrity");
+  revalidatePath("/ops-pulse/attendance/location-integrity");
   redirect("/attendance/location-integrity?notice=" + encodeURIComponent(enabled ? "Location Integrity monitoring enabled." : "Location Integrity monitoring disabled."));
 }
