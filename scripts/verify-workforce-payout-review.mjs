@@ -105,8 +105,8 @@ assert.match(tableSource, /const showSelection = canPublish \|\| canDeductAdvanc
 assert.match(tableSource, /function canSendPayoutForReview[\s\S]*?isWorkforcePayoutDisplayPublishable\(row\.status\)/);
 assert.match(pageSource, /loadStablePayoutWorksheet/);
 assert.match(pageSource, /audience === "workforce" && !loaded\.dependencyHash/);
-assert.match(pageSource, /publicationSnapshotHash/);
-assert.match(pageSource, /locationSetHash/);
+assert.match(rowEnrichmentSource, /publicationSnapshotHash/);
+assert.match(rowEnrichmentSource, /locationSetHash/);
 assert.match(tableSource, /calculationSnapshot/);
 assert.match(publicationMigration, /workforce_publish_payout_notifications/);
 assert.match(publicationMigration, /guard_published_workforce_provider_mapping/);
