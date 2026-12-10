@@ -4,6 +4,7 @@ import test from "node:test";
 
 const source = readFileSync(new URL("./workforce-payout-table.tsx", import.meta.url), "utf8");
 const pageSource = readFileSync(new URL("../app/payments/workforce-payouts/page.tsx", import.meta.url), "utf8");
+const enrichmentSource = readFileSync(new URL("../lib/workforce-payout-row-enrichment.ts", import.meta.url), "utf8");
 
 test("payout worksheet has its own location filter and omits the station Finance panel", () => {
   assert.match(pageSource, /<WorkforcePayoutTable/);
@@ -57,7 +58,7 @@ test("every selected-period viewer receives payment status while bank action det
   assert.match(pageSource, /const canLoadPaymentSummaries = validPayoutPublicationPeriod\(period\.fromDate, period\.toDate\)/);
   assert.match(pageSource, /loadWorkforcePayoutBanks\(companyId, canProcessPayments\)/);
   assert.match(pageSource, /loadError \|\| !canLoadPaymentSummaries[\s\S]*?withPayoutPaymentSummaries\([\s\S]*?includeProcessingActionDetails: canProcessPayments/);
-  assert.match(pageSource, /includeProcessingActionDetails[\s\S]*?\? loadPayoutProcessingInstructions\(/);
+  assert.match(enrichmentSource, /includeProcessingActionDetails[\s\S]*?\? loadPayoutProcessingInstructions\(/);
   assert.match(source, /row\.paymentSummary\?\.status !== ["']Payment Processing["']/);
 });
 

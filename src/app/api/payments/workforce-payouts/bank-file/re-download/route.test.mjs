@@ -19,6 +19,10 @@ const migration = readFileSync(
   new URL("../../../../../../../supabase/migrations/20261010160000_workforce_payout_processing_bank_redownload.sql", import.meta.url),
   "utf8"
 );
+const enrichment = readFileSync(
+  new URL("../../../../../../lib/workforce-payout-row-enrichment.ts", import.meta.url),
+  "utf8"
+);
 
 test("bulk re-download is authorized, exact-selection only, and read-only", () => {
   assert.match(route, /sameOrigin\(request\)/);
@@ -69,7 +73,7 @@ test("dashboard loads bank-action details with paginated, subject-scoped period 
   assert.match(instructions, /\.from\(audience === "helpers" \? "helper_payout_payment_items" : "workforce_payout_payment_items"\)[\s\S]{0,700}\.eq\("company_id", companyId\)[\s\S]{0,300}\.eq\("period_start", fromDate\)[\s\S]{0,200}\.eq\("period_end", toDate\)[\s\S]{0,200}\.eq\("status", "processing"\)/);
   assert.match(instructions, /\.range\(offset, offset \+ 999\)/);
   assert.match(instructions, /visiblePayoutKeys\.has\([\s\S]{0,150}item\.subject_id[\s\S]{0,150}item\.location_id_snapshot/);
-  assert.match(page, /includeProcessingActionDetails[\s\S]{0,100}\? loadPayoutProcessingInstructions\(/);
+  assert.match(enrichment, /includeProcessingActionDetails[\s\S]{0,100}\? loadPayoutProcessingInstructions\(/);
   assert.doesNotMatch(page, /chunkedValues\(visiblePayoutKeys/);
 });
 
