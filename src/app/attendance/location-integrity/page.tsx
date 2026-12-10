@@ -65,8 +65,8 @@ type SampleRow = {
 
 type StationRow = {
   id: string;
-  name: string | null;
-  code: string | null;
+  station_name: string | null;
+  station_code: string | null;
 };
 
 type EmployeeName = { enrolment_id: string; name: string; station: string | null };
@@ -108,14 +108,14 @@ async function loadEmployeeNames(
     if (r.location_id) locationIds.add(String(r.location_id));
   }
 
-  let stationNames = new Map<string, string>();
+  const stationNames = new Map<string, string>();
   if (locationIds.size) {
     const stationsRes = await supabaseAdmin
       .from("stations")
-      .select("id, name, code")
+      .select("id, station_name, station_code")
       .in("id", Array.from(locationIds));
     for (const s of (stationsRes.data ?? []) as StationRow[]) {
-      stationNames.set(String(s.id), s.name || s.code || "");
+      stationNames.set(String(s.id), s.station_name || s.station_code || "");
     }
   }
 
@@ -196,9 +196,9 @@ export default async function LocationIntegrityPage({
 
     const stationsRes = await supabaseAdmin
       .from("stations")
-      .select("id, name, code")
+      .select("id, station_name, station_code")
       .eq("company_id", companyId)
-      .order("name");
+      .order("station_name");
     allStations = (stationsRes.data ?? []) as StationRow[];
 
     if (featureEnabled && !loadError) {
@@ -209,14 +209,14 @@ export default async function LocationIntegrityPage({
         .select("id, enrolment_id, profile_type, profile_id, punch_date, flag_type, severity, message, status, created_at, details, location_id")
         .eq("company_id", companyId)
         .eq("punch_date", selectedDate)
-        .in("flag_type", ["outside_geofence_gt_2h", "outside_geofence_punch"])
+        .in("flag_type", ["outside_geofence_gt_2h", "outside_geofence_punch", "outside_station_over_limit"])
         .order("created_at", { ascending: false })
         .limit(300);
 
       if (selectedStation) {
         // Filter by station via location_id. Find the station id first.
         const matchStation = allStations.find(
-          (s) => s.id === selectedStation || s.code === selectedStation || s.name === selectedStation
+          (s) => s.id === selectedStation || s.station_code === selectedStation || s.station_name === selectedStation
         );
         if (matchStation) {
           flagQuery = flagQuery.eq("location_id", matchStation.id);
@@ -267,10 +267,11 @@ export default async function LocationIntegrityPage({
   }
 
   // Deduplicate flags: show only the worst flag per enrolment (outside_geofence_gt_2h beats punch).
+  const continuousFlag = new Set(["outside_geofence_gt_2h", "outside_station_over_limit"]);
   const deduped = new Map<string, FlagRow>();
   for (const f of flags) {
     const existing = deduped.get(f.enrolment_id);
-    if (!existing || f.flag_type === "outside_geofence_gt_2h") {
+    if (!existing || continuousFlag.has(f.flag_type)) {
       deduped.set(f.enrolment_id, f);
     }
   }
@@ -278,7 +279,7 @@ export default async function LocationIntegrityPage({
 
   const stationOptions = [
     { value: "", label: "All stations" },
-    ...allStations.map((s) => ({ value: s.id, label: s.name || s.code || s.id }))
+    ...allStations.map((s) => ({ value: s.id, label: s.station_name || s.station_code || s.id }))
   ];
 
   return (
@@ -423,7 +424,11 @@ export default async function LocationIntegrityPage({
                           )}
                         </td>
                         <td>
-                          <span>{row.flag_type === "outside_geofence_gt_2h" ? "Outside >2h" : "Outside at punch"}</span>
+                          <span>
+                            {row.flag_type === "outside_geofence_gt_2h" || row.flag_type === "outside_station_over_limit"
+                              ? "Outside > allowance"
+                              : "Outside at punch"}
+                          </span>
                         </td>
                         <td>
                           <StatusPill status={row.severity} />

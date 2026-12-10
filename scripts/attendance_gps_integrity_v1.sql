@@ -131,6 +131,7 @@ create table if not exists public.attendance_integrity_flags (
     flag_type in (
       'outside_geofence_punch',
       'outside_geofence_gt_2h',
+      'outside_station_over_limit',
       'biometric_phone_mismatch',
       'integrity_risk',
       'forgot_punch_out',
