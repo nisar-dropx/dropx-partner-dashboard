@@ -3,6 +3,7 @@ import { requirePagePermission } from "@/lib/authorization";
 import { requireCompanyId } from "@/lib/company-scope";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { istDate } from "@/lib/ops-pulse/cod-eod-core";
+import { runCodEodReconciliation } from "@/lib/ops-pulse/cod-eod-runner";
 import { parseCashSubmittedAt } from "@/lib/ops-pulse/cod-eod-stages";
 import {
   applyLiveDayClosureOverlays,
@@ -10,6 +11,7 @@ import {
 } from "@/lib/ops-pulse/cod-eod-status-summary";
 
 export const dynamic = "force-dynamic";
+export const maxDuration = 300;
 
 /** EOD cash · RTS page data (permission-scoped), including DA detail for station drill-down. */
 export async function GET(request: Request) {
@@ -81,4 +83,26 @@ export async function GET(request: Request) {
   const stations = applyLiveDayClosureOverlays(summarized, overlays);
 
   return NextResponse.json({ date: businessDate, stations });
+}
+
+/** On-demand EOD evaluation for the current user's scoped stations when cron rows aren't populated yet. */
+export async function POST() {
+  const auth = await requirePagePermission("cod_reports", "access");
+  requireCompanyId(auth);
+  if (!auth.hasAllLocationAccess && !auth.locationScopeIds.length) {
+    return NextResponse.json({ ok: true, stations: 0, sent: 0, skipped: 0, errors: [] });
+  }
+  try {
+    const result = await runCodEodReconciliation({
+      testMode: false,
+      forceMode: false,
+      locationFilter: auth.hasAllLocationAccess ? undefined : auth.locationScopeIds,
+    });
+    return NextResponse.json(result);
+  } catch (error) {
+    return NextResponse.json(
+      { error: error instanceof Error ? error.message : "EOD evaluation failed." },
+      { status: 500 },
+    );
+  }
 }

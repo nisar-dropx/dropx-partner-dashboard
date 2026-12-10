@@ -39,7 +39,8 @@ type StationGroup = {
 };
 
 function productionLive() {
-  return String(process.env.COD_EOD_WAR_ROOM_LIVE || "").trim() === "1";
+  // Live war-room delivery is enabled by default; set COD_EOD_WAR_ROOM_LIVE=0 to hold in Dark Store Testing.
+  return String(process.env.COD_EOD_WAR_ROOM_LIVE ?? "1").trim() !== "0";
 }
 
 async function loadWarRoomStations() {

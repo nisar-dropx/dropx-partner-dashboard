@@ -100,6 +100,7 @@ export function CodEodClient({ locationIds }: { locationIds: string[] }) {
   const [stations, setStations] = useState<StationEod[]>([]);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
+  const [running, setRunning] = useState(false);
   const [tone, setTone] = useState<string[]>([]);
   const [codes, setCodes] = useState<string[]>([]);
   const [openId, setOpenId] = useState<string | null>(null);
@@ -119,6 +120,21 @@ export function CodEodClient({ locationIds }: { locationIds: string[] }) {
       setLoading(false);
     }
   }, [locationIds]);
+
+  const runNow = useCallback(async () => {
+    setRunning(true);
+    setError('');
+    try {
+      const response = await fetch('/api/ops-pulse/cod/eod-status', { method: 'POST', signal: AbortSignal.timeout(120000) });
+      const body = await response.json();
+      if (!response.ok) throw new Error(body.error || 'EOD evaluation failed');
+      await load();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'EOD evaluation failed');
+    } finally {
+      setRunning(false);
+    }
+  }, [load]);
 
   useEffect(() => { void load(); }, [load]);
 
@@ -153,12 +169,17 @@ export function CodEodClient({ locationIds }: { locationIds: string[] }) {
           <strong>Today’s EOD cash · RTS</strong>
           <small>
             Cash sheet (route close + 1h) → driver validation (+30m) → deposit & summary (+30m) → BoardRTS · certificate at DA close.
-            Pending KPIs move with each completed step. WhatsApp alerts stay on Dark Store Testing until production unlock.
+            Pending KPIs move with each completed step. WhatsApp alerts route to each station’s war room.
           </small>
         </div>
-        <button type="button" className={styles.refresh} disabled={loading} onClick={() => void load()}>
-          {loading ? 'Refreshing…' : 'Refresh'}
-        </button>
+        <div style={{ display: 'flex', gap: 8 }}>
+          <button type="button" className={styles.refresh} disabled={running || loading} onClick={() => void runNow()}>
+            {running ? 'Evaluating…' : 'Run evaluation'}
+          </button>
+          <button type="button" className={styles.refresh} disabled={loading || running} onClick={() => void load()}>
+            {loading ? 'Refreshing…' : 'Refresh'}
+          </button>
+        </div>
       </div>
       <div className={styles.kpis} aria-label="EOD totals">
         <article><span>Cash sheet pending</span><strong className={totals.incomplete ? styles.bad : styles.good}>{totals.incomplete}</strong></article>
@@ -175,7 +196,7 @@ export function CodEodClient({ locationIds }: { locationIds: string[] }) {
       </div>
       {error && <p className={styles.error} role="alert">{error}</p>}
       {!error && !stations.length && !loading && (
-        <p className={styles.note}>No EOD evaluations yet for today. The 15-minute cron fills this after the first run (`/api/cron/cod-eod-reconciliation?test=1`).</p>
+        <p className={styles.note}>No EOD evaluations yet for today. Click <strong>Run evaluation</strong> above or wait for the next 15-minute cron run.</p>
       )}
       {!!visible.length && (
         <div className={styles.tableWrap}>
