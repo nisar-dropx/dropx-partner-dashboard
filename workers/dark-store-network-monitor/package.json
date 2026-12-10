@@ -1,0 +1,17 @@
+{
+  "name": "dropx-dark-store-network-monitor",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Dark store load balancer (NJ1600G), speed/load test, connected device & shift headcount integrity monitor",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "start": "node monitor.mjs --once",
+    "full": "node monitor.mjs --once --full",
+    "preview": "node monitor.mjs --once --full --preview",
+    "check": "node --check monitor.mjs && node --check lib/nj1600g-parser.mjs && node --check lib/nj1600g-client.mjs && node --check lib/device-classifier.mjs && node --check lib/network-probes.mjs",
+    "test": "node --test test/monitor.test.mjs"
+  }
+}

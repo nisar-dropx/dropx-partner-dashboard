@@ -193,6 +193,22 @@ export function fallbackDsMessagePolicy(messageType: string): DsMessagePolicy {
     report_bot_workforce: {
       urgency: "high", frequency: "immediate", cooldownMinutes: 0,
       quietStartMinute: null, quietEndMinute: null, thresholdSeconds: null, enabled: true
+    },
+    ds_network_critical: {
+      urgency: "critical", frequency: "cooldown", cooldownMinutes: 30,
+      quietStartMinute: null, quietEndMinute: null, thresholdSeconds: null, enabled: true
+    },
+    ds_network_warning: {
+      urgency: "high", frequency: "cooldown", cooldownMinutes: 120,
+      quietStartMinute: null, quietEndMinute: null, thresholdSeconds: null, enabled: true
+    },
+    ds_network_device_flag: {
+      urgency: "high", frequency: "cooldown", cooldownMinutes: 60,
+      quietStartMinute: null, quietEndMinute: null, thresholdSeconds: null, enabled: true
+    },
+    ds_network_integrity_digest: {
+      urgency: "normal", frequency: "digest", cooldownMinutes: 360,
+      quietStartMinute: null, quietEndMinute: null, thresholdSeconds: null, enabled: true
     }
   };
   const row = table[messageType] ?? {

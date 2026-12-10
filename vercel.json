@@ -150,6 +150,10 @@
     {
       "path": "/api/cron/cod-eod-reconciliation",
       "schedule": "*/15 * * * *"
+    },
+    {
+      "path": "/api/cron/dark-store-network-offline",
+      "schedule": "*/15 * * * *"
     }
   ]
 }

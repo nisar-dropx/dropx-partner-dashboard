@@ -256,9 +256,9 @@ export function opsNavCatalogForMode(mode: OperatingMode): NavItem[] {
         { code: "ds_live_performance", label: "Live performance", href: "/operations/live" },
         { code: "ds_ppi", label: "PPI", href: "/operations/ppi" },
         { code: "ds_site_summary", label: "Site Summary", href: "/operations/site-summary" },
-        // IRT & Network Health share the Live performance grant (no separate permission page code).
+        // IRT & Load Balancer share the Live performance grant (no separate permission page code).
         { code: "ds_live_performance", label: "IRT", href: "/operations/irt" },
-        { code: "ds_live_performance", label: "Network", href: "/operations/network-health" },
+        { code: "ds_live_performance", label: "Load Balancer", href: "/operations/network-health" },
         { code: "ds_workforce_pulse", label: "Workforce Pulse", href: "/operations/workforce-pulse" },
         { code: "ds_datoms", label: "DATOMS", href: "/operations/datoms/alerts" }
       ]

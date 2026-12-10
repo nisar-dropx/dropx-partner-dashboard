@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { Activity, BarChart2, BellRing, PackageCheck, Snowflake, Users } from "lucide-react";
+import { Activity, BarChart2, BellRing, PackageCheck, Snowflake, Users, Wifi } from "lucide-react";
 import s from "./ds-operations-tabs.module.css";
 
 const TAB_ICON: Record<string, React.ReactNode> = {
@@ -7,6 +7,7 @@ const TAB_ICON: Record<string, React.ReactNode> = {
   ppi: <BarChart2 size={14} aria-hidden />,
   site: <Users size={14} aria-hidden />,
   irt: <PackageCheck size={14} aria-hidden />,
+  network: <Wifi size={14} aria-hidden />,
   pulse: <Users size={14} aria-hidden />,
   datoms: <Snowflake size={14} aria-hidden />,
   policies: <BellRing size={14} aria-hidden />
@@ -22,7 +23,7 @@ export function DsOperationsTabs({
   canViewPulse = false,
   canViewPolicies = false
 }: {
-  active: "live" | "ppi" | "site" | "irt" | "datoms" | "cold-chain" | "pulse" | "policies";
+  active: "live" | "ppi" | "site" | "irt" | "network" | "datoms" | "cold-chain" | "pulse" | "policies";
   canViewLive?: boolean;
   canViewPpi?: boolean;
   canViewSite?: boolean;
@@ -59,6 +60,12 @@ export function DsOperationsTabs({
         <Link className={`${s.tab}${active === "irt" ? ` ${s.active}` : ""}`} href="/operations/irt">
           <span className={s.icon}>{TAB_ICON.irt}</span>
           IRT
+        </Link>
+      ) : null}
+      {canViewLive ? (
+        <Link className={`${s.tab}${active === "network" ? ` ${s.active}` : ""}`} href="/operations/network-health">
+          <span className={s.icon}>{TAB_ICON.network}</span>
+          Load Balancer
         </Link>
       ) : null}
       {canViewPulse ? (
