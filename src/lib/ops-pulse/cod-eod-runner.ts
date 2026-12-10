@@ -77,7 +77,10 @@ async function loadWarRoomStations() {
 
   const stations: StationGroup[] = [];
   for (const station of stationRows) {
-    const group = groups.find((g) => g.location_id === station.id && g.wa_group_id);
+    const matches = groups.filter((g) => g.location_id === station.id && g.wa_group_id);
+    const group = matches.find((g) => /war\s*room/i.test(String(g.group_name || "")))
+      ?? matches.find((g) => !/\btest\b/i.test(String(g.group_name || "")))
+      ?? matches[0];
     if (!group) continue;
     stations.push({
       locationId: station.id as string,
