@@ -1,7 +1,7 @@
 "use client";
 import { useState } from "react";
 import { useRouter } from "next/navigation";
-import { previewStationAuditEmail, retryStationAuditEmail } from "./actions";
+import { previewStationAuditEmail, retryStationAuditEmail, sendStationAuditEmailToAddress } from "./actions";
 
 export function AuditEmailDelivery({
   auditId,
@@ -16,7 +16,8 @@ export function AuditEmailDelivery({
     cc: string[];
   } | null>(null);
   const [busy, setBusy] = useState(false),
-    [notice, setNotice] = useState("");
+    [notice, setNotice] = useState(""),
+    [ctSent, setCtSent] = useState(false);
   async function preview() {
     setBusy(true);
     setNotice("");
@@ -96,6 +97,29 @@ export function AuditEmailDelivery({
               Cancel
             </button>
           </div>
+        </div>
+      )}
+      {sent && (
+        <div style={{ marginTop: 8 }}>
+          <button
+            className="button secondary compact"
+            disabled={busy || ctSent}
+            onClick={async () => {
+              setBusy(true);
+              setNotice("");
+              try {
+                const result = await sendStationAuditEmailToAddress(auditId, "ct@dropxlogistics.com");
+                setNotice(result.message);
+                if (result.ok) setCtSent(true);
+              } catch (error) {
+                setNotice(error instanceof Error ? error.message : "Failed to send.");
+              } finally {
+                setBusy(false);
+              }
+            }}
+          >
+            {ctSent ? "Sent to Control Tower" : "Send to Control Tower only"}
+          </button>
         </div>
       )}
       {notice && <p role="status">{notice}</p>}

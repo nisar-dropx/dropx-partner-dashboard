@@ -2116,6 +2116,38 @@ export async function retryStationAuditEmail(
   }
 }
 
+export async function sendStationAuditEmailToAddress(
+  auditId: string,
+  toEmail: string,
+): Promise<ActionResult> {
+  try {
+    const { authorization, companyId } = await assertManager("edit");
+    if (!toEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(toEmail))
+      throw new Error("Invalid email address.");
+    const audit = await readAudit(companyId, auditId, authorization);
+    if (!audit.completed_at) throw new Error("Audit is not yet completed.");
+    const actions = await db()
+      .from("ops_station_audit_actions")
+      .select("id")
+      .eq("company_id", companyId)
+      .eq("audit_id", audit.id)
+      .neq("status_code", "completed");
+    if (actions.error) throw new Error(actions.error.message);
+    await sendStationAuditCompletedEmail({
+      companyId,
+      audit,
+      type: audit.ops_audit_types,
+      station: audit.stations,
+      openActions: actions.data?.length || 0,
+      overrideTo: [toEmail.trim().toLowerCase()],
+      overrideCc: [],
+    });
+    return { ok: true, message: `Audit report sent to ${toEmail}.` };
+  } catch (error) {
+    return message(error);
+  }
+}
+
 export async function reviewStationAuditScore(
   formData: FormData,
 ): Promise<ActionResult> {

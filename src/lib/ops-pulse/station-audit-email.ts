@@ -254,14 +254,19 @@ export async function sendStationAuditCompletedEmail(input: {
   type: AuditType;
   station: AuditStation;
   openActions: number;
+  overrideTo?: string[];
+  overrideCc?: string[];
 }) {
   if (!supabaseAdmin) throw new Error("Database service is unavailable.");
-  const { to, cc } = await resolveStationAuditRecipients(
-    input.companyId,
-    input.station,
-    input.type.recipient_rules,
-    input.type.cc_rules,
-  );
+  const resolved = input.overrideTo
+    ? { to: input.overrideTo, cc: input.overrideCc ?? [] }
+    : await resolveStationAuditRecipients(
+        input.companyId,
+        input.station,
+        input.type.recipient_rules,
+        input.type.cc_rules,
+      );
+  const { to, cc } = resolved;
   if (!to.length)
     throw new Error(
       "No audit recipient is configured for this station. Add station email or amend the recipient rules in Audit Master.",
