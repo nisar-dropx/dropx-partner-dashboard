@@ -12,9 +12,12 @@ import {
   associateNamesMatch,
   indexExpectedCashByDriver,
   moneyValue,
-  requiresManualDriverName,
   resolveCashExpected
 } from "@/lib/ops-pulse/cash-recon-types";
+import {
+  manualOtherAssociateOption,
+  mergeCollectCashAssociates
+} from "@/lib/ops-pulse/collect-cash-associates";
 import {
   driverReconCacheKey,
   readDriverReconCache,
@@ -129,96 +132,16 @@ function enrichCollectCash(
     return {
       ...associate,
       name: fullName,
+      tasId: driver?.tasId || api?.tasId || null,
       shipmentType: "Shipment data",
       pendingAmount: expected,
       expectedAmount: expected,
       pendingRecon,
       breakdown: api?.breakdown?.length
         ? api.breakdown
-        : mapBreakdown(recon?.paymentInfo)
+        : mapBreakdown(recon?.paymentInfo),
+      fromStationDb: true
     } satisfies AssociateOption;
-  });
-}
-
-function mapMissingFromDer(apiMissing: CashReconAssociate[]): AssociateOption[] {
-  const rows: AssociateOption[] = apiMissing
-    .filter((row) => String(row.providerEmployeeId ?? "").trim().toLowerCase() !== "__other__")
-    .map((row) => {
-      const employeeId = String(row.employeeId ?? "").trim();
-      const fallbackId = String(row.providerEmployeeId ?? "").trim();
-      const providerEmployeeId = employeeId && employeeId !== "0" ? employeeId : fallbackId;
-      const rawName = String(row.displayName || row.name || "").trim();
-      const shipmentType = row.shipmentType || "Cash recon worker";
-      const mappedFromWorkforce = row.mappedFromWorkforce === true
-        || shipmentType.toLowerCase().includes("workforce");
-      const requiresManualName = requiresManualDriverName({
-        name: rawName,
-        shipmentType,
-        employeeId,
-        mappedFromWorkforce
-      });
-      const name = requiresManualName && providerEmployeeId && /^Unmapped driver/i.test(rawName)
-        ? `Unmapped · ${providerEmployeeId}`
-        : rawName;
-      return {
-        name,
-        providerEmployeeId,
-        shipmentType,
-        pendingAmount: Number(row.expected) || 0,
-        expectedAmount: Number(row.expected) || 0,
-        pendingRecon: Number(row.pendingRecon) || 0,
-        breakdown: Array.isArray(row.breakdown) ? row.breakdown : [],
-        requiresManualName,
-        mappedFromWorkforce
-      } satisfies AssociateOption;
-    })
-    .filter((row) => row.providerEmployeeId && row.name);
-
-  rows.push({
-    name: "Other",
-    providerEmployeeId: "__other__",
-    shipmentType: "Manual entry",
-    pendingAmount: 0,
-    expectedAmount: 0,
-    pendingRecon: 0,
-    breakdown: [],
-    requiresManualName: true
-  });
-
-  return rows;
-}
-
-function identityIdsFor(
-  row: { providerEmployeeId: string; name?: string },
-  drivers: CashReconDriver[]
-) {
-  const ids = new Set<string>();
-  const id = String(row.providerEmployeeId ?? "").trim().toUpperCase();
-  if (id && id !== "__OTHER__") ids.add(id);
-  const name = String(row.name ?? "").trim();
-  for (const driver of drivers) {
-    const employeeId = String(driver.employeeId ?? "").trim().toUpperCase();
-    const tasId = String(driver.tasId ?? "").trim().toUpperCase();
-    const idHit = Boolean(id) && (employeeId === id || tasId === id);
-    const nameHit = Boolean(name) && associateNamesMatch(name, String(driver.driverName ?? ""));
-    if (!idHit && !nameHit) continue;
-    if (employeeId) ids.add(employeeId);
-    if (tasId) ids.add(tasId);
-  }
-  return ids;
-}
-
-function isOnCollectCashList(
-  row: AssociateOption,
-  collect: AssociateOption[],
-  drivers: CashReconDriver[]
-) {
-  if (row.providerEmployeeId === "__other__") return false;
-  const rowIds = identityIdsFor(row, drivers);
-  return collect.some((associate) => {
-    const collectIds = identityIdsFor(associate, drivers);
-    if ([...rowIds].some((id) => collectIds.has(id))) return true;
-    return associateNamesMatch(row.name, associate.name);
   });
 }
 
@@ -440,12 +363,17 @@ export function CashCollectionWorkspace({
     [apiAssociates, dbAssociates, drivers, expectedCash, reconciliation]
   );
 
-  const missing = useMemo(
-    () => mapMissingFromDer(apiMissingFromDer).filter((row) =>
-      row.providerEmployeeId === "__other__" || !isOnCollectCashList(row, enriched, drivers)
-    ),
-    [apiMissingFromDer, drivers, enriched]
+  const collectCashAssociates = useMemo(
+    () => mergeCollectCashAssociates({
+      enriched,
+      apiMissingFromDer,
+      drivers,
+      savedProviderIds: savedProviderEmployeeIds
+    }),
+    [apiMissingFromDer, drivers, enriched, savedProviderEmployeeIds]
   );
+
+  const manualOnlyAssociates = useMemo(() => [manualOtherAssociateOption()], []);
 
   const requiredForGate = useMemo(() => {
     if (apiRequired.length) {
@@ -454,16 +382,17 @@ export function CashCollectionWorkspace({
         return id && id !== "__other__" && Number(row.expected) > 0.01;
       });
     }
-    const fromDb = enriched
-      .filter((row) => Number(row.expectedAmount) > 0.01)
-      .map((row) => toCashReconAssociate(row, "matched"));
-    const fromMissing = missing
-      .filter((row) => row.providerEmployeeId !== "__other__" && Number(row.expectedAmount) > 0.01)
-      .map((row) => toCashReconAssociate(row, "extra"));
     const byId = new Map<string, CashReconAssociate>();
-    [...fromDb, ...fromMissing].forEach((row) => byId.set(row.providerEmployeeId.toUpperCase(), row));
+    collectCashAssociates
+      .filter((row) => row.providerEmployeeId !== "__other__" && Number(row.expectedAmount) > 0.01)
+      .forEach((row) => {
+        byId.set(
+          row.providerEmployeeId.toUpperCase(),
+          toCashReconAssociate(row, row.fromStationDb ? "matched" : "extra")
+        );
+      });
     return Array.from(byId.values());
-  }, [apiRequired, enriched, missing]);
+  }, [apiRequired, collectCashAssociates]);
 
   const zeroCashReady = useMemo(() => {
     if (!loaded || loading || Boolean(error)) return false;
@@ -495,7 +424,7 @@ export function CashCollectionWorkspace({
             <p className="subtle">Select one driver or add all available drivers, then enter the expected COD and denomination count.</p>
           </div>
           <span className={`status-pill ${loaded ? "good" : error ? "warn" : ""}`}>
-            {busy ? (loaded ? "Updating…" : "Loading…") : loaded ? `${enriched.length} available` : "Idle"}
+            {busy ? (loaded ? "Updating…" : "Loading…") : loaded ? `${collectCashAssociates.length} available` : "Idle"}
           </span>
         </div>
         <div className="panel-body reconciliation-cash-source">
@@ -504,12 +433,12 @@ export function CashCollectionWorkspace({
               <strong>{stationCode} · {businessDate}</strong>
               <span>
                 {loaded
-                  ? `${enriched.length} drivers loaded · ${requiredForGate.length} with expected &gt; 0 · ${savedCount} cash rows saved${sessionSource ? ` · ${sessionSource}` : ""}`
+                  ? `${collectCashAssociates.length} drivers loaded · ${requiredForGate.length} with expected > 0 · ${savedCount} cash rows saved${sessionSource ? ` · ${sessionSource}` : ""}`
                   : workerConfigured
                     ? (busy
                       ? "Fetching driver reconciliation from cash recon worker…"
                       : "Driver list not loaded yet — click Refresh drivers.")
-                    : `${enriched.length} drivers loaded · ${savedCount} cash rows saved`}
+                    : `${collectCashAssociates.length} drivers loaded · ${savedCount} cash rows saved`}
               </span>
             </div>
             <button
@@ -533,7 +462,7 @@ export function CashCollectionWorkspace({
           ) : null}
           {workerConfigured && !driversReady && !error ? (
             <p className="subtle" style={{ marginTop: 12 }}>
-              Collect cash and Add associate missing from DER stay locked until driver denominations finish loading.
+              Collect cash and manual associate entry stay locked until driver denominations finish loading.
             </p>
           ) : null}
         </div>
@@ -549,7 +478,7 @@ export function CashCollectionWorkspace({
                 : "Select associate, count denominations and save."}
             </p>
           </div>
-          <span className="count-badge">{driversReady ? `${enriched.length} available` : "—"}</span>
+          <span className="count-badge">{driversReady ? `${collectCashAssociates.length} available` : "—"}</span>
         </div>
         {workerConfigured && !driversReady ? (
           <div className="panel-body">
@@ -561,9 +490,9 @@ export function CashCollectionWorkspace({
                   : "Waiting for cash-recon driver list…"}
             </p>
           </div>
-        ) : enriched.length ? (
+        ) : collectCashAssociates.length ? (
           <AssociateEntryBuilder
-            associates={enriched}
+            associates={collectCashAssociates}
             businessDate={businessDate}
             canEdit={entryEnabled}
             initiallyHiddenProviderIds={savedProviderEmployeeIds}
@@ -572,7 +501,7 @@ export function CashCollectionWorkspace({
             returnHref={returnHref}
             stationCode={stationCode}
             stationLabel={stationLabel}
-            emptyHint="No shipment associates found for this station yet."
+            emptyHint="No associates found for this station yet."
           />
         ) : (
           <div className="panel-body">
@@ -583,7 +512,7 @@ export function CashCollectionWorkspace({
 
       {canAdd ? (
         <MissingDerPanel
-          associates={missing}
+          associates={manualOnlyAssociates}
           businessDate={businessDate}
           canEdit={entryEnabled}
           driversReady={driversReady}

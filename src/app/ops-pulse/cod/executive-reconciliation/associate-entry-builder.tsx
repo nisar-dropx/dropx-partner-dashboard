@@ -3,25 +3,15 @@
 import { useEffect, useMemo, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { SearchableSelect } from "@/components/searchable-select";
-import type { CashReconPendingBreakdown } from "@/lib/ops-pulse/cash-recon-types";
+import {
+  selectAssociatesForAddAll,
+  type CollectCashAssociateOption
+} from "@/lib/ops-pulse/collect-cash-associates";
 import { saveExecutiveReconciliation } from "./cash-entry-actions";
 import { PendingReconModal } from "./pending-recon-modal";
 
-/** Same shape as production Collect cash — names come from DB (shipment roster). */
-export type AssociateOption = {
-  name: string;
-  providerEmployeeId: string;
-  shipmentType: string;
-  /** Prefill for Expected COD — from cash-recon paymentInfo.expected when matched. */
-  pendingAmount: number;
-  expectedAmount: number;
-  pendingRecon: number;
-  breakdown: CashReconPendingBreakdown[];
-  /** Unmapped Amazon driver (tasId only) — ops must type employee name before save. */
-  requiresManualName?: boolean;
-  /** Ageing driver not in getDrivers but name resolved from workforce. */
-  mappedFromWorkforce?: boolean;
-};
+/** Same shape as production Collect cash — DB roster merged with cash-recon / workforce associates. */
+export type AssociateOption = CollectCashAssociateOption;
 
 export type SavedCashSummary = {
   providerEmployeeId: string;
@@ -140,12 +130,15 @@ export function AssociateEntryBuilder({
 }) {
   const router = useRouter();
   const [, startTransition] = useTransition();
+  const isManualOnly = associates.length === 1 && associates[0]?.providerEmployeeId === "__other__";
+  const hasNonManualAssociates = associates.some((row) => row.providerEmployeeId !== "__other__");
+  const defaultProviderId = isManualOnly ? "__other__" : "";
   const [rows, setRows] = useState<EntryRow[]>([{
     key: 1,
-    providerEmployeeId: "",
+    providerEmployeeId: defaultProviderId,
     manualAssociateName: "",
     expectedAmount: "",
-    expectedOriginal: "",
+    expectedOriginal: isManualOnly ? "0" : "",
     cashOtherAmount: "",
     returnCashOtherAmount: "",
     remarks: "",
@@ -180,10 +173,10 @@ export function AssociateEntryBuilder({
       if (current.length === 1) {
         return current.map((row) => row.key === key ? {
           key,
-          providerEmployeeId: "",
+          providerEmployeeId: defaultProviderId,
           manualAssociateName: "",
           expectedAmount: "",
-          expectedOriginal: "",
+          expectedOriginal: isManualOnly ? "0" : "",
           cashOtherAmount: "",
           returnCashOtherAmount: "",
           remarks: "",
@@ -202,10 +195,10 @@ export function AssociateEntryBuilder({
       ...current,
       {
         key: Math.max(0, ...current.map((row) => row.key)) + 1,
-        providerEmployeeId: "",
+        providerEmployeeId: defaultProviderId,
         manualAssociateName: "",
         expectedAmount: "",
-        expectedOriginal: "",
+        expectedOriginal: isManualOnly ? "0" : "",
         cashOtherAmount: "",
         returnCashOtherAmount: "",
         remarks: "",
@@ -218,10 +211,9 @@ export function AssociateEntryBuilder({
   }
 
   function addAllDrivers() {
-    setRows(associates.filter((row) => {
-      const id = row.providerEmployeeId.trim().toUpperCase();
-      return row.providerEmployeeId !== "__other__" && !savedProviderIds.includes(id);
-    }).map((associate, index) => {
+    const eligible = selectAssociatesForAddAll(associates, savedProviderIds);
+    if (!eligible.length) return;
+    setRows(eligible.map((associate, index) => {
       const pending = Number(associate.pendingRecon) > 0.01;
       return {
         key: index + 1,
@@ -440,17 +432,21 @@ export function AssociateEntryBuilder({
               }}
             >
               <div className="reconciliation-entry-grid">
-                <label>Associate
-                  <SearchableSelect
-                    name="provider_employee_id"
-                    options={associateOptions}
-                    value={entry.providerEmployeeId}
-                    onValueChange={(value) => selectAssociate(entry.key, value)}
-                    placeholder="Search DA name or ID"
-                    required
-                    disabled={!canEdit}
-                  />
-                </label>
+                {isManualOnly ? (
+                  <input type="hidden" name="provider_employee_id" value="__other__" />
+                ) : (
+                  <label>Associate
+                    <SearchableSelect
+                      name="provider_employee_id"
+                      options={associateOptions}
+                      value={entry.providerEmployeeId}
+                      onValueChange={(value) => selectAssociate(entry.key, value)}
+                      placeholder="Search DA name or ID"
+                      required
+                      disabled={!canEdit}
+                    />
+                  </label>
+                )}
                 {requiresManualName ? (
                   <label>{isOther ? "Associate name" : "Employee name"}
                     <input
@@ -640,15 +636,19 @@ export function AssociateEntryBuilder({
       })}
       <div className="form-actions reconciliation-add-action">
         <button className="button secondary" type="button" onClick={addRow} disabled={!associates.length || !canEdit}>
-          + Add associate
+          {isManualOnly ? "+ Add manual associate" : "+ Add associate"}
         </button>
-        <button className="button secondary" type="button" onClick={addAllDrivers} disabled={!associates.length || !canEdit}>
-          Add all drivers
-        </button>
+        {hasNonManualAssociates ? (
+          <button className="button secondary" type="button" onClick={addAllDrivers} disabled={!associates.length || !canEdit}>
+            Add all drivers
+          </button>
+        ) : null}
         <span className="subtle">
-          {associates.length
-            ? `${associates.length} associates available for ${stationCode} · ${stationLabel}`
-            : (emptyHint || "Run SCC sync to load the station roster.")}
+          {isManualOnly
+            ? `Manual associate entry for ${stationCode} · ${stationLabel}`
+            : associates.length
+              ? `${associates.length} associates available for ${stationCode} · ${stationLabel}`
+              : (emptyHint || "Run SCC sync to load the station roster.")}
         </span>
       </div>
 

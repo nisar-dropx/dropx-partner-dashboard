@@ -338,7 +338,7 @@ function IncompleteDriversModal({
         </div>
         <div className="panel-body">
           <p className="subtle" style={{ marginBottom: 12 }}>
-            Select each driver in <strong>Collect cash</strong> or <strong>Add associate missing from DER</strong>,
+            Select each driver in <strong>Collect cash</strong>,
             count denominations, and save. Drivers without a resolved name still show a Driver ID — type the employee name when entering cash.
             {isToday ? " Continue unlocks once every row is entered or marked “will submit later.”" : " Continue unlocks only when all are entered."}
           </p>
@@ -368,7 +368,7 @@ function IncompleteDriversModal({
                         <strong>{label}</strong>
                         {needsTypedName ? (
                           <div className="subtle" style={{ marginTop: 4 }}>
-                            Type employee name when entering cash (Missing DER).
+                            Type employee name when entering cash in Collect cash.
                           </div>
                         ) : null}
                       </td>

@@ -28,7 +28,7 @@ export function MissingDerPanel({
   return (
     <details className="panel reconciliation-support-panel">
       <summary>
-        Add associate missing from DER
+        Add manual associate (Other)
         {!driversReady ? " (waiting for drivers…)" : ""}
       </summary>
       <div className="panel-body">
@@ -39,8 +39,8 @@ export function MissingDerPanel({
         ) : (
           <>
             <p className="subtle" style={{ marginBottom: 12 }}>
-              Names from cash-recon that are not on the station DB list, including unmapped Amazon drivers
-              (Driver ID only — type the employee name before save), plus <strong>Other</strong> for a fully manual associate.
+              All station DB, cash-recon, and unmapped Amazon drivers are listed in <strong>Collect cash</strong> above.
+              Use this panel only for a manual associate who is not in that list.
             </p>
             <AssociateEntryBuilder
               associates={associates}
@@ -52,7 +52,7 @@ export function MissingDerPanel({
               returnHref={returnHref}
               stationCode={stationCode}
               stationLabel={stationLabel}
-              emptyHint="No extra recon names for this station/date."
+              emptyHint="Manual associate entry is unavailable."
             />
           </>
         )}
