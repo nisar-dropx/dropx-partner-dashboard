@@ -421,7 +421,7 @@ test("Helper payout publications are included in WhatsApp notification history",
 
 test("Helper publication reloads amounts and the full location set before freezing", () => {
   const route = readFileSync(new URL("../app/api/payments/workforce-payouts/send-review/route.ts", import.meta.url), "utf8");
-  const payoutPage = readFileSync(new URL("../app/payments/workforce-payouts/page.tsx", import.meta.url), "utf8");
+  const payoutEnrichment = readFileSync(new URL("./workforce-payout-row-enrichment.ts", import.meta.url), "utf8");
   assert.match(route, /loadHelperPayoutRows\(companyId, authorization, periodStart, periodEnd\)/);
   assert.match(route, /isWorkforcePayoutCalculationPublishable\(row\.status\)/);
   assert.match(route, /buildHelperPayoutPublicationSnapshot\(row, periodStart, periodEnd\)/);
@@ -430,9 +430,9 @@ test("Helper publication reloads amounts and the full location set before freezi
   assert.match(route, /helperPublicationReplayState/);
   assert.match(publicationMigration, /helper_has_snapshot_change/);
   assert.match(publicationMigration, /existing_review_status = 'approved'/);
-  assert.match(payoutPage, /snapshot_hash,payout_dependency_hash,payout_source_change_id/);
-  assert.match(payoutPage, /rpc\("helper_payout_dependency_state"/);
-  assert.match(payoutPage, /publication\.dependencyHash === dependency\?\.dependencyHash/);
-  assert.match(payoutPage, /publication\.sourceChangeId === dependency\?\.sourceChangeId/);
-  assert.match(payoutPage, /helperNeedsPublication\s*\? "Ready for review"/);
+  assert.match(payoutEnrichment, /snapshot_hash,payout_dependency_hash,payout_source_change_id/);
+  assert.match(payoutEnrichment, /rpc\("helper_payout_dependency_state"/);
+  assert.match(payoutEnrichment, /publication\.dependencyHash === dependency\?\.dependencyHash/);
+  assert.match(payoutEnrichment, /publication\.sourceChangeId === dependency\?\.sourceChangeId/);
+  assert.match(payoutEnrichment, /helperNeedsPublication\s*\? "Ready for review"/);
 });

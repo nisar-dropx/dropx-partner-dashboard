@@ -21,16 +21,16 @@ test("payout breakup identifies an aggregate attendance value by quantity and ef
 });
 
 test("notification submit sends the signed page snapshot instead of requesting a full worksheet recalculation", () => {
-  assert.match(pageSource, /const publicationSnapshotHash = audience === ["']workforce["'][\s\S]*?workforcePayoutPublicationSnapshotHash\(/);
-  assert.match(pageSource, /publicationSnapshotHash,/);
-  assert.match(pageSource, /locationSetHash:[\s\S]*?workforcePayoutLocationSetHash/);
-  assert.match(pageSource, /publicationDependencyHash:\s*audience\s*===\s*["']workforce["']\s*\?\s*dependencyHash/);
+  assert.match(enrichmentSource, /const publicationSnapshotHash = audience === ["']workforce["'][\s\S]*?workforcePayoutPublicationSnapshotHash\(/);
+  assert.match(enrichmentSource, /publicationSnapshotHash,/);
+  assert.match(enrichmentSource, /locationSetHash:[\s\S]*?workforcePayoutLocationSetHash/);
+  assert.match(enrichmentSource, /publicationDependencyHash:\s*audience\s*===\s*["']workforce["']\s*\?\s*dependencyHash/);
   assert.match(source, /calculationSnapshot:\s*audience === ["']workforce["'][\s\S]*?\?\s*buildWorkforcePayoutPublicationSnapshot\(/);
   assert.match(source, /row\.publicationDependencyHash\s*\?\?\s*["']["']/);
 });
 
 test("notification submit names missing locations even when payout filters hide their rows", () => {
-  assert.match(pageSource, /publicationLocations:[\s\S]*?publishableLocationsBySubject/);
+  assert.match(enrichmentSource, /publicationLocations:[\s\S]*?publishableLocationsBySubject/);
   assert.match(source, /missingPayoutNotificationLocations\(rows,\s*reviewSelectedRows,\s*audience\)/);
   assert.match(source, /selectedRow\.publicationLocations/);
   assert.match(source, /Missing locations:[\s\S]*?Clear or change the filters/);

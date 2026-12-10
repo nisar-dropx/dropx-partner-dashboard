@@ -17,6 +17,7 @@ const historyButton = readFileSync(new URL("../../../../components/workforce-pay
 const bulkHold = readFileSync(new URL("../../../../components/workforce-payout-bulk-hold.tsx", import.meta.url), "utf8");
 const bulkCancellation = readFileSync(new URL("../../../../components/workforce-payout-bulk-cancellation.tsx", import.meta.url), "utf8");
 const page = readFileSync(new URL("../../../../app/payments/workforce-payouts/page.tsx", import.meta.url), "utf8");
+const enrichment = readFileSync(new URL("../../../../lib/workforce-payout-row-enrichment.ts", import.meta.url), "utf8");
 const snapshot = readFileSync(new URL("../../../../lib/workforce-payout-publication-snapshot.ts", import.meta.url), "utf8");
 const lifecycleMigration = readFileSync(new URL("../../../../../supabase/migrations/20261009172942_workforce_payout_manual_status_and_holds.sql", import.meta.url), "utf8");
 const rowSelectionMigration = readFileSync(new URL("../../../../../supabase/migrations/20261010130000_workforce_payout_location_row_bank_selection.sql", import.meta.url), "utf8");
@@ -352,8 +353,8 @@ test("selected processing rows can be cancelled atomically with one mandatory re
   assert.match(instructions, /const isExactLocationInstruction = allocations\.length === 1/);
   assert.match(instructions, /allocations\[0\]\?\.station_id[\s\S]*?item\.location_id_snapshot/);
   assert.match(instructions, /Math\.round\(allocationAmount \* 100\) === Math\.round\(instructionAmount \* 100\)/);
-  assert.match(page, /processingPaymentItemId: processingInstruction\?\.id \?\? null/);
-  assert.match(page, /processingInstructionAmount: processingInstruction\?\.instructionAmount \?\? null/);
+  assert.match(enrichment, /processingPaymentItemId: processingInstruction\?\.id \?\? null/);
+  assert.match(enrichment, /processingInstructionAmount: processingInstruction\?\.instructionAmount \?\? null/);
   assert.match(instructions, /\.eq\("status", "processing"\)/);
   assert.match(table, /function canCancelProcessingPayment/);
   assert.match(table, /processingInstructionAmount \?\? 0/);
@@ -384,8 +385,8 @@ test("selected processing rows can be cancelled atomically with one mandatory re
 });
 
 test("the UI pays only eligible location rows and displays row-specific ledger balances", () => {
-  assert.match(page, /"helper_preview_payout_payment_rows"[\s\S]{0,100}"workforce_preview_payout_payment_rows"/);
-  assert.match(page, /`\$\{String\(preview\.workforce_id\)\.toLowerCase\(\)\}\|\$\{String\(preview\.station_id\)\.toLowerCase\(\)\}`/);
+  assert.match(enrichment, /"helper_preview_payout_payment_rows"[\s\S]{0,100}"workforce_preview_payout_payment_rows"/);
+  assert.match(enrichment, /`\$\{String\(preview\.workforce_id\)\.toLowerCase\(\)\}\|\$\{String\(preview\.station_id\)\.toLowerCase\(\)\}`/);
   assert.match(page, /const canLoadPaymentSummaries = validPayoutPublicationPeriod\(period\.fromDate, period\.toDate\)/);
   assert.match(page, /loadError \|\| !canLoadPaymentSummaries/);
   assert.match(page, /includeProcessingActionDetails: canProcessPayments/);
@@ -424,10 +425,10 @@ test("the UI pays only eligible location rows and displays row-specific ledger b
   assert.match(table, /Balance payable \{exactMoney\(row\.paymentSummary\.balancePayable\)\}/);
   assert.match(table, /paymentBalanceAvailable \? <span>Balance payable[\s\S]*?<span>Balance payable —<\/span>/);
   assert.match(table, /\{paymentEligibilityLabel\}/);
-  assert.match(page, /eligible: preview\.eligible === true/);
-  assert.match(page, /eligibilityCode: String\(preview\.eligibility_code/);
-  assert.match(page, /eligibilityMessage: String\(preview\.eligibility_message/);
-  assert.match(page, /status: summary\?\.status \?\? row\.status/);
+  assert.match(enrichment, /eligible: preview\.eligible === true/);
+  assert.match(enrichment, /eligibilityCode: String\(preview\.eligibility_code/);
+  assert.match(enrichment, /eligibilityMessage: String\(preview\.eligibility_message/);
+  assert.match(enrichment, /status: summary\?\.status \?\? row\.status/);
   assert.match(table, /WorkforcePayoutPaymentHistoryButton/);
   assert.match(table, /stationId=\{row\.locationId\}/);
   assert.match(table, /Published location net/);
