@@ -19,6 +19,7 @@ export function AuditRecipientPicker({
   const [query, setQuery] = useState("");
   const options = [
     { value: "station_email", label: "Station mailbox" },
+    { value: "control_tower_email", label: "Control Tower (ct@dropxlogistics.com)" },
     {
       value: "people_reporting_chain",
       label: "People - station reporting chain and responsibilities",

@@ -2,6 +2,7 @@ import "server-only";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { loadPeopleOperationalHierarchy } from "@/lib/people-operational-hierarchy";
 import { allAuditRows } from "./station-audit-query";
+import { CONTROL_TOWER_CC } from "./cod-proof-policy";
 
 export type AuditNotificationUser = {
   id: string;
@@ -23,7 +24,7 @@ export function validAuditRecipientRule(rule: unknown) {
   return (
     typeof rule === "string" &&
     ((auditRecipientFields as readonly string[]).includes(rule) ||
-      ["people_reporting_chain", "company_owners", "station_responsibilities"].includes(rule) ||
+      ["people_reporting_chain", "company_owners", "station_responsibilities", "control_tower_email"].includes(rule) ||
       /^(user|role):[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
         rule,
       ))
@@ -237,6 +238,7 @@ export async function resolveStationAuditRecipients(
         if (dynamic.has(rule)) return dynamic.get(rule)!;
         if (rule === "company_owners")
           return scoped.filter((u) => u.owner).map((u) => u.email);
+        if (rule === "control_tower_email") return [CONTROL_TOWER_CC];
         if (rule.startsWith("user:"))
           return scoped
             .filter((u) => u.id === rule.slice(5))
