@@ -60,6 +60,18 @@ define(
   ],
   "View details",
 );
+define(
+  ["/operations/network-health"],
+  "performance",
+  "Load balancer WAN redundancy, internet speed, bufferbloat load tests, and connected devices vs shift headcount (+5).",
+  ["Store", "WAN / LB", "Speed (DL / UL)", "Devices vs HC+5", "Status"],
+  [
+    ["SAMPLE-DS-01", "WAN-1 UP · WAN-2 UP · balance", "120M / 85M", "18 / 25", "Healthy"],
+    ["SAMPLE-DS-02", "WAN-1 DOWN · WAN-2 UP · failover", "48M / 22M", "31 / 25", "Critical"],
+    ["SAMPLE-DS-03", "WAN-1 UP · WAN-2 UP · balance", "95M / 60M", "22 / 25", "Healthy"],
+  ],
+  "Inspect store",
+);
 
 define(
   ["/workforce/amazon-onboarding", "/workforce/onboarding"], "workforce",
@@ -425,6 +437,18 @@ define(
     ],
   ],
   "Update sample plan",
+);
+define(
+  ["/attendance/location-integrity"],
+  "attendance",
+  "Review a sample of employees flagged outside their station geofence during shift hours.",
+  ["Employee", "Station", "Flag", "Duration", "Last seen"],
+  [
+    ["Sample Associate 1", "Sample Station A", "Outside geofence >2h", "2h 15m", "1.2 km away"],
+    ["Sample Associate 2", "Sample Station B", "Outside geofence at punch", "—", "0.8 km away"],
+    ["Sample Associate 3", "Sample Station A", "Outside station limit", "3h 40m", "2.1 km away"],
+  ],
+  "View on map",
 );
 define(
   [
