@@ -16,6 +16,7 @@ export type CashReconAssociate = {
   name: string;
   displayName: string;
   employeeId: string | null;
+  tasId?: string | null;
   expected: number;
   /** Prior-day Cash In Associate — locks cash-sheet denominations. */
   pendingRecon: number;
@@ -323,7 +324,10 @@ export function associateNamesMatch(left: string, right: string) {
 }
 
 export function driverDisplayName(driverName: string) {
-  return String(driverName ?? "").split("/")[0]?.trim() || String(driverName ?? "").trim();
+  const raw = String(driverName ?? "").trim();
+  if (!raw) return "";
+  if (/^store[\s/_-]/i.test(raw)) return raw;
+  return raw.split("/")[0]?.trim() || raw;
 }
 
 function mapBreakdownRows(rows: NonNullable<NonNullable<CashReconRow["paymentInfo"]>["overallPendingReconBreakdownList"]> | null | undefined): CashReconPendingBreakdown[] {
@@ -427,9 +431,10 @@ function fromRecon(
   const driver = id
     ? drivers.find((item) => String(item.tasId ?? "").trim().toUpperCase() === id.toUpperCase())
     : null;
-  // Prefer drivers[].driverName ("Name / DROP / empId") when tasId matches driverInfo.id.
-  // Prefer numeric employeeId over tasId for saved provider_employee_id.
-  const name = String(driver?.driverName ?? "").trim() || shortName;
+  // Prefer clean Cortex/recon name without "/ DROP / ..." suffixes; keep employeeId as providerEmployeeId.
+  const driverClean = driver?.store ? String(driver.driverName ?? "").trim() : driverDisplayName(String(driver?.driverName ?? ""));
+  const shortClean = row.store ? shortName : driverDisplayName(shortName);
+  const name = shortClean || driverClean;
   if (!id && !name) return null;
   const employeeId = driver?.employeeId == null ? null : String(driver.employeeId).trim();
   const payment = row.paymentInfo;
@@ -438,6 +443,7 @@ function fromRecon(
     name: name || id,
     displayName: name || id,
     employeeId,
+    tasId: driver?.tasId || id || null,
     expected: resolveCashExpected({
       employeeId,
       tasId: id,
@@ -531,8 +537,9 @@ function appendUnmappedExpectedCash(
     const already = pool.find((associate) => {
       const associateId = String(associate.providerEmployeeId ?? "").trim().toUpperCase();
       const associateEmployeeId = String(associate.employeeId ?? "").trim().toUpperCase();
+      const associateTasId = String(associate.tasId ?? "").trim().toUpperCase();
       return (employeeId && employeeId !== "0" && (associateId === employeeId.toUpperCase() || associateEmployeeId === employeeId.toUpperCase()))
-        || (tasId && (associateId === tasId.toUpperCase() || associateEmployeeId === tasId.toUpperCase()))
+        || (tasId && (associateId === tasId.toUpperCase() || associateEmployeeId === tasId.toUpperCase() || associateTasId === tasId.toUpperCase()))
         || associateNamesMatch(associate.displayName || associate.name, String(cashRow.driverName ?? ""));
     });
     if (already) {
@@ -644,7 +651,9 @@ export function buildCashReconAssociates(
       const reconName = normalizeAssociateName(String(recon?.driverInfo?.name ?? ""));
       if (reconName) matchedReconNames.add(reconName);
       const payment = recon?.paymentInfo;
-      const fullName = String(driver?.driverName ?? "").trim() || row.name;
+      const fullName = driver?.store
+        ? String(driver.driverName ?? "").trim()
+        : (driverDisplayName(String(driver?.driverName ?? "")) || driverDisplayName(String(recon?.driverInfo?.name ?? "")) || driverDisplayName(row.name));
       const employeeId = driver?.employeeId == null ? row.providerEmployeeId : String(driver.employeeId);
       const tasId = driver?.tasId ?? recon?.driverInfo?.id ?? null;
       return {
@@ -652,6 +661,7 @@ export function buildCashReconAssociates(
         name: fullName,
         displayName: fullName,
         employeeId: driver?.employeeId == null ? null : String(driver.employeeId),
+        tasId,
         expected: cashExpectedFor(employeeId, tasId, payment?.expected),
         ...pendingFromPayment(payment),
         source: recon || driver ? "matched" as const : "driver_only" as const,
@@ -669,11 +679,13 @@ export function buildCashReconAssociates(
         || (nameKey ? reconByName.get(nameKey) : undefined);
       if (recon?.driverInfo?.id) matchedReconIds.add(String(recon.driverInfo.id).trim().toUpperCase());
       if (nameKey) matchedReconNames.add(nameKey);
+      const cleanName = driver.store ? String(driver.driverName ?? "").trim() : driverDisplayName(driver.driverName);
       missingFromDer.push({
         providerEmployeeId: String(driver.employeeId || driver.tasId || "").trim(),
-        name: String(driver.driverName ?? "").trim() || driverDisplayName(driver.driverName),
-        displayName: String(driver.driverName ?? "").trim() || driverDisplayName(driver.driverName),
+        name: cleanName || String(driver.driverName ?? "").trim(),
+        displayName: cleanName || String(driver.driverName ?? "").trim(),
         employeeId: driver.employeeId == null ? null : String(driver.employeeId),
+        tasId: driver.tasId || null,
         expected: cashExpectedFor(driver.employeeId, driver.tasId, recon?.paymentInfo?.expected),
         ...pendingFromPayment(recon?.paymentInfo),
         source: "extra",
@@ -733,12 +745,15 @@ export function buildCashReconAssociates(
       || reconciliation.find((row) => associateNamesMatch(driverDisplayName(driver.driverName), String(row.driverInfo?.name ?? "")));
     if (recon?.driverInfo?.id) matchedTasIds.add(String(recon.driverInfo.id).trim().toUpperCase());
     const payment = recon?.paymentInfo;
-    const fullName = String(driver.driverName ?? "").trim() || driverDisplayName(driver.driverName);
+    const fullName = driver.store
+      ? String(driver.driverName ?? "").trim()
+      : (driverDisplayName(driver.driverName) || driverDisplayName(String(recon?.driverInfo?.name ?? "")));
     return {
       providerEmployeeId: String(driver.employeeId || tasId || "").trim(),
       name: fullName,
       displayName: fullName,
       employeeId: driver.employeeId == null ? null : String(driver.employeeId),
+      tasId: tasId || null,
       expected: cashExpectedFor(driver.employeeId, tasId, payment?.expected),
       ...pendingFromPayment(payment),
       source: recon ? "matched" as const : "driver_only" as const,
@@ -828,8 +843,9 @@ export function buildRequiredCashAssociates(
       const matched = pool.find((associate) => {
         const associateId = String(associate.providerEmployeeId ?? "").trim().toUpperCase();
         const associateEmployeeId = String(associate.employeeId ?? "").trim().toUpperCase();
+        const associateTasId = String(associate.tasId ?? "").trim().toUpperCase();
         return (employeeId && (associateId === employeeId.toUpperCase() || associateEmployeeId === employeeId.toUpperCase()))
-          || (tasId && (associateId === tasId.toUpperCase() || associateEmployeeId === tasId.toUpperCase()))
+          || (tasId && (associateId === tasId.toUpperCase() || associateEmployeeId === tasId.toUpperCase() || associateTasId === tasId.toUpperCase()))
           || associateNamesMatch(associate.displayName || associate.name, String(cashRow.driverName ?? ""));
       });
       if (matched) {
@@ -842,7 +858,8 @@ export function buildRequiredCashAssociates(
       );
       const mappedFromWorkforce = cashRow.mappedFromWorkforce === true;
       const isAccessPoint = cashRow.isAccessPoint === true;
-      const fullName = String(driver?.driverName ?? cashRow.driverName ?? "").trim()
+      const rawName = String(driver?.driverName ?? cashRow.driverName ?? "").trim();
+      const fullName = (isAccessPoint || driver?.store ? rawName : driverDisplayName(rawName))
         || (isAccessPoint ? "Access point" : tasId ? `Unmapped driver (${tasId})` : "Unassigned driver");
       upsert({
         providerEmployeeId: employeeId || tasId || fullName,
