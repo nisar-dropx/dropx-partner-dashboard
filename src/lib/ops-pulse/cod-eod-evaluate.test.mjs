@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { evaluateStationEod } from "./cod-eod-evaluate.ts";
+import { evaluateStationEod, isOdCgWarRoomPaused } from "./cod-eod-evaluate.ts";
 import { COD_EOD_STAGE_GRACE_MS } from "./cod-eod-stages.ts";
 
 const routeAt = Date.parse("2026-12-08T18:00:00+05:30");
@@ -198,4 +198,19 @@ test("driver clear starts 30m deposit & summary clock", () => {
   });
   assert.equal(due.stages.driverValidationAlert.due, false);
   assert.equal(due.stages.depositSummaryAlert.due, true);
+});
+
+test("OD & CG war rooms are paused on 2026-12-10 and auto-resume from 2026-12-11", () => {
+  assert.equal(isOdCgWarRoomPaused({ stationCode: "RPRN", businessDate: "2026-12-10" }), true);
+  assert.equal(isOdCgWarRoomPaused({ stationCode: "JDBD", businessDate: "2026-12-10" }), true);
+  assert.equal(isOdCgWarRoomPaused({ stationCode: "NEWX", state: "Odisha", businessDate: "2026-12-10" }), true);
+  assert.equal(isOdCgWarRoomPaused({ stationCode: "NEWY", state: "Chhattisgarh", businessDate: "2026-12-10" }), true);
+  // Resumes automatically tomorrow
+  assert.equal(isOdCgWarRoomPaused({ stationCode: "RPRN", businessDate: "2026-12-11" }), false);
+  assert.equal(isOdCgWarRoomPaused({ stationCode: "NEWX", state: "Odisha", businessDate: "2026-12-11" }), false);
+  // KL / AP unaffected today
+  assert.equal(isOdCgWarRoomPaused({ stationCode: "KLZA", state: "Kerala", businessDate: "2026-12-10" }), false);
+  assert.equal(isOdCgWarRoomPaused({ stationCode: "TIRC", state: "Andhra Pradesh", businessDate: "2026-12-10" }), false);
+  // Test mode still allowed
+  assert.equal(isOdCgWarRoomPaused({ stationCode: "RPRN", businessDate: "2026-12-10", testMode: true }), false);
 });

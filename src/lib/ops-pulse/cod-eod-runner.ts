@@ -15,7 +15,7 @@ import {
   normalizeDriverKey,
   round,
 } from "@/lib/ops-pulse/cod-eod-core";
-import { evaluateStationEod } from "@/lib/ops-pulse/cod-eod-evaluate";
+import { evaluateStationEod, isOdCgWarRoomPaused } from "@/lib/ops-pulse/cod-eod-evaluate";
 import {
   formatDepositSummaryStageAlert,
   formatDriverValidationStageAlert,
@@ -33,6 +33,7 @@ import type { RtsRow } from "@/lib/ops-pulse/rts-report";
 type StationGroup = {
   locationId: string;
   stationCode: string;
+  state: string | null;
   companyId: string;
   waGroupId: string;
   driverReconDueTime: string | null;
@@ -60,7 +61,7 @@ async function loadWarRoomStations() {
   const locationIds = groups.map((g) => g.location_id as string);
   const { data: stationRows, error: locErr } = await admin
     .from("stations")
-    .select("id,company_id,station_code")
+    .select("id,company_id,station_code,state")
     .in("id", locationIds)
     .limit(80);
   if (locErr) throw new Error(locErr.message);
@@ -85,6 +86,7 @@ async function loadWarRoomStations() {
     stations.push({
       locationId: station.id as string,
       stationCode: station.station_code as string,
+      state: (station.state as string | null) ?? null,
       companyId: station.company_id as string,
       waGroupId: group.wa_group_id as string,
       driverReconDueTime: dueByLocation.get(station.id as string) ?? "21:00",
@@ -419,6 +421,17 @@ export async function runCodEodReconciliation(params: {
           last_evaluated_at: stamp,
           updated_at: stamp,
         });
+      }
+
+      if (
+        isOdCgWarRoomPaused({
+          stationCode: station.stationCode,
+          state: station.state,
+          businessDate,
+          testMode: params.testMode,
+        })
+      ) {
+        continue;
       }
 
       const needsSend = Boolean(

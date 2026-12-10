@@ -2,6 +2,7 @@ import { normalizeDriverId, normalizeDriverKey, round } from "./cod-eod-core.ts"
 import { incompleteEntryAlert, opsPulseStatusForDriver, type OpsPulseEntryRow } from "./cod-eod-incomplete.ts";
 import { missingFromSccDrivers, missingSccAlert, sccStatusForAssociate, type MissingSccCandidate } from "./cod-eod-missing-scc.ts";
 import { resolveRouteCompletedAt, routeGraceEndsAt } from "./cod-eod-route-clock.ts";
+import { regionForStation } from "./station-board-regions.ts";
 import { rtsPendingAlert, rtsStationCompletion } from "./cod-eod-rts.ts";
 import { eodCertificateReady, type DenominationCounts } from "./cod-eod-certificate.ts";
 import {
@@ -266,4 +267,28 @@ export function evaluateStationEod(params: {
     certificate,
     reconDueReached,
   };
+}
+
+/** OD & CG war rooms start receiving live EOD WhatsApp alerts from this business date onwards. */
+export const OD_CG_EOD_WAR_ROOM_RESUME_DATE = "2026-12-11";
+
+export function isOdCgStation(stationCode: string, state?: string | null): boolean {
+  if (regionForStation(stationCode) === "ODCG") return true;
+  const normalizedState = String(state ?? "").trim().toLowerCase();
+  return normalizedState === "odisha"
+    || normalizedState === "orissa"
+    || normalizedState === "chhattisgarh"
+    || normalizedState === "od"
+    || normalizedState === "cg";
+}
+
+export function isOdCgWarRoomPaused(params: {
+  stationCode: string;
+  state?: string | null;
+  businessDate: string;
+  testMode?: boolean;
+}): boolean {
+  if (params.testMode) return false;
+  if (!isOdCgStation(params.stationCode, params.state)) return false;
+  return String(params.businessDate ?? "").trim() < OD_CG_EOD_WAR_ROOM_RESUME_DATE;
 }
