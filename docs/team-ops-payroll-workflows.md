@@ -1,3 +1,15 @@
+## Published payout input corrections — 10 December 2026
+
+Workforce bulk and manual payout input edits may correct a stable published
+snapshot; the existing import flow records the correction and refreshes its
+publication revision. If an input correction reopens a conflicting Worked ID
+review as part of that same validated import, only that automatic reopen may
+pass the stable publication mapping lock. Direct provider ID mapping and review
+edits remain locked until their normal unlock workflow. In-flight WhatsApp
+notification, bank processing, approved/paid payroll, and finalized payout
+guards remain in force. Migration:
+`20261210110000_allow_published_payout_input_import.sql`.
+
 ## Payout location isolation — 8 December 2026
 
 Provider-backed worksheet holds target the selected provider/station source even
