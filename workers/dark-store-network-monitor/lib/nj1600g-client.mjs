@@ -56,16 +56,43 @@ function buildDigestHeader({ method, path, username, password, challenge, nc = "
   return `Digest ${parts.join(", ")}`;
 }
 
+function extractCookies(headers, jar) {
+  const rawList =
+    typeof headers?.getSetCookie === "function"
+      ? headers.getSetCookie()
+      : headers?.get("set-cookie")
+        ? [headers.get("set-cookie")]
+        : [];
+  let changed = false;
+  for (const raw of rawList) {
+    const firstPart = String(raw ?? "").split(";")[0].trim();
+    const eq = firstPart.indexOf("=");
+    if (eq <= 0) continue;
+    const name = firstPart.slice(0, eq).trim();
+    const val = firstPart.slice(eq + 1).trim();
+    if (name && jar.get(name) !== val) {
+      jar.set(name, val);
+      changed = true;
+    }
+  }
+  return changed;
+}
+
+function serializeCookies(jar) {
+  if (!jar || jar.size === 0) return null;
+  return [...jar.entries()].map(([k, v]) => `${k}=${v}`).join("; ");
+}
+
 /**
  * Probe the gateway URL to detect whether it is a NetJunior NJ1600G (klone/2.4.0)
  * or another router brand (TP-Link Omada, MikroTik, Ruijie, ISP ONT, etc.).
- * Sends Basic/Digest auth credentials when provided so password-protected routers
- * with generic realm names are still accurately identified.
+ * Sends Basic/Digest auth credentials AND follows the NJ1600G 2-step Set-Cookie handshake.
  * Returns "nj1600g" or "generic".
  */
 export async function detectRouterAdapter(baseUrl, timeoutMs = 3000, { username = "", password = "" } = {}) {
   const cleanUrl = String(baseUrl ?? "").replace(/\/+$/, "");
   if (!cleanUrl) return "generic";
+  const jar = new Map([["language", "en"]]);
 
   const probe = async (authHeader) => {
     const controller = new AbortController();
@@ -73,15 +100,19 @@ export async function detectRouterAdapter(baseUrl, timeoutMs = 3000, { username 
     try {
       const headers = { Accept: "text/html,*/*" };
       if (authHeader) headers.Authorization = authHeader;
+      const cookieHdr = serializeCookies(jar);
+      if (cookieHdr) headers.Cookie = cookieHdr;
       const res = await fetch(`${cleanUrl}/status.kl1`, {
         method: "GET",
         headers,
         signal: controller.signal
       });
+      const gotNewCookie = extractCookies(res.headers, jar);
       const text = res.ok ? await res.text() : "";
       return {
         status: res.status,
         ok: res.ok,
+        gotNewCookie,
         server: String(res.headers.get("server") ?? "").toLowerCase(),
         wwwAuth: String(res.headers.get("www-authenticate") ?? ""),
         text
@@ -96,6 +127,11 @@ export async function detectRouterAdapter(baseUrl, timeoutMs = 3000, { username 
       ? `Basic ${Buffer.from(`${username}:${password}`).toString("base64")}`
       : null;
     let res = await probe(basicHeader);
+
+    // Follow NJ1600G 2-step handshake: 1st request returns 401 + Set-Cookie, 2nd with Cookie returns 200
+    if (res.status === 401 && res.gotNewCookie && basicHeader) {
+      res = await probe(basicHeader);
+    }
 
     // Retry once with Digest Auth if the router challenged with Digest
     if (res.status === 401 && /^digest\b/i.test(res.wwwAuth) && username) {
@@ -132,6 +168,7 @@ export class Nj1600gClient {
     this.authMode = this.username ? "basic" : "none";
     this.digestChallenge = null;
     this.digestNc = 0;
+    this.cookies = new Map([["language", "en"]]);
   }
 
   #authHeader(method, path) {
@@ -159,16 +196,23 @@ export class Nj1600gClient {
       try {
         const headers = { Accept: "text/html,application/xml,text/plain,*/*" };
         if (authHeader) headers.Authorization = authHeader;
+        const cookieHdr = serializeCookies(this.cookies);
+        if (cookieHdr) headers.Cookie = cookieHdr;
         if (contentType) headers["Content-Type"] = contentType;
         const res = await fetch(url, { method, headers, body, signal: controller.signal });
+        const gotNewCookie = extractCookies(res.headers, this.cookies);
         const text = await res.text();
-        return { status: res.status, ok: res.ok, text, wwwAuth: res.headers.get("www-authenticate") };
+        return { status: res.status, ok: res.ok, gotNewCookie, text, wwwAuth: res.headers.get("www-authenticate") };
       } finally {
         clearTimeout(timer);
       }
     };
 
     let res = await run(this.#authHeader(method, path));
+    // NJ1600G (klone/2.4.0) requires a session cookie set on the first 401 before accepting Basic Auth
+    if (res.status === 401 && res.gotNewCookie && this.username) {
+      res = await run(this.#authHeader(method, path));
+    }
     if (res.status === 401 && res.wwwAuth && /^digest\b/i.test(res.wwwAuth) && this.username) {
       this.authMode = "digest";
       this.digestChallenge = parseDigestChallenge(res.wwwAuth);
@@ -193,6 +237,9 @@ export class Nj1600gClient {
         return null;
       }
     };
+
+    // Prime NJ1600G session cookie on "/" (klone/2.4.0 sets brgw1_<sysid> on 1st 401, then accepts Basic Auth on 2nd)
+    await safeFetch("session", () => this.requestText("/"));
 
     // Core endpoints first (verify connectivity & auth cleanly)
     const statusHtml = await safeFetch("status", () => this.requestText("/dynamic/tblshoot/status.kl1"));

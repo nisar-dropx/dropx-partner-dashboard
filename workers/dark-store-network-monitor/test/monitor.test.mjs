@@ -7,7 +7,7 @@ import {
   classifyDevice,
   isRandomizedMac
 } from "../lib/device-classifier.mjs";
-import { detectRouterAdapter, parseFromHarObject } from "../lib/nj1600g-client.mjs";
+import { detectRouterAdapter, Nj1600gClient, parseFromHarObject } from "../lib/nj1600g-client.mjs";
 import {
   parseArpOutput,
   parseDhcpClients,
@@ -254,6 +254,42 @@ test("detectRouterAdapter sends Basic auth credentials and distinguishes NJ1600G
     // 3. Non-NJ1600G router -> falls back cleanly to generic mode
     mode = "generic";
     assert.equal(await detectRouterAdapter(baseUrl, 2000, { username: "admin", password: "admin99" }), "generic");
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+test("Nj1600gClient handles 2-step 401 Set-Cookie + Basic Auth handshake", async () => {
+  const expectedAuth = `Basic ${Buffer.from("admin:admin99").toString("base64")}`;
+  const server = http.createServer((req, res) => {
+    const cookie = String(req.headers.cookie ?? "");
+    if (!cookie.includes("brgw1_test=tok123")) {
+      res.writeHead(401, {
+        "Set-Cookie": "brgw1_test=tok123; path=/; HttpOnly",
+        "WWW-Authenticate": 'Basic realm="NJ1600G"'
+      });
+      res.end("Login Required");
+      return;
+    }
+    if (req.headers.authorization !== expectedAuth) {
+      res.writeHead(401, { "WWW-Authenticate": 'Basic realm="NJ1600G"' });
+      res.end("Bad credentials");
+      return;
+    }
+    res.writeHead(200, { "Content-Type": "text/html", Server: "klone/2.4.0" });
+    res.end("<html><body>NJ1600G OK</body></html>");
+  });
+
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address();
+  const baseUrl = `http://127.0.0.1:${port}`;
+  try {
+    const client = new Nj1600gClient({ baseUrl, username: "admin", password: "admin99", timeoutMs: 2000 });
+    const html = await client.requestText("/dynamic/tblshoot/status.kl1");
+    assert.ok(html.includes("NJ1600G OK"));
+    // Second request reuses stored session cookie immediately
+    const html2 = await client.requestText("/dynamic/tblshoot/nwstatus.kl1");
+    assert.ok(html2.includes("NJ1600G OK"));
   } finally {
     await new Promise((resolve) => server.close(resolve));
   }
