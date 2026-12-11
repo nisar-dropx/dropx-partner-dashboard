@@ -73,12 +73,14 @@ $startAt = $now.AddMinutes(1)
 
 # Trigger A: Every 5 minutes indefinitely (survives long sessions without reboot)
 $timeTrigger = New-ScheduledTaskTrigger -Once -At $startAt -RepetitionInterval (New-TimeSpan -Minutes 5)
-# Ensure indefinite repetition (no expiry)
+# Ensure indefinite repetition (no expiry, never stop at duration end)
 $timeTrigger.Repetition.Duration = ""
+$timeTrigger.Repetition.StopAtDurationEnd = $false
 
-# Trigger B: Automatically start on every Windows logon (after 1 min delay so Wi-Fi/LAN settles)
+# Trigger B: Automatically start on every Windows logon AND repeat every 5 minutes indefinitely
 $logonTrigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
 $logonTrigger.Delay = "PT1M"
+$logonTrigger.Repetition = $timeTrigger.Repetition.Clone()
 
 Register-ScheduledTask `
   -TaskName $taskName `
@@ -86,7 +88,7 @@ Register-ScheduledTask `
   -Trigger @($timeTrigger, $logonTrigger) `
   -Settings $settings `
   -Principal $principal `
-  -Description "DropX Dark Store NJ1600G Load Balancer & Network Monitor (every 5 minutes, always-on)." `
+  -Description "DropX Dark Store Load Balancer & Network Monitor (every 5 minutes, always-on)." `
   -Force | Out-Null
 
 # 3. Startup folder watchdog fallback: on every logon, verifies the task is enabled and fires a check
