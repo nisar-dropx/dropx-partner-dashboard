@@ -93,6 +93,7 @@ test('overnight night-shift OUT before IN on the clock is accepted (HARIHARAN, 0
 });
 test('single-punch corrections and permissions retain the untouched punch', () => {
   for (const reason of ['missed_in', 'incorrect_in', 'late_in_permission']) {
+    // Normal case: existing OUT is present, only IN is corrected.
     assert.deepEqual(regularizationTimeInput({ ...base, reason, currentOut: '18:00', requestedIn: '09:00', requestedOut: '23:00' }), {
       inTime: '09:00',
       outTime: '18:00',
@@ -100,9 +101,18 @@ test('single-punch corrections and permissions retain the untouched punch', () =
       outTimeRpc: '18:00:00',
       overnight: false
     });
-    assert.throws(() => regularizationTimeInput({ ...base, reason, requestedIn: '09:00' }), /Missed both punches/);
+    // Edge case: existing OUT is also missing (e.g. shift still open or never punched out).
+    // Should succeed — OUT is left as null, not forced to "Missed both punches".
+    assert.deepEqual(regularizationTimeInput({ ...base, reason, requestedIn: '09:00' }), {
+      inTime: '09:00',
+      outTime: '',
+      inTimeRpc: '09:00:00',
+      outTimeRpc: null,
+      overnight: false
+    });
   }
   for (const reason of ['missed_out', 'incorrect_out', 'early_out_permission']) {
+    // Normal case: existing IN is present, only OUT is corrected.
     assert.deepEqual(regularizationTimeInput({ ...base, reason, currentIn: '09:00', requestedIn: '01:00', requestedOut: '18:00' }), {
       inTime: '09:00',
       outTime: '18:00',
@@ -110,6 +120,7 @@ test('single-punch corrections and permissions retain the untouched punch', () =
       outTimeRpc: '18:00:00',
       overnight: false
     });
+    // Missing current IN when correcting OUT must still block submission.
     assert.throws(() => regularizationTimeInput({ ...base, reason, requestedOut: '18:00' }), /Missed both punches/);
   }
   assert.equal(regularizationClock('00:00'), '00:00');

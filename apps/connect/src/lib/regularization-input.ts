@@ -70,17 +70,19 @@ export function regularizationTimeInput(input: {
   if (!inTime) throw new Error(requestsIn
     ? "Enter the requested IN time in 24-hour format (HH:MM)."
     : "The existing IN punch is missing. Select Missed both punches.");
-  if (!outTime) throw new Error(requestsOut
-    ? "Enter the requested OUT time in 24-hour format (HH:MM)."
-    : "The existing OUT punch is missing. Select Missed both punches.");
-  if (outTime === inTime) {
+  if (!outTime && requestsOut) throw new Error(
+    "Enter the requested OUT time in 24-hour format (HH:MM)."
+  );
+  // Current OUT may be absent when only the IN punch is being corrected — that's valid.
+  // The RPC stores null for requested_out_time in this case.
+  if (outTime && outTime === inTime) {
     throw new Error("Requested IN and OUT times cannot be the same.");
   }
   return {
     inTime,
-    outTime,
+    outTime: outTime || "",
     inTimeRpc: `${inTime}:00`,
-    outTimeRpc: `${outTime}:00`,
-    overnight: outTime < inTime
+    outTimeRpc: outTime ? `${outTime}:00` : null,
+    overnight: Boolean(outTime && outTime < inTime)
   };
 }
