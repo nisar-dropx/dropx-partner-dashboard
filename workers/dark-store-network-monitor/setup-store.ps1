@@ -55,11 +55,11 @@ $defaultRouterUrl = "http://$detectedGw"
 $routerUrlInput = Read-Host "Load Balancer / Gateway URL [Press Enter for '$defaultRouterUrl']"
 $routerUrl = if ([string]::IsNullOrWhiteSpace($routerUrlInput)) { $defaultRouterUrl } else { $routerUrlInput.Trim() }
 
-Write-Host "  (Router login is only needed for NetJunior NJ1600G; press Enter to skip for other router brands)" -ForegroundColor Gray
-$routerUserInput = Read-Host "Router Username [Press Enter for 'admin']"
-$routerUser = if ([string]::IsNullOrWhiteSpace($routerUserInput)) { "admin" } else { $routerUserInput.Trim() }
+Write-Host "  (Default credentials from .env will be used automatically if you press Enter)" -ForegroundColor Gray
+$routerUserInput = Read-Host "Router Username [Press Enter to use default from .env]"
+$routerUser = $routerUserInput.Trim()
 
-$secPass = Read-Host "Router Password (hidden; press Enter to skip on non-NJ1600G routers)" -AsSecureString
+$secPass = Read-Host "Router Password (hidden) [Press Enter to use default from .env]" -AsSecureString
 $bstr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secPass)
 try {
   $routerPass = [Runtime.InteropServices.Marshal]::PtrToStringAuto($bstr)
@@ -67,17 +67,17 @@ try {
   [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr)
 }
 
-# 6. Write .env.local (store + PC specific overrides; keeps .env untouched)
+# 6. Write .env.local (store + PC specific overrides; keeps .env defaults intact)
 $envLocalPath = Join-Path $workerDir ".env.local"
-$envLocalContent = @"
-# Store-specific settings created by 1-SETUP-STORE.bat on $(Get-Date -Format "yyyy-MM-dd HH:mm:ss")
-STORE_CODE=$storeCode
-AGENT_ID=$agentId
-ROUTER_URL=$routerUrl
-ROUTER_USER=$routerUser
-ROUTER_PASS=$routerPass
-"@
-Set-Content -Path $envLocalPath -Value $envLocalContent -Encoding UTF8
+$lines = @(
+  "# Store-specific settings created by 1-SETUP-STORE.bat on $(Get-Date -Format "yyyy-MM-dd HH:mm:ss")",
+  "STORE_CODE=$storeCode",
+  "AGENT_ID=$agentId",
+  "ROUTER_URL=$routerUrl"
+)
+if (-not [string]::IsNullOrWhiteSpace($routerUser)) { $lines += "ROUTER_USER=$routerUser" }
+if (-not [string]::IsNullOrWhiteSpace($routerPass)) { $lines += "ROUTER_PASS=$routerPass" }
+Set-Content -Path $envLocalPath -Value ($lines -join "`r`n") -Encoding UTF8
 Write-Host ""
 Write-Host "[OK] Saved store config to $envLocalPath" -ForegroundColor Green
 

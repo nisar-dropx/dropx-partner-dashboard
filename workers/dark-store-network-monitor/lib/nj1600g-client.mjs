@@ -59,35 +59,67 @@ function buildDigestHeader({ method, path, username, password, challenge, nc = "
 /**
  * Probe the gateway URL to detect whether it is a NetJunior NJ1600G (klone/2.4.0)
  * or another router brand (TP-Link Omada, MikroTik, Ruijie, ISP ONT, etc.).
+ * Sends Basic/Digest auth credentials when provided so password-protected routers
+ * with generic realm names are still accurately identified.
  * Returns "nj1600g" or "generic".
  */
-export async function detectRouterAdapter(baseUrl, timeoutMs = 3000) {
+export async function detectRouterAdapter(baseUrl, timeoutMs = 3000, { username = "", password = "" } = {}) {
   const cleanUrl = String(baseUrl ?? "").replace(/\/+$/, "");
   if (!cleanUrl) return "generic";
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+  const probe = async (authHeader) => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const headers = { Accept: "text/html,*/*" };
+      if (authHeader) headers.Authorization = authHeader;
+      const res = await fetch(`${cleanUrl}/status.kl1`, {
+        method: "GET",
+        headers,
+        signal: controller.signal
+      });
+      const text = res.ok ? await res.text() : "";
+      return {
+        status: res.status,
+        ok: res.ok,
+        server: String(res.headers.get("server") ?? "").toLowerCase(),
+        wwwAuth: String(res.headers.get("www-authenticate") ?? ""),
+        text
+      };
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+
   try {
-    const res = await fetch(`${cleanUrl}/status.kl1`, {
-      method: "GET",
-      headers: { Accept: "text/html,*/*" },
-      signal: controller.signal
-    });
-    const server = String(res.headers.get("server") ?? "").toLowerCase();
-    const wwwAuth = String(res.headers.get("www-authenticate") ?? "").toLowerCase();
-    if (server.includes("klone") || wwwAuth.includes("nj1600") || wwwAuth.includes("netjunior")) {
+    const basicHeader = username
+      ? `Basic ${Buffer.from(`${username}:${password}`).toString("base64")}`
+      : null;
+    let res = await probe(basicHeader);
+
+    // Retry once with Digest Auth if the router challenged with Digest
+    if (res.status === 401 && /^digest\b/i.test(res.wwwAuth) && username) {
+      const challenge = parseDigestChallenge(res.wwwAuth);
+      const digestHeader = buildDigestHeader({
+        method: "GET",
+        path: "/status.kl1",
+        username,
+        password,
+        challenge
+      });
+      res = await probe(digestHeader);
+    }
+
+    const wwwAuthLower = res.wwwAuth.toLowerCase();
+    if (res.server.includes("klone") || wwwAuthLower.includes("nj1600") || wwwAuthLower.includes("netjunior")) {
       return "nj1600g";
     }
-    if (res.ok) {
-      const text = await res.text();
-      if (/nj1600|netjunior|klone|multiwan|dhcp_clients\.kl1/i.test(text)) {
-        return "nj1600g";
-      }
+    if (res.ok && /nj1600|netjunior|klone|multiwan|dhcp_clients\.kl1|system\s+status/i.test(res.text)) {
+      return "nj1600g";
     }
     return "generic";
   } catch {
     return "generic";
-  } finally {
-    clearTimeout(timer);
   }
 }
 

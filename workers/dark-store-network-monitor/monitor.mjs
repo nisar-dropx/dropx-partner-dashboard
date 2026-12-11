@@ -380,9 +380,13 @@ async function main() {
   const startedAt = new Date().toISOString();
   try {
     const detectedGw = await detectDefaultGateway();
+    const envRouterUrl = String(process.env.ROUTER_URL ?? "").trim();
     const routerUrl =
-      String(process.env.ROUTER_URL ?? "").trim() ||
-      (detectedGw ? `http://${detectedGw}` : "http://192.168.100.1");
+      envRouterUrl && envRouterUrl.toLowerCase() !== "auto"
+        ? envRouterUrl
+        : detectedGw
+          ? `http://${detectedGw}`
+          : "http://192.168.100.1";
     const gatewayIp = (() => {
       try {
         return new URL(routerUrl).hostname;
@@ -391,18 +395,21 @@ async function main() {
       }
     })();
 
+    const routerUser = String(process.env.ROUTER_USER ?? process.env.load_balancer_id ?? "admin").trim() || "admin";
+    const routerPass = String(process.env.ROUTER_PASS ?? process.env.load_balancer_password ?? "");
+
     const requestedAdapter = String(process.env.ROUTER_TYPE ?? "auto").trim().toLowerCase();
     const adapter =
       requestedAdapter === "nj1600g" || requestedAdapter === "generic"
         ? requestedAdapter
-        : await detectRouterAdapter(routerUrl, 3000);
+        : await detectRouterAdapter(routerUrl, 3000, { username: routerUser, password: routerPass });
 
     let routerData;
     if (adapter === "nj1600g") {
       const client = new Nj1600gClient({
         baseUrl: routerUrl,
-        username: process.env.ROUTER_USER ?? "admin",
-        password: process.env.ROUTER_PASS ?? "",
+        username: routerUser,
+        password: routerPass,
         timeoutMs: Number(process.env.ROUTER_TIMEOUT_MS ?? 8000)
       });
 

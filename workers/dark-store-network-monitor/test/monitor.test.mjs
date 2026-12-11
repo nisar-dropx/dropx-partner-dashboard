@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import http from "node:http";
 import test from "node:test";
 import {
   buildDeviceInventory,
   classifyDevice,
   isRandomizedMac
 } from "../lib/device-classifier.mjs";
-import { parseFromHarObject } from "../lib/nj1600g-client.mjs";
+import { detectRouterAdapter, parseFromHarObject } from "../lib/nj1600g-client.mjs";
 import {
   parseArpOutput,
   parseDhcpClients,
@@ -214,4 +215,46 @@ test("parseFromHarObject handles real 192.168.100.1.har if present on machine", 
   assert.equal(data.loadBalance.method, "failover");
   assert.equal(data.lanConfig.dhcpPoolSize, 101);
   assert.equal(data.dhcpClients.length, 83);
+});
+
+test("detectRouterAdapter sends Basic auth credentials and distinguishes NJ1600G vs generic router", async () => {
+  const expectedAuth = `Basic ${Buffer.from("admin:admin99").toString("base64")}`;
+  let mode = "nj_auth_ok";
+
+  const server = http.createServer((req, res) => {
+    if (mode === "nj_auth_ok") {
+      if (req.headers.authorization !== expectedAuth) {
+        res.writeHead(401, { "WWW-Authenticate": 'Basic realm="Router"' });
+        res.end("Unauthorized");
+        return;
+      }
+      res.writeHead(200, { "Content-Type": "text/html" });
+      res.end("<html><body>System Status - NJ1600G</body></html>");
+      return;
+    }
+    if (mode === "nj_wrong_pass") {
+      res.writeHead(401, { Server: "klone/2.4.0", "WWW-Authenticate": 'Basic realm="nj1600g"' });
+      res.end("Unauthorized");
+      return;
+    }
+    // Generic router (e.g. TP-Link / MikroTik) returns 404 on /status.kl1
+    res.writeHead(404, { Server: "TP-Link HTTP" });
+    res.end("Not Found");
+  });
+
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address();
+  const baseUrl = `http://127.0.0.1:${port}`;
+  try {
+    // 1. Authenticated with default creds -> detects NJ1600G even with generic realm
+    assert.equal(await detectRouterAdapter(baseUrl, 2000, { username: "admin", password: "admin99" }), "nj1600g");
+    // 2. Wrong password on NJ1600G -> still detected as NJ1600G via klone/realm header so auth failure is reported
+    mode = "nj_wrong_pass";
+    assert.equal(await detectRouterAdapter(baseUrl, 2000, { username: "admin", password: "wrong" }), "nj1600g");
+    // 3. Non-NJ1600G router -> falls back cleanly to generic mode
+    mode = "generic";
+    assert.equal(await detectRouterAdapter(baseUrl, 2000, { username: "admin", password: "admin99" }), "generic");
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
 });
