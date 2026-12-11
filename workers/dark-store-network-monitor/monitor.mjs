@@ -189,7 +189,12 @@ function printConsoleReport(payload, localHeadcount = null) {
   console.log(`Checked: ${payload.checkedAt} | Agent: ${payload.agentHost} (${payload.agentIp ?? "?"})`);
 
   if (!r.reachable) {
-    console.log(`[CRITICAL] Load Balancer UNREACHABLE (${r.routerUrl ?? "unknown"})`);
+    if (r.authFailed) {
+      console.log(`[CRITICAL] Load Balancer AUTH FAILED (401) at ${r.routerUrl ?? "unknown"} — check ROUTER_USER / ROUTER_PASS in .env.local`);
+    } else {
+      const errDetail = Object.entries(r.errors ?? {}).map(([k, v]) => `${k}: ${v}`).join("; ");
+      console.log(`[CRITICAL] Load Balancer UNREACHABLE (${r.routerUrl ?? "unknown"})${errDetail ? ` — ${errDetail}` : ""}`);
+    }
   } else {
     const sys = r.system;
     console.log(
