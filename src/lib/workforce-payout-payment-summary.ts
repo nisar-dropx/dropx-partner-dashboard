@@ -112,12 +112,17 @@ export function mergeWorkforcePayoutPaymentState<Row extends WorkforcePayoutPaym
     "payment published",
     "under review"
   ]);
-  const reviewReady = reviewedRow.publicationPaymentReady === true
-    || (
-      paymentRow.publicationPaymentReady === true
-      && paymentSummary.eligible === true
-      && authoritativePublishedStatuses.has(String(reviewedRow.status ?? "").trim().toLowerCase())
-    );
+  // Helpers do not require a review or notification publication for bank
+  // payment — the DB candidate function is the sole authority. Trust its
+  // eligible flag directly without requiring a published status gate.
+  const reviewReady = audience === "helpers"
+    ? paymentRow.publicationPaymentReady === true && paymentSummary.eligible === true
+    : reviewedRow.publicationPaymentReady === true
+      || (
+        paymentRow.publicationPaymentReady === true
+        && paymentSummary.eligible === true
+        && authoritativePublishedStatuses.has(String(reviewedRow.status ?? "").trim().toLowerCase())
+      );
   const numericPublishedTarget = paise(publishedTargetAmount) === null
     ? paymentSummary.currentNetAmount
     : Number(publishedTargetAmount);

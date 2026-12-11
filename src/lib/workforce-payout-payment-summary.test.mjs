@@ -438,3 +438,60 @@ test("computed balances remain visible when a separate payment constraint blocks
   assert.equal(isWorkforcePayoutPaymentBalanceAvailable(profileNotActive), true);
   assert.equal(workforcePayoutPaymentEligibilityLabel(profileNotActive), "Active profiles only");
 });
+
+test("a partially paid helper without a publication is bank-eligible when the DB returns eligible", () => {
+  const reviewed = {
+    id: "helper-row",
+    netAmount: 3_000,
+    status: "Ready for review",
+    publicationLockState: null,
+    publicationPaymentReady: false
+  };
+  const payment = {
+    ...reviewed,
+    publicationPaymentReady: true,
+    paymentSummary: paymentSummary({
+      currentNetAmount: 3_000,
+      paidAmount: 2_400,
+      balancePayable: 600,
+      availableToPay: 600,
+      status: "Partially Paid",
+      eligible: true,
+      eligibilityCode: "eligible",
+      eligibilityMessage: ""
+    })
+  };
+
+  const merged = mergeWorkforcePayoutPaymentState(reviewed, payment, "helpers");
+  assert.equal(merged.publicationPaymentReady, true);
+  assert.equal(merged.status, "Partially Paid");
+  assert.equal(merged.paymentSummary?.availableToPay, 600);
+  assert.equal(merged.paymentSummary?.eligible, true);
+});
+
+test("a helper without a publication is not bank-eligible when the DB returns ineligible", () => {
+  const reviewed = {
+    id: "helper-row-ineligible",
+    netAmount: 1_000,
+    status: "Ready for review",
+    publicationLockState: null,
+    publicationPaymentReady: false
+  };
+  const payment = {
+    ...reviewed,
+    publicationPaymentReady: false,
+    paymentSummary: paymentSummary({
+      currentNetAmount: 1_000,
+      paidAmount: 0,
+      balancePayable: 0,
+      availableToPay: 0,
+      status: null,
+      eligible: false,
+      eligibilityCode: "bank_details_missing",
+      eligibilityMessage: "Bank details missing"
+    })
+  };
+
+  const merged = mergeWorkforcePayoutPaymentState(reviewed, payment, "helpers");
+  assert.equal(merged.publicationPaymentReady, false);
+});
