@@ -115,6 +115,7 @@ const mocks = {
   "server-only": {},
   "@/lib/supabase-admin": { supabaseAdmin: db },
   "./station-audit-query": { allAuditRows: (query) => query(0, 499) },
+  "./cod-proof-policy": { CONTROL_TOWER_CC: "ct@dropxlogistics.com" },
   "@/lib/people-operational-hierarchy": {
     loadPeopleOperationalHierarchy: async (c, s, options) => {
       assert.equal(c, company);
