@@ -164,14 +164,21 @@ export function earnedLeaveAvailable(remaining: number | null | undefined, dateW
   return Number.isFinite(value) ? Math.max(0, value) : 0;
 }
 
-/** Days posted as lapse debits on the leave ledger (comp_off_lapsed / holiday lapsed). */
+/**
+ * Net lapsed days on the leave ledger: lapse debits (comp_off_lapsed /
+ * comp_off_holiday_lapsed) minus hr_manual_adjustment credits that HR
+ * added to restore lapsed balance without linking to a specific lapse row.
+ * Clamped to 0 — restoring more than was lapsed never produces a negative.
+ */
 export function earnedLeaveLapsedDays(entries: Array<{ source?: string | null; days?: number | null }>) {
-  return entries.reduce((total, entry) => {
-    if (!/lapsed/i.test(String(entry.source ?? ""))) return total;
+  let lapsed = 0;
+  for (const entry of entries) {
     const value = Number(entry.days);
-    if (!Number.isFinite(value)) return total;
-    return total + Math.abs(value);
-  }, 0);
+    if (!Number.isFinite(value)) continue;
+    if (/lapsed/i.test(String(entry.source ?? ""))) lapsed += Math.abs(value);
+    else if (entry.source === "hr_manual_adjustment" && value > 0) lapsed -= value;
+  }
+  return Math.max(0, lapsed);
 }
 
 /** null when allowed, otherwise the reason. */
