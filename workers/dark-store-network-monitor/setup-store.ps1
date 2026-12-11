@@ -52,8 +52,17 @@ try {
 } catch {}
 
 $defaultRouterUrl = "http://$detectedGw"
-$routerUrlInput = Read-Host "Load Balancer / Gateway URL [Press Enter for '$defaultRouterUrl']"
-$routerUrl = if ([string]::IsNullOrWhiteSpace($routerUrlInput)) { $defaultRouterUrl } else { $routerUrlInput.Trim() }
+$routerUrl = ""
+while (-not $routerUrl) {
+  $routerUrlInput = Read-Host "Load Balancer / Gateway URL [Press Enter for '$defaultRouterUrl']"
+  $candidate = if ([string]::IsNullOrWhiteSpace($routerUrlInput)) { $defaultRouterUrl } else { $routerUrlInput.Trim() }
+  if ($candidate -match '^\d{1,3}(\.\d{1,3}){3}(:\d+)?$') { $candidate = "http://$candidate" }
+  if ($candidate -match '^https?://[A-Za-z0-9.\-]+(:\d+)?(/.*)?$') {
+    $routerUrl = $candidate
+  } else {
+    Write-Host "  [INVALID] '$candidate' is not a valid URL or IP (press Enter to use $defaultRouterUrl)." -ForegroundColor Yellow
+  }
+}
 
 Write-Host "  (Default credentials from .env will be used automatically if you press Enter)" -ForegroundColor Gray
 $routerUserInput = Read-Host "Router Username [Press Enter to use default from .env]"

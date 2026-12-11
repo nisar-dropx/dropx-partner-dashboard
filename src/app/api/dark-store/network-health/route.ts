@@ -15,9 +15,10 @@ export const maxDuration = 30;
 const MAX_BODY_BYTES = 1_500_000;
 
 function secretMatches(provided: string | null) {
-  const secret = process.env.NETWORK_MONITOR_SECRET ?? "";
-  if (!secret || !provided) return false;
-  const a = Buffer.from(provided);
+  const secret = (process.env.NETWORK_MONITOR_SECRET ?? "").trim();
+  const token = (provided ?? "").trim();
+  if (!secret || !token) return false;
+  const a = Buffer.from(token);
   const b = Buffer.from(secret);
   return a.length === b.length && timingSafeEqual(a, b);
 }
