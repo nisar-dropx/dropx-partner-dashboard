@@ -36,7 +36,7 @@ import {
   regularizationTimeInput,
   regularizationWorkHoursLabel
 } from "@/lib/regularization-input";
-import { isRegularizationProofFile, REGULARIZATION_PROOF_ACCEPT } from "@/lib/regularization-proof";
+import { isRegularizationProofFile, REGULARIZATION_PROOF_ACCEPT, resizeProofImage } from "@/lib/regularization-proof";
 import { useKeepAliveRefresh } from "@/lib/use-keep-alive-refresh";
 import { attendanceCorrectionHint, attendanceFilterLabels, summarizeAttendance, type AttendanceFilter } from "../lib/attendance-summary";
 import summaryStyles from "./attendance-summary-controls.module.css";
@@ -968,9 +968,14 @@ function RegularizationSheet({
   const [saving, setSaving] = useState(false);
   const requestsInTime = ["missed_in", "incorrect_in", "missed_both", "late_in_permission"].includes(reason);
   const requestsOutTime = ["missed_out", "incorrect_out", "missed_both", "early_out_permission"].includes(reason);
+
+  // When the user picks "Missed IN punch", the existing recorded punch is actually the OUT.
+  // Reclassify: treat row.inTime as the effective currentOut so the API stores it correctly.
+  const effectiveCurrentIn = reason === "missed_in" ? "" : row.inTime;
+  const effectiveCurrentOut = reason === "missed_in" ? (row.inTime || row.outTime) : row.outTime;
   const recordedWorkHours = row.workHours || regularizationWorkHoursLabel(row.inTime, row.outTime);
-  const previewIn = requestsInTime ? inTime : row.inTime;
-  const previewOut = requestsOutTime ? outTime : row.outTime;
+  const previewIn = requestsInTime ? inTime : effectiveCurrentIn;
+  const previewOut = requestsOutTime ? outTime : effectiveCurrentOut;
   const requestedWorkHours = reason && regularizationClock(previewIn) && regularizationClock(previewOut)
     ? regularizationWorkHoursLabel(previewIn, previewOut)
     : "";
@@ -999,7 +1004,7 @@ function RegularizationSheet({
       return;
     }
     try {
-      regularizationTimeInput({ reason, currentIn: row.inTime, currentOut: row.outTime, requestedIn: inTime, requestedOut: outTime });
+      regularizationTimeInput({ reason, currentIn: effectiveCurrentIn, currentOut: effectiveCurrentOut, requestedIn: inTime, requestedOut: outTime });
     } catch (validationError) {
       setError(userFacingError(validationError));
       return;
@@ -1023,10 +1028,10 @@ function RegularizationSheet({
       form.set("accountId", account.id);
       form.set("profileType", account.profileType);
       form.set("attendanceDate", row.date);
-      form.set("currentInTime", row.inTime);
-      form.set("currentOutTime", row.outTime);
-      form.set("requestedInTime", requestsInTime ? inTime : row.inTime);
-      form.set("requestedOutTime", requestsOutTime ? outTime : row.outTime);
+      form.set("currentInTime", effectiveCurrentIn);
+      form.set("currentOutTime", effectiveCurrentOut);
+      form.set("requestedInTime", requestsInTime ? inTime : effectiveCurrentIn);
+      form.set("requestedOutTime", requestsOutTime ? outTime : effectiveCurrentOut);
       form.set("reasonCode", reason);
       form.set("remarks", remarks);
       if (attachment) form.set("attachment", attachment);
@@ -1058,8 +1063,8 @@ function RegularizationSheet({
             <em>{attendanceLabel(row)}</em>
           </div>
           <div className="dx-regularization-day-clocks" aria-label="Recorded attendance">
-            <span><small>IN</small><strong>{row.inTime || "--:--"}</strong></span>
-            <span><small>OUT</small><strong>{row.outTime || "--:--"}</strong></span>
+            <span><small>IN</small><strong>{effectiveCurrentIn || "--:--"}</strong></span>
+            <span><small>OUT</small><strong>{effectiveCurrentOut || "--:--"}</strong></span>
             <span><small>WORK</small><strong>{recordedWorkHours || "00:00"}</strong></span>
           </div>
         </div>
@@ -1093,10 +1098,10 @@ function RegularizationSheet({
         {reason && requestsInTime && requestsOutTime && isOvernightRegularizationPair(inTime, outTime)
           ? <p className="dx-time-prompt">OUT is earlier on the clock than IN, so this is treated as an overnight shift ending the next calendar day (for example IN 21:54 and OUT 08:20).</p>
           : null}
-        {reason && !requestsInTime && requestsOutTime && isOvernightRegularizationPair(row.inTime, outTime)
+        {reason && !requestsInTime && requestsOutTime && isOvernightRegularizationPair(effectiveCurrentIn, outTime)
           ? <p className="dx-time-prompt">OUT is earlier on the clock than the recorded IN, so this is treated as an overnight shift ending the next calendar day.</p>
           : null}
-        {reason && requestsInTime && !requestsOutTime && isOvernightRegularizationPair(inTime, row.outTime)
+        {reason && requestsInTime && !requestsOutTime && isOvernightRegularizationPair(inTime, effectiveCurrentOut)
           ? <p className="dx-time-prompt">Recorded OUT is earlier on the clock than the requested IN, so this is treated as an overnight shift ending the next calendar day.</p>
           : null}
         <label>Remarks<textarea required minLength={5} placeholder="Briefly explain the correction" rows={3} value={remarks} onChange={(event) => setRemarks(event.target.value)} /></label>
@@ -1104,39 +1109,43 @@ function RegularizationSheet({
           <Info aria-hidden="true" />
           <span><strong>Workplace CCTV proof is mandatory</strong>Upload a clear screenshot showing you were present at the workplace at the {proofTimeLabel}. The CCTV date and time must be visible; you do not need to be standing near the biometric device. No CCTV available? Contact the Workforce team for an exception review; do not upload a dummy image.</span>
         </div>
-        <label className="dx-attachment required"><Paperclip /><span>{attachment?.name || (row.regularization?.hasAttachment ? "Existing proof attached · choose to replace" : needsDualProof ? "Upload IN-time CCTV proof" : "Upload workplace CCTV proof")}</span><em>Required</em><input accept={REGULARIZATION_PROOF_ACCEPT} required={!row.regularization?.hasAttachment && !needsDualProof} type="file" onChange={(event) => {
+        <label className="dx-attachment required"><Paperclip /><span>{attachment?.name || (row.regularization?.hasAttachment ? "Existing proof attached · choose to replace" : needsDualProof ? "Upload IN-time CCTV proof" : "Upload workplace CCTV proof")}</span><em>Required</em><input accept={REGULARIZATION_PROOF_ACCEPT} required={!row.regularization?.hasAttachment && !needsDualProof} type="file" onChange={async (event) => {
           const file = event.target.files?.[0] ?? null;
-          if (file && !isRegularizationProofFile(file)) {
+          if (!file) { setAttachment(null); return; }
+          if (!isRegularizationProofFile(file)) {
             setAttachment(null);
             setError("Use a JPG, PNG, WebP or HEIC CCTV screenshot.");
             event.target.value = "";
             return;
           }
-          if (file && file.size > 5 * 1024 * 1024) {
+          setError("");
+          const ready = await resizeProofImage(file);
+          if (ready.size > 5 * 1024 * 1024) {
             setAttachment(null);
-            setError("CCTV proof must be 5 MB or smaller.");
+            setError("CCTV proof is too large to compress. Use a smaller screenshot.");
             event.target.value = "";
             return;
           }
-          setError("");
-          setAttachment(file);
+          setAttachment(ready);
         }} /></label>
-        {needsDualProof ? <label className="dx-attachment required"><Paperclip /><span>{attachmentOut?.name || (row.regularization?.hasAttachmentOut ? "Existing OUT proof attached · choose to replace" : "Upload OUT-time CCTV proof")}</span><em>Required</em><input accept={REGULARIZATION_PROOF_ACCEPT} required={!row.regularization?.hasAttachmentOut} type="file" onChange={(event) => {
+        {needsDualProof ? <label className="dx-attachment required"><Paperclip /><span>{attachmentOut?.name || (row.regularization?.hasAttachmentOut ? "Existing OUT proof attached · choose to replace" : "Upload OUT-time CCTV proof")}</span><em>Required</em><input accept={REGULARIZATION_PROOF_ACCEPT} required={!row.regularization?.hasAttachmentOut} type="file" onChange={async (event) => {
           const file = event.target.files?.[0] ?? null;
-          if (file && !isRegularizationProofFile(file)) {
+          if (!file) { setAttachmentOut(null); return; }
+          if (!isRegularizationProofFile(file)) {
             setAttachmentOut(null);
             setError("Use a JPG, PNG, WebP or HEIC CCTV screenshot.");
             event.target.value = "";
             return;
           }
-          if (file && file.size > 5 * 1024 * 1024) {
+          setError("");
+          const ready = await resizeProofImage(file);
+          if (ready.size > 5 * 1024 * 1024) {
             setAttachmentOut(null);
-            setError("CCTV proof must be 5 MB or smaller.");
+            setError("CCTV proof is too large to compress. Use a smaller screenshot.");
             event.target.value = "";
             return;
           }
-          setError("");
-          setAttachmentOut(file);
+          setAttachmentOut(ready);
         }} /></label> : null}
         <p className="dx-evidence-format">JPG, PNG, WebP or HEIC · maximum 5 MB · timestamp must match the requested attendance time{needsDualProof ? " · upload one file per corrected punch" : ""}</p>
         {error ? <p className="dx-form-error">{error}</p> : null}
