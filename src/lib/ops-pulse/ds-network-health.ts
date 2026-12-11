@@ -442,7 +442,7 @@ async function dispatchWhatsAppAlert(input: {
       body: imgB64
         ? { to: targetGroup, image_base64: imgB64, mime: "image/png", caption, client_ref: clientRef }
         : { to: targetGroup, text: fullText, client_ref: clientRef },
-      timeoutMs: 30_000
+      timeoutMs: 18_000
     });
     if (policy) {
       await recordDsMessageSend(input.companyId, messageType, input.stationCode, policy.version, clientRef, {
