@@ -81,8 +81,8 @@ async function loadEmployeeNames(
   const result = new Map<string, EmployeeName>();
   if (!supabaseAdmin || !profileIds.length) return result;
 
-  const empIds = profileIds.filter((r) => r.type === "employee" && r.id).map((r) => r.id as string);
-  const wfIds = profileIds.filter((r) => r.type === "field_executive" && r.id).map((r) => r.id as string);
+  const empIds = [...new Set(profileIds.filter((r) => r.type === "employee" && r.id).map((r) => r.id as string))];
+  const wfIds = [...new Set(profileIds.filter((r) => r.type === "field_executive" && r.id).map((r) => r.id as string))];
 
   const [empRes, wfRes] = await Promise.all([
     empIds.length
@@ -204,13 +204,13 @@ export default async function LocationIntegrityPage({
       .order("station_name");
     allStations = (stationsRes.data ?? []) as StationRow[];
 
-    const stationSettings = await loadCompanyStationAttendanceSettings(companyId);
-    stationTrackingRows = stationSettings.rows;
-    stationTrackingSetupPending = stationSettings.setupPending;
+    if (canEdit) {
+      const stationSettings = await loadCompanyStationAttendanceSettings(companyId);
+      stationTrackingRows = stationSettings.rows;
+      stationTrackingSetupPending = stationSettings.setupPending;
+    }
 
     if (featureEnabled && !loadError) {
-      // Load outside-geofence flags for the selected date.
-      // We show ALL outside flag types so HR gets the full picture.
       let flagQuery = supabaseAdmin
         .from("attendance_integrity_flags")
         .select("id, enrolment_id, profile_type, profile_id, punch_date, flag_type, severity, message, status, created_at, details, location_id")
@@ -221,12 +221,14 @@ export default async function LocationIntegrityPage({
         .limit(300);
 
       if (selectedStation) {
-        // Filter by station via location_id. Find the station id first.
-        const matchStation = allStations.find(
-          (s) => s.id === selectedStation || s.station_code === selectedStation || s.station_name === selectedStation
-        );
+        // Filter by exact station ID. If the param doesn't match any known station,
+        // force a no-match condition rather than silently showing all stations.
+        const matchStation = allStations.find((s) => s.id === selectedStation);
         if (matchStation) {
           flagQuery = flagQuery.eq("location_id", matchStation.id);
+        } else {
+          // Unknown station param — return empty rather than leaking all data.
+          flagQuery = flagQuery.eq("location_id", "00000000-0000-0000-0000-000000000000");
         }
       }
 
@@ -519,7 +521,7 @@ export default async function LocationIntegrityPage({
                             <span className="subtle">—</span>
                           )}
                           {outsideMs != null ? (
-                            <div className="subtle">Outside {formatDuration(outsideMs)}</div>
+                            <div className="subtle">{formatDuration(outsideMs)} at flag time</div>
                           ) : null}
                         </td>
                         <td>

@@ -51,14 +51,21 @@ export async function saveStationLocationTracking(formData: FormData) {
   if (!authorization) throw new Error("Login required.");
   const companyId = requireCompanyId(authorization);
 
-  if (!hasPermission(authorization, "location_integrity", "edit")) {
-    redirect("/attendance/location-integrity?error=" + encodeURIComponent("You don't have permission to change station tracking settings."));
+  const rawReturn = clean(formData.get("return_path"));
+  const allowedReturnPaths = ["/attendance/location-integrity", "/master/location"];
+  const returnPath = allowedReturnPaths.includes(rawReturn) ? rawReturn : "/attendance/location-integrity";
+
+  const canEdit =
+    hasPermission(authorization, "location_integrity", "edit") ||
+    hasPermission(authorization, "master_locations", "edit");
+  if (!canEdit) {
+    const errParam = returnPath === "/master/location" ? "locationError" : "error";
+    redirect(returnPath + "?" + errParam + "=" + encodeURIComponent("You don't have permission to change station tracking settings."));
   }
   if (!supabaseAdmin) throw new Error("Supabase service role key is not configured.");
 
   const stationId = clean(formData.get("station_id"));
   const enabled = clean(formData.get("tracking_enabled")) === "true";
-  const returnPath = clean(formData.get("return_path")) || "/attendance/location-integrity";
 
   if (!stationId) throw new Error("Station ID is required.");
 
@@ -71,14 +78,16 @@ export async function saveStationLocationTracking(formData: FormData) {
 
   if (result.error) {
     if (/column.*does not exist|schema cache/i.test(result.error.message)) {
-      redirect(returnPath + "?error=" + encodeURIComponent("Run attendance_gps_integrity_v1.sql in Supabase first."));
+      const errParam = returnPath === "/master/location" ? "locationError" : "error";
+      redirect(returnPath + "?" + errParam + "=" + encodeURIComponent("Run attendance_gps_integrity_v1.sql in Supabase first."));
     }
     throw new Error(result.error.message);
   }
 
   revalidatePath("/attendance/location-integrity");
   revalidatePath("/master/location");
-  redirect(returnPath + "?notice=" + encodeURIComponent(
+  const noticeParam = returnPath === "/master/location" ? "locationNotice" : "notice";
+  redirect(returnPath + "?" + noticeParam + "=" + encodeURIComponent(
     enabled
       ? "Location tracking enabled for station."
       : "Location tracking disabled for station."
