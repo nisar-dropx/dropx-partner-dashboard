@@ -41,9 +41,11 @@ const env = {
 const url = env.COMPANY_SUPABASE_URL || env.NEXT_PUBLIC_SUPABASE_URL || env.SUPABASE_URL;
 const key = env.COMPANY_SUPABASE_SERVICE_ROLE_KEY || env.SUPABASE_SERVICE_ROLE_KEY;
 if (!url || !key) {
-  console.error("Missing NEXT_PUBLIC_SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY");
+  console.error("Missing COMPANY_SUPABASE_URL (or NEXT_PUBLIC_SUPABASE_URL) and/or COMPANY_SUPABASE_SERVICE_ROLE_KEY.");
   process.exit(1);
 }
+
+const isoDate = /^\d{4}-\d{2}-\d{2}$/;
 
 const args = process.argv.slice(2);
 const csvMode = args.includes("--csv");
@@ -51,23 +53,48 @@ const periodIdx = args.indexOf("--period");
 let periodStart = null;
 let periodEnd = null;
 if (periodIdx !== -1) {
-  periodStart = args[periodIdx + 1] ?? null;
-  periodEnd = args[periodIdx + 2] ?? null;
+  const s = args[periodIdx + 1] ?? "";
+  const e = args[periodIdx + 2] ?? "";
+  if (!isoDate.test(s) || !isoDate.test(e) || s > e) {
+    console.error(`--period requires two valid YYYY-MM-DD dates (start ≤ end). Got: "${s}" "${e}"`);
+    process.exit(1);
+  }
+  periodStart = s;
+  periodEnd = e;
 }
 
 const supabase = createClient(url, key, { auth: { persistSession: false } });
 
-// Pull all active mappings joined to their payment method.
-// We want mappings where:
-//   - payment_method.production_threshold_config IS NOT NULL  (method has threshold)
-//   - mapping.production_threshold_config IS NULL             (mapping missing config)
-//     OR mapping.production_threshold_config = '{"enabled":false}'  (explicitly disabled,
-//        but method still expects it → also shows "Configuration incomplete" if the method
-//        component_codes are included in the allocation)
-//
-// If a period is given we additionally filter to mappings active during that period
-// (effective_from <= period_end AND (effective_to IS NULL OR effective_to >= period_start)).
+// Step 1: find payment methods that have a threshold configured.
+// PostgREST cannot push a filter on a joined table's column, so we pre-fetch
+// the method IDs and use them as an IN filter on the mappings query.
+const { data: methods, error: methodsError } = await supabase
+  .from("payment_methods")
+  .select("id, name, production_threshold_config")
+  .not("production_threshold_config", "is", null);
+if (methodsError) {
+  console.error("Failed to load payment methods:", methodsError.message);
+  process.exit(1);
+}
 
+// Keep only methods whose config is structurally valid (period + component_codes).
+// Mirrors parseProductionThresholdConfig — rejects null, non-object, bad period, empty codes.
+const thresholdMethods = (methods ?? []).filter((m) => {
+  const c = m.production_threshold_config;
+  if (!c || typeof c !== "object" || Array.isArray(c)) return false;
+  if (c.period !== "day" && c.period !== "month") return false;
+  if (!Array.isArray(c.component_codes) || !c.component_codes.length) return false;
+  return true;
+});
+const thresholdMethodById = new Map(thresholdMethods.map((m) => [m.id, m]));
+
+if (!thresholdMethodById.size) {
+  console.log("No payment methods with a production threshold configured. Nothing to check.");
+  process.exit(0);
+}
+
+// Step 2: fetch mappings that use one of those method IDs.
+// If a period is given, additionally filter to mappings active during it.
 let query = supabase
   .from("field_executive_provider_mappings")
   .select(`
@@ -80,11 +107,6 @@ let query = supabase
     payment_method_id,
     workforce_id,
     station_id,
-    payment_methods!payment_method_id!inner (
-      id,
-      name,
-      production_threshold_config
-    ),
     workforce!workforce_id (
       id,
       dropx_id,
@@ -97,8 +119,7 @@ let query = supabase
   `)
   .neq("status", "cancelled")
   .neq("status", "closed")
-  .not("payment_method_id", "is", null)
-  .not("payment_methods.production_threshold_config", "is", null);
+  .in("payment_method_id", [...thresholdMethodById.keys()]);
 
 if (periodStart && periodEnd) {
   query = query
@@ -112,17 +133,48 @@ if (error) {
   process.exit(1);
 }
 
-// Filter to mappings whose own threshold config is missing or explicitly disabled
+// Step 3: mirror the exact thresholdConfigurationMissing logic from
+// workforce-production-threshold.ts so the results match what the payout
+// screen shows.
+//
+//   thresholdConfigurationMissing = !config && !thresholdExplicitlyDisabled
+//                                   && methodConfig.component_codes.includes(code)
+//
+// A mapping is "configuration incomplete" when:
+//   - parseProductionThresholdSnapshot returns null (no valid snapshot with
+//     a positive integer minimum_units), AND
+//   - isProductionThresholdExplicitlyDisabled is false (not exactly {enabled:false})
+//
+// Explicitly disabled ({enabled:false}) is a deliberate opt-out — the user
+// chose to turn off the threshold for that mapping. It is NOT "missing".
+function isExplicitlyDisabled(cfg) {
+  if (!cfg || typeof cfg !== "object" || Array.isArray(cfg)) return false;
+  const entries = Object.entries(cfg);
+  return entries.length === 1 && entries[0][0] === "enabled" && entries[0][1] === false;
+}
+
+function hasValidSnapshot(cfg) {
+  if (!cfg || typeof cfg !== "object" || Array.isArray(cfg)) return false;
+  if (cfg.period !== "day" && cfg.period !== "month") return false;
+  if (!Array.isArray(cfg.component_codes) || !cfg.component_codes.length) return false;
+  const min = Number(cfg.minimum_units);
+  return Number.isInteger(min) && min > 0;
+}
+
 const affected = (data ?? []).filter((row) => {
   const cfg = row.production_threshold_config;
-  if (cfg === null || cfg === undefined) return true;
-  // explicitly disabled: { enabled: false }
-  if (typeof cfg === "object" && cfg.enabled === false && Object.keys(cfg).length === 1) return true;
-  // has minimum_units → config is present and valid
-  if (typeof cfg === "object" && typeof cfg.minimum_units === "number") return false;
-  // anything else without minimum_units is also incomplete
+  // Explicitly disabled is a valid opt-out — not an error.
+  if (isExplicitlyDisabled(cfg)) return false;
+  // Valid snapshot with a positive integer minimum → configured correctly.
+  if (hasValidSnapshot(cfg)) return false;
+  // Everything else (null, missing minimum_units, non-integer, zero, negative) is incomplete.
   return true;
-});
+
+  // Attach the method info for display.
+}).map((row) => ({
+  ...row,
+  payment_method: thresholdMethodById.get(row.payment_method_id) ?? null
+}));
 
 if (!affected.length) {
   console.log("No affected mappings found.");
@@ -144,17 +196,17 @@ if (csvMode) {
     "Mapping Config", "Method Threshold Period", "Method Component Codes", "Mapping ID"].join(",");
   console.log(header);
   for (const row of affected) {
-    const methodCfg = row.payment_methods?.production_threshold_config ?? {};
+    const methodCfg = row.payment_method?.production_threshold_config ?? {};
     const cols = [
       row.workforce?.dropx_id ?? "",
       row.workforce?.full_name ?? "",
       row.stations?.station_code ?? "",
       row.provider_member_id ?? "",
-      row.payment_methods?.name ?? "",
+      row.payment_method?.name ?? "",
       row.status ?? "",
       row.effective_from ?? "",
       row.effective_to ?? "(open)",
-      row.production_threshold_config === null ? "(null)" : JSON.stringify(row.production_threshold_config),
+      row.production_threshold_config == null ? "(null)" : JSON.stringify(row.production_threshold_config),
       methodCfg.period ?? "",
       (methodCfg.component_codes ?? []).join("|"),
       row.id
@@ -165,8 +217,8 @@ if (csvMode) {
   console.log(`\nAffected mappings: ${affected.length}\n`);
   console.log("─".repeat(100));
   for (const row of affected) {
-    const methodCfg = row.payment_methods?.production_threshold_config ?? {};
-    const cfgLabel = row.production_threshold_config === null
+    const methodCfg = row.payment_method?.production_threshold_config ?? {};
+    const cfgLabel = row.production_threshold_config == null
       ? "NULL (missing)"
       : JSON.stringify(row.production_threshold_config);
     const to = row.effective_to ?? "open";
@@ -177,18 +229,10 @@ if (csvMode) {
       `${String(row.status ?? "").padEnd(10)} ` +
       `${row.effective_from} → ${to}`
     );
-    console.log(
-      `  Payment method : ${row.payment_methods?.name ?? ""}`
-    );
-    console.log(
-      `  Method threshold: period=${methodCfg.period}, codes=${(methodCfg.component_codes ?? []).join(", ")}`
-    );
-    console.log(
-      `  Mapping config  : ${cfgLabel}`
-    );
-    console.log(
-      `  Mapping ID      : ${row.id}`
-    );
+    console.log(`  Payment method  : ${row.payment_method?.name ?? ""}`);
+    console.log(`  Method threshold: period=${methodCfg.period}, codes=${(methodCfg.component_codes ?? []).join(", ")}`);
+    console.log(`  Mapping config  : ${cfgLabel}`);
+    console.log(`  Mapping ID      : ${row.id}`);
     console.log("─".repeat(100));
   }
   console.log(`\nTotal: ${affected.length} mapping(s) need threshold minimum_units set.`);
