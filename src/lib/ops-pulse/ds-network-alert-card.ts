@@ -449,14 +449,14 @@ export async function renderStoreOfflineCardPng(input: {
                 marginBottom: 10
               },
               children: [
-                txt(`Store monitoring has been silent for ${input.silentMinutes} minutes.`, {
+                txt(`No monitor update from ${input.storeCode} Router for ${input.silentMinutes} minutes.`, {
                   fontWeight: 700,
                   fontSize: 15,
                   color: "#991b1b",
                   marginBottom: 6
                 }),
                 txt(
-                  `Last received telemetry: ${fmtIst(input.lastCheckedAt)} IST. Check store internet (WAN-1 & WAN-2), NJ1600G load balancer power, and store PC(s).`,
+                  `Last update: ${fmtIst(input.lastCheckedAt)} IST. Check ${input.storeCode} Router power/internet or verify the background task on the store PC(s).`,
                   { fontSize: 13, color: "#374151", marginBottom: 10 }
                 ),
                 ...(input.agents.length > 0

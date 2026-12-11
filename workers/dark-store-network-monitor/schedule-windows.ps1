@@ -32,17 +32,28 @@ if (-not (Test-Path (Join-Path $workerDir ".env.local"))) {
   Write-Warning ".env.local not found in $workerDir - run 1-SETUP-STORE.bat first so STORE_CODE and ROUTER_PASS are configured."
 }
 
-# 1. Hidden launcher VBS (prevents console window flash every 5 minutes)
+# 1. Dedicated scheduled batch runner (avoids nested-quote bugs when folder path has spaces, e.g. "C:\Dropx Tech\...")
+$nodeExe    = $nodeCmd.Source
+$schedBat   = Join-Path $workerDir "run-scheduled.bat"
+$batContent = @"
+@echo off
+cd /d "%~dp0"
+"$nodeExe" "%~dp0monitor.mjs" --scheduled >> "%~dp0network-monitor.log" 2>&1
+"@
+Set-Content -Path $schedBat -Value $batContent -Encoding ASCII
+
+# 2. Hidden launcher VBS (invokes run-scheduled.bat directly with zero console flash and zero nested quotes)
 @'
-' Run a cmd line completely hidden with no console window flash.
-If WScript.Arguments.Count < 1 Then WScript.Quit 1
-CreateObject("WScript.Shell").Run WScript.Arguments.Item(0), 0, True
+' Run run-scheduled.bat completely hidden with no console window flash.
+Dim fso, dir, sh
+Set fso = CreateObject("Scripting.FileSystemObject")
+dir = fso.GetParentFolderName(WScript.ScriptFullName)
+Set sh = CreateObject("WScript.Shell")
+sh.Run """" & dir & "\run-scheduled.bat""", 0, True
 '@ | Set-Content -Path $hiddenVbs -Encoding ASCII
 
-# 2. Scheduled Task: TWO resilient triggers (AtLogOn + 5-min infinite repetition) + RestartOnFailure
-$nodeExe = $nodeCmd.Source
-$cmdLine = "cmd /c `"`"$nodeExe`" `"$script`" --scheduled >> `"$logFile`" 2>&1`""
-$arg     = "//B //Nologo `"$hiddenVbs`" `"$cmdLine`""
+# 3. Scheduled Task: TWO resilient triggers (AtLogOn + 5-min infinite repetition) + RestartOnFailure
+$arg     = "//B //Nologo `"$hiddenVbs`""
 $action  = New-ScheduledTaskAction -Execute $wscript -Argument $arg -WorkingDirectory $workerDir
 
 $principal = New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType Interactive -RunLevel Limited

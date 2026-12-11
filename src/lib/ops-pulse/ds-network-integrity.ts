@@ -665,7 +665,7 @@ export function evaluateNetworkIntegrity(input: {
       severity: "warning",
       category: "load_balancer",
       title: "High router memory usage",
-      detail: `NJ1600G RAM usage is ${router.statistics.memoryUsedPct}% (${router.statistics.memoryFreeKb ?? "?"} kB free).`,
+      detail: `${snap.storeCode} Router RAM usage is ${router.statistics.memoryUsedPct}% (${router.statistics.memoryFreeKb ?? "?"} kB free).`,
       metric: `${router.statistics.memoryUsedPct}%`
     });
   }

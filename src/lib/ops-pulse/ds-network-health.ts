@@ -350,7 +350,10 @@ function selectAlertMessageType(evaluation: NetworkIntegrityEvaluation): string 
 }
 
 async function resolveStoreWarRoomGroup(stationId: string | null, forceTest: boolean): Promise<string | null> {
-  if (forceTest) return DARK_STORE_TESTING_GROUP_JID;
+  // Safety gate: route ALL Load Balancer alerts ONLY to the Dark Store Testing group until
+  // NETWORK_ALERTS_LIVE_GROUPS=1 is explicitly enabled in production.
+  const liveGroupsEnabled = process.env.NETWORK_ALERTS_LIVE_GROUPS === "1";
+  if (forceTest || !liveGroupsEnabled) return DARK_STORE_TESTING_GROUP_JID;
   if (!stationId) return null;
   const botDb = reportBotDb();
   if (!botDb) return null;
@@ -1074,9 +1077,9 @@ export async function checkAndAlertOfflineStores(
       agents
     });
     const caption = [
-      `*[NETWORK MONITOR OFFLINE] ${code}${stMeta?.name && stMeta.name !== code ? ` (${stMeta.name})` : ""}*`,
-      `• No telemetry received for ${age} min (${agents.length || 1} PC${agents.length === 1 ? "" : "s"} silent).`,
-      `• Check store internet (WAN-1/WAN-2), NJ1600G load balancer power, and store PC(s).`
+      `*${code}${stMeta?.name && stMeta.name !== code ? ` (${stMeta.name})` : ""} · Monitor Heartbeat Missing*`,
+      `• No update from ${code} Router monitor for ${age} min (${agents.length || 1} PC${agents.length === 1 ? "" : "s"} silent).`,
+      `• Check ${code} Router, store internet, or store PC background scheduler.`
     ].join("\n");
 
     const slot = Math.floor(nowMs / (15 * 60_000));
