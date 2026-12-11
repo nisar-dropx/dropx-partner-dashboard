@@ -262,9 +262,9 @@ function printConsoleReport(payload, localHeadcount = null) {
       `  Live Total=${c.total} | Infra=${c.infrastructure} | Work Scanners=${c.workScanners} | Personal Phones=${c.personalDevices} | Unknown=${c.unknownDevices} | RandMAC=${c.randomizedMacs}`
     );
     if (localHeadcount != null && Number.isFinite(localHeadcount)) {
-      const allowed = localHeadcount + 5;
+      const allowed = localHeadcount + 15;
       console.log(
-        `  Headcount Check: HC=${localHeadcount} -> Allowed=${allowed} (HC+5) | Non-Infra=${nonInfra} (${nonInfra > allowed ? `OVER BY +${nonInfra - allowed}` : "OK"}) | Personal+Unknown=${personalAndUnknown} (${personalAndUnknown > allowed ? `OVER BY +${personalAndUnknown - allowed}` : "OK"})`
+        `  Headcount Check: HC=${localHeadcount} -> Allowed=${allowed} (HC+15) | Non-Infra=${nonInfra} (${nonInfra > allowed ? `OVER BY +${nonInfra - allowed}` : "OK"}) | Personal+Unknown=${personalAndUnknown} (${personalAndUnknown > allowed ? `OVER BY +${personalAndUnknown - allowed}` : "OK"})`
       );
     }
     const flagged = inv.devices.filter(

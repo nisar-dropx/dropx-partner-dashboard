@@ -63,8 +63,8 @@ define(
 define(
   ["/operations/network-health"],
   "performance",
-  "Load balancer WAN redundancy, internet speed, bufferbloat load tests, and connected devices vs shift headcount (+5).",
-  ["Store", "WAN / LB", "Speed (DL / UL)", "Devices vs HC+5", "Status"],
+  "Load balancer WAN redundancy, internet speed, bufferbloat load tests, and connected devices vs shift headcount (+15).",
+  ["Store", "WAN / LB", "Speed (DL / UL)", "Devices vs HC+15", "Status"],
   [
     ["SAMPLE-DS-01", "WAN-1 UP · WAN-2 UP · balance", "120M / 85M", "18 / 25", "Healthy"],
     ["SAMPLE-DS-02", "WAN-1 DOWN · WAN-2 UP · failover", "48M / 22M", "31 / 25", "Critical"],

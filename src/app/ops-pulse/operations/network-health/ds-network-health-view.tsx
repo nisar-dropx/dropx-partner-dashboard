@@ -409,7 +409,7 @@ export function DsNetworkHealthView({ initial }: { initial: NetworkHealthDashboa
           <em>&gt;{payload.staleAfterMinutes}m silent ({payload.summary.neverReported} new)</em>
         </div>
         <div className={`${s.total} ${payload.summary.flaggedDeviceStores > 0 ? s.totalWarn : ""}`}>
-          <span>HC+5 device flags</span>
+          <span>HC+15 device flags</span>
           <strong>{payload.summary.flaggedDeviceStores}</strong>
           <em>Excess devices on Wi-Fi</em>
         </div>
@@ -644,7 +644,7 @@ export function DsNetworkHealthView({ initial }: { initial: NetworkHealthDashboa
                   className={`${s.subTab} ${detailTab === "devices" ? s.subTabOn : ""}`}
                   onClick={() => setDetailTab("devices")}
                 >
-                  <Wifi size={13} /> Connected Devices &amp; HC+5
+                  <Wifi size={13} /> Connected Devices &amp; HC+15
                 </button>
                 <button
                   type="button"
@@ -1255,7 +1255,7 @@ export function DsNetworkHealthView({ initial }: { initial: NetworkHealthDashboa
                         value={tagDraft.category}
                         onChange={(e) => setTagDraft((p) => ({ ...p, category: e.target.value as DeviceCategory }))}
                       >
-                        <option value="infrastructure">Infrastructure (excluded from HC+5)</option>
+                        <option value="infrastructure">Infrastructure (excluded from HC+15)</option>
                         <option value="work_scanner">Work scanner</option>
                         <option value="personal_device">Personal device</option>
                       </select>

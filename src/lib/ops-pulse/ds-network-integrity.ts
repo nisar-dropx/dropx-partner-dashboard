@@ -258,7 +258,7 @@ export type NetworkThresholds = {
 };
 
 export const DEFAULT_NETWORK_THRESHOLDS: NetworkThresholds = {
-  allowedDeviceBuffer: 5,
+  allowedDeviceBuffer: 15,
   minDownloadWarnMbps: 40,
   minDownloadCritMbps: 15,
   minUploadWarnMbps: 15,

@@ -181,7 +181,7 @@ export async function resolveStoreShiftHeadcount(
   const businessDate = todayKolkata();
   const allowedBuffer = Math.max(
     0,
-    Number(process.env.NETWORK_ALLOWED_DEVICE_BUFFER ?? DEFAULT_NETWORK_THRESHOLDS.allowedDeviceBuffer) || 5
+    Number(process.env.NETWORK_ALLOWED_DEVICE_BUFFER ?? DEFAULT_NETWORK_THRESHOLDS.allowedDeviceBuffer) || 15
   );
   const unavailable: ShiftHeadcountContext = {
     businessDate,

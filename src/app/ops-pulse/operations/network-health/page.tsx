@@ -35,7 +35,7 @@ export default async function DarkStoreNetworkHealthPage() {
         <PageHead
           eyebrow="Ops Pulse · Dark Store"
           title="Load Balancer"
-          subtitle="WAN redundancy, internet speed & bufferbloat load tests, multi-PC monitor health, and connected devices vs shift headcount (+5)."
+          subtitle="WAN redundancy, internet speed & bufferbloat load tests, multi-PC monitor health, and connected devices vs shift headcount (+15)."
           action={<span className="status-pill good">Live · 5-min probe</span>}
         />
         <DsOperationsTabs

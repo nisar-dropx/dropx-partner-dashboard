@@ -75,8 +75,8 @@ function makeHeadcount(hc, opts = {}) {
     rosteredOnShift: hc,
     rosteredToday: hc * 3,
     effectiveHeadcount: hc,
-    allowedBuffer: 5,
-    allowedLimit: hc == null ? null : hc + 5,
+    allowedBuffer: 15,
+    allowedLimit: hc == null ? null : hc + 15,
     isShiftChangeover: false,
     source: hc == null ? "unavailable" : "manpower_live",
     ...opts
@@ -147,27 +147,27 @@ test("exact HC+5 boundary: HC+5 is allowed, HC+6 triggers device flag, personal 
     };
   };
 
-  // HC=10 -> allowed=15. Exactly 15 non-infra (10 scanners + 5 phones) + 4 infra => ALLOWED!
+  // HC=10 -> allowed=25. Exactly 25 non-infra (10 scanners + 15 phones) + 4 infra => ALLOWED!
   const exactLimit = evaluateNetworkIntegrity({
-    snapshot: baseSnapshot({ inventory: makeDevices(10, 5, 4) }),
+    snapshot: baseSnapshot({ inventory: makeDevices(10, 15, 4) }),
     headcount: makeHeadcount(10)
   });
   assert.equal(exactLimit.status, "healthy");
   assert.equal(exactLimit.deviceCompliance.overBy, 0);
 
-  // HC=10 -> allowed=15. 16 non-infra (10 scanners + 6 phones) => WARNING (+1 over)
+  // HC=10 -> allowed=25. 26 non-infra (10 scanners + 16 phones) => WARNING (+1 over)
   const overByOne = evaluateNetworkIntegrity({
-    snapshot: baseSnapshot({ inventory: makeDevices(10, 6, 4) }),
+    snapshot: baseSnapshot({ inventory: makeDevices(10, 16, 4) }),
     headcount: makeHeadcount(10)
   });
   assert.equal(overByOne.status, "warning");
   assert.equal(overByOne.deviceCompliance.overBy, 1);
-  assert.equal(overByOne.deviceCompliance.flaggedDevices.length, 6);
+  assert.equal(overByOne.deviceCompliance.flaggedDevices.length, 16);
   assert.ok(overByOne.issues.some((i) => i.code === "EXCESS_CONNECTED_DEVICES"));
 
-  // HC=10 -> allowed=15. 16 personal phones alone => CRITICAL!
+  // HC=10 -> allowed=25. 26 personal phones alone => CRITICAL!
   const personalCritical = evaluateNetworkIntegrity({
-    snapshot: baseSnapshot({ inventory: makeDevices(5, 16, 4) }),
+    snapshot: baseSnapshot({ inventory: makeDevices(5, 26, 4) }),
     headcount: makeHeadcount(10)
   });
   assert.equal(personalCritical.status, "critical");
@@ -176,7 +176,7 @@ test("exact HC+5 boundary: HC+5 is allowed, HC+6 triggers device flag, personal 
 
   // Shift changeover downgrades critical personal excess to warning
   const changeover = evaluateNetworkIntegrity({
-    snapshot: baseSnapshot({ inventory: makeDevices(5, 16, 4) }),
+    snapshot: baseSnapshot({ inventory: makeDevices(5, 26, 4) }),
     headcount: makeHeadcount(10, { isShiftChangeover: true })
   });
   assert.ok(changeover.issues.some((i) => i.code === "EXCESS_PERSONAL_DEVICES" && i.severity === "warning"));
@@ -220,7 +220,7 @@ test("formatNetworkIntegrityWhatsApp produces concise alert under 3800 chars wit
   snap.inventory.devices = [
     { ip: "192.168.100.138", mac: "BA:11:C4:58:9D:68", hostname: "OPPO-K14x-5G", category: "personal_device", isRandomizedMac: true, activeLease: true, inArp: true, isLiveNow: true }
   ];
-  snap.inventory.liveCounts = { total: 18, infrastructure: 2, workScanners: 10, personalDevices: 6, unknownDevices: 0, randomizedMacs: 6 };
+  snap.inventory.liveCounts = { total: 28, infrastructure: 2, workScanners: 10, personalDevices: 16, unknownDevices: 0, randomizedMacs: 16 };
   const hc = makeHeadcount(10);
   const ev = evaluateNetworkIntegrity({ snapshot: snap, headcount: hc });
   const msg = formatNetworkIntegrityWhatsApp({
@@ -232,7 +232,7 @@ test("formatNetworkIntegrityWhatsApp produces concise alert under 3800 chars wit
   });
   assert.ok(msg.includes("[NETWORK INTEGRITY · CRITICAL] TCD4"));
   assert.ok(msg.includes("WAN-1:DOWN"));
-  assert.ok(msg.includes("Shift HC: 10 (Allowed: 15 = HC+5)"));
+  assert.ok(msg.includes("Shift HC: 10 (Allowed: 25 = HC+15)"));
   assert.ok(msg.includes("OPPO-K14x-5G"));
   assert.ok(msg.length <= 3800);
 

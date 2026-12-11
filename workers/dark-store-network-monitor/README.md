@@ -1,6 +1,6 @@
 # DropX Dark Store Network & Load Balancer Monitor
 
-Zero-dependency Node.js agent that runs on **1–3 Windows PCs per Dark Store** (no admin rights needed) to monitor **any store router / load balancer** (auto-detects NetJunior NJ1600G for deep WAN/LB/DHCP/port/syslog telemetry, and automatically falls back to **Generic Router Mode** on TP-Link, MikroTik, Ruijie, ISP ONT, etc. for full internet speed, concurrency bufferbloat load test, latency/DNS, and L2 ARP connected-device audit vs active Shift Headcount `HC + 5`).
+Zero-dependency Node.js agent that runs on **1–3 Windows PCs per Dark Store** (no admin rights needed) to monitor **any store router / load balancer** (auto-detects NetJunior NJ1600G for deep WAN/LB/DHCP/port/syslog telemetry, and automatically falls back to **Generic Router Mode** on TP-Link, MikroTik, Ruijie, ISP ONT, etc. for full internet speed, concurrency bufferbloat load test, latency/DNS, and L2 ARP connected-device audit vs active Shift Headcount `HC + 15`).
 
 ## Quick Store Setup (Takes 2 Minutes)
 
