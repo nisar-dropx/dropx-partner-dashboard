@@ -10,7 +10,8 @@ import { getAuthorization, hasPermission } from "@/lib/authorization";
 import { requireCompanyId } from "@/lib/company-scope";
 import { isSupabaseAdminConfigured, supabaseAdmin } from "@/lib/supabase-admin";
 import { redirect } from "next/navigation";
-import { saveLocationIntegrityEnabled } from "./actions";
+import { saveLocationIntegrityEnabled, saveStationLocationTracking } from "./actions";
+import { loadCompanyStationAttendanceSettings } from "@/lib/biometric/station-attendance-settings";
 
 export const dynamic = "force-dynamic";
 
@@ -176,6 +177,8 @@ export default async function LocationIntegrityPage({
   let latestSamples = new Map<string, SampleRow>();
   let employeeNames = new Map<string, EmployeeName>();
   let allStations: StationRow[] = [];
+  let stationTrackingRows: Awaited<ReturnType<typeof loadCompanyStationAttendanceSettings>>["rows"] = [];
+  let stationTrackingSetupPending = false;
 
   if (!isSupabaseAdminConfigured || !supabaseAdmin) {
     loadError = "Supabase service role key is not configured.";
@@ -200,6 +203,10 @@ export default async function LocationIntegrityPage({
       .eq("company_id", companyId)
       .order("station_name");
     allStations = (stationsRes.data ?? []) as StationRow[];
+
+    const stationSettings = await loadCompanyStationAttendanceSettings(companyId);
+    stationTrackingRows = stationSettings.rows;
+    stationTrackingSetupPending = stationSettings.setupPending;
 
     if (featureEnabled && !loadError) {
       // Load outside-geofence flags for the selected date.
@@ -341,6 +348,64 @@ export default async function LocationIntegrityPage({
             </div>
           </form>
 
+        </section>
+      ) : null}
+
+      {/* ── Per-station tracking toggles ───────────────────────────────── */}
+      {!loadError && canEdit ? (
+        <section className="panel">
+          <div className="panel-head">
+            <div>
+              <h2>Per-station location tracking</h2>
+              <p className="subtle">
+                Location tracking must be enabled per station for GPS heartbeats to be recorded.
+                {stationTrackingSetupPending
+                  ? " Run attendance_gps_integrity_v1.sql in Supabase to activate this feature."
+                  : " Toggle each station individually. Only stations with tracking ON will appear in the dashboard above."}
+              </p>
+            </div>
+          </div>
+          {stationTrackingSetupPending ? (
+            <p className="subtle">Setup pending — run the GPS integrity migration first.</p>
+          ) : stationTrackingRows.length === 0 ? (
+            <p className="subtle">No active stations found.</p>
+          ) : (
+            <div className="table-wrap">
+              <ReportTable className="data-table">
+                <thead>
+                  <tr>
+                    <th>Station</th>
+                    <th>Code</th>
+                    <th>City</th>
+                    <th>Location tracking</th>
+                    <th></th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {stationTrackingRows.map((s) => (
+                    <tr key={s.locationId}>
+                      <td><strong>{s.stationName ?? s.stationCode}</strong></td>
+                      <td>{s.stationCode}</td>
+                      <td>{s.city ?? <span className="subtle">—</span>}</td>
+                      <td>
+                        <StatusPill status={s.locationTrackingEnabled ? "active" : "inactive"} />
+                      </td>
+                      <td>
+                        <form action={saveStationLocationTracking}>
+                          <input type="hidden" name="station_id" value={s.locationId} />
+                          <input type="hidden" name="tracking_enabled" value={s.locationTrackingEnabled ? "false" : "true"} />
+                          <input type="hidden" name="return_path" value="/attendance/location-integrity" />
+                          <SubmitButton className={s.locationTrackingEnabled ? "button secondary" : "button"}>
+                            {s.locationTrackingEnabled ? "Turn off" : "Turn on"}
+                          </SubmitButton>
+                        </form>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </ReportTable>
+            </div>
+          )}
         </section>
       ) : null}
 

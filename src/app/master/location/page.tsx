@@ -17,6 +17,9 @@ import {
   deleteLocation,
   updateLocation
 } from "../../settings/actions";
+import { loadCompanyStationAttendanceSettings } from "@/lib/biometric/station-attendance-settings";
+import { saveStationLocationTracking } from "@/app/attendance/location-integrity/actions";
+import { StatusPill } from "@/components/status-pill";
 
 type ProviderRow = {
   id: string;
@@ -231,6 +234,72 @@ async function loadMasterData(companyId: string) {
   };
 }
 
+async function LocationTrackingSettings({
+  companyId,
+  canEdit
+}: {
+  companyId: string;
+  canEdit: boolean;
+}) {
+  const { rows, error, setupPending } = await loadCompanyStationAttendanceSettings(companyId);
+
+  return (
+    <section className="panel">
+      <div className="panel-head">
+        <div>
+          <h2>Location tracking per station</h2>
+          <p className="subtle">
+            {setupPending
+              ? "Run attendance_gps_integrity_v1.sql in Supabase to enable GPS heartbeat tracking."
+              : "GPS heartbeats are recorded only for stations with location tracking turned on. Visible on the Location Integrity dashboard (HR / leadership only)."}
+          </p>
+        </div>
+      </div>
+      {error ? (
+        <p className="subtle">{error}</p>
+      ) : setupPending ? (
+        <p className="subtle">Setup pending — run the GPS integrity migration first.</p>
+      ) : rows.length === 0 ? (
+        <p className="subtle">No active stations found.</p>
+      ) : (
+        <table className="data-table">
+          <thead>
+            <tr>
+              <th>Station</th>
+              <th>Code</th>
+              <th>City</th>
+              <th>Location tracking</th>
+              {canEdit ? <th></th> : null}
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((s) => (
+              <tr key={s.locationId}>
+                <td><strong>{s.stationName ?? s.stationCode}</strong></td>
+                <td>{s.stationCode}</td>
+                <td>{s.city ?? <span className="subtle">—</span>}</td>
+                <td><StatusPill status={s.locationTrackingEnabled ? "active" : "inactive"} /></td>
+                {canEdit ? (
+                  <td>
+                    <form action={saveStationLocationTracking}>
+                      <input type="hidden" name="station_id" value={s.locationId} />
+                      <input type="hidden" name="tracking_enabled" value={s.locationTrackingEnabled ? "false" : "true"} />
+                      <input type="hidden" name="return_path" value="/master/location" />
+                      <SubmitButton className={s.locationTrackingEnabled ? "button secondary" : "button"}>
+                        {s.locationTrackingEnabled ? "Turn off" : "Turn on"}
+                      </SubmitButton>
+                    </form>
+                  </td>
+                ) : null}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </section>
+  );
+}
+
 export const dynamic = "force-dynamic";
 
 type SettingsPageProps = {
@@ -418,6 +487,11 @@ export default async function SettingsPage({ searchParams }: SettingsPageProps) 
           </section>
         </div>
       ) : null}
+
+      <LocationTrackingSettings
+        companyId={companyId}
+        canEdit={pagePermission.canEdit}
+      />
     </AppShell>
   );
 }
