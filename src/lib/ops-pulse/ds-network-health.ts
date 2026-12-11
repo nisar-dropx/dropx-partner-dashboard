@@ -200,7 +200,7 @@ export async function resolveStoreShiftHeadcount(
 
   const stationRes = await supabaseAdmin
     .from("stations")
-    .select("id,station_code,station_name,city,state,model,business_model,is_ho,hide_from_location_list")
+    .select("id,station_code,station_name,city,state,is_ho,hide_from_location_list")
     .eq("company_id", companyId)
     .ilike("station_code", stationCode)
     .limit(1)
