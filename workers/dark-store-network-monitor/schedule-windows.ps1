@@ -80,7 +80,7 @@ $timeTrigger.Repetition.StopAtDurationEnd = $false
 # Trigger B: Automatically start on every Windows logon AND repeat every 5 minutes indefinitely
 $logonTrigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
 $logonTrigger.Delay = "PT1M"
-$logonTrigger.Repetition = $timeTrigger.Repetition.Clone()
+$logonTrigger.Repetition = $timeTrigger.Repetition
 
 Register-ScheduledTask `
   -TaskName $taskName `
