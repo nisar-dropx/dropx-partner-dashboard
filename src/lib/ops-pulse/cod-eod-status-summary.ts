@@ -435,6 +435,16 @@ export function toneForCodEodStation(station: {
   lastEvaluatedAt: string | null;
 }): "attention" | "waiting" | "clear" | "unavailable" {
   if (station.incomplete > 0 || station.missingScc > 0 || (station.rtsPending ?? 0) > 0) return "attention";
+  // Cash-only / empty shells before the first evaluation stay "Not evaluated"
+  // instead of looking like an in-progress EOD day.
+  if (
+    !station.lastEvaluatedAt
+    && !station.cashSubmitted
+    && station.waitingGrace === 0
+    && station.rtsPending == null
+  ) {
+    return "unavailable";
+  }
   if (!station.cashSubmitted || !station.driverCleared || !station.finalSubmitted) return "waiting";
   if (station.waitingGrace > 0) return "waiting";
   if (station.finalSubmitted && station.rtsComplete === true) return "clear";

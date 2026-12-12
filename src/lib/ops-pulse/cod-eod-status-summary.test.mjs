@@ -284,10 +284,12 @@ test("cash overlay prefers saved expected when entries exist; falls back to aler
   assert.equal(withCash.find((row) => row.stationCode === "KLZA")?.totalExpected, 1200);
   assert.equal(withCash.find((row) => row.stationCode === "KLZA")?.cashEntryCount, 0);
 
+  // Amazon expected (1200) wins over lower saved expected (1000) → excess vs Amazon is 50.
   const excess = applyLiveCashOverlays(stations, [
     { location_id: "loc-b", expected_amount: 1000, collected_amount: 1250 },
   ]);
-  assert.equal(excess.find((row) => row.stationCode === "KLZA")?.shortExcess, 250);
+  assert.equal(excess.find((row) => row.stationCode === "KLZA")?.totalExpected, 1200);
+  assert.equal(excess.find((row) => row.stationCode === "KLZA")?.shortExcess, 50);
 
   // Partial cash entry must not understate remaining Amazon expected.
   const partial = applyLiveCashOverlays(stations, [
