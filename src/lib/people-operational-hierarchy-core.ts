@@ -78,10 +78,16 @@ export function peopleOperationalRoleFamily(assignment: PeopleHierarchyAssignmen
   ) return "higher_authority";
   if (
     ["RM", "RH", "ZH", "BH", "NH", "OWNER", "MANAGING_PARTNER"].includes(code) ||
+    ["HOO", "HOPS", "HEAD_OPS", "HEAD_OF_OPS"].includes(code) ||
     hasRoleToken(role, "REGIONAL MANAGER") ||
     hasRoleToken(role, "REGIONAL HEAD") ||
     hasRoleToken(role, "ZONAL HEAD") ||
     hasRoleToken(role, "BUSINESS HEAD") ||
+    hasRoleToken(role, "HEAD OPS") ||
+    hasRoleToken(role, "HEAD OF OPS") ||
+    hasRoleToken(role, "HEAD OF OPERATIONS") ||
+    hasRoleToken(role, "HEAD OPERATIONS") ||
+    hasRoleToken(role, "OPERATIONS HEAD") ||
     hasRoleToken(role, "NATIONAL HEAD") ||
     hasRoleToken(role, "MANAGING PARTNER") ||
     hasRoleToken(role, "OWNER")
@@ -239,7 +245,7 @@ export function resolveStationResponsibilityRoots(
     const ids = currentAssignments.filter((assignment) => {
       const family = peopleOperationalRoleFamily(assignment);
       return assignment.personId === responsibility.personId &&
-        (family === "cluster_manager" || family === "aom");
+        (family === "cluster_manager" || family === "aom" || family === "higher_authority");
     }).map((assignment) => assignment.id);
     roots.set(responsibility.stationId, [...new Set([...(roots.get(responsibility.stationId) ?? []), ...ids])]);
   }
@@ -307,6 +313,10 @@ export function resolvePeopleOperationalHierarchy(
       });
     } else {
       managerRoots.forEach((root) => {
+        if (peopleOperationalRoleFamily(root) === "higher_authority") {
+          addCandidate(authorityCandidates, root, root.id, 0);
+          return;
+        }
         const authority = firstAuthorityAbove(root.id, assignmentById, managerBySubject);
         if (authority) addCandidate(authorityCandidates, authority.assignment, root.id, authority.depth);
       });

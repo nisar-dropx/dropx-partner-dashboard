@@ -52,6 +52,7 @@ export type FixedPayLocation = {
   region?: string | null;
   cluster_manager?: string | null;
   aom?: string | null;
+  available_manager_names?: string[];
 };
 
 /** Fixed/MG rupees only — never fold package pay, fuel, van or Adhoc into this report. */
@@ -69,7 +70,7 @@ export function fixedPayCps(salary: number, shipments: number) {
 }
 
 export function clusterLabelFor(location: FixedPayLocation) {
-  return String(location.cluster_manager || location.aom || "Unassigned").trim() || "Unassigned";
+  return String(location.cluster_manager || location.aom || location.available_manager_names?.join(", ") || "Unassigned").trim() || "Unassigned";
 }
 
 export function projectFixedPayDaStations(

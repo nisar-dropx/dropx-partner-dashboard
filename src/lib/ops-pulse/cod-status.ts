@@ -2,7 +2,7 @@ import type { PickupPolicy } from './cod-pickup';
 import type { CodCmsContact } from './cod-cms-followup';
 import { codRemittanceRows, defaultRemittanceTolerance, remittanceAmountCheck } from './cod-remittance-variance.ts';
 import { reconciliationView } from './cod-reconciliation.ts';
-export type CodStatusLocation = { id: string; code: string; name: string; model: string; region: string; manager: string; managers?: string[]; managerRole?: 'Cluster' | 'AOM' | 'Unmapped'; leads?: {name:string;role:string;phone:string|null}[]; teamUnavailable?:boolean; pickup?: PickupPolicy | null; cmsContact?: CodCmsContact; reconDueTime?: string | null; ageFlagDays?: number | null; maxAgeMinutes?: number | null; pickupBasis?: string | null; remittanceTolerance?: number | null };
+export type CodStatusLocation = { id: string; code: string; name: string; model: string; region: string; manager: string; managers?: string[]; managerRole?: string; leads?: {name:string;role:string;phone:string|null}[]; teamUnavailable?:boolean; pickup?: PickupPolicy | null; cmsContact?: CodCmsContact; reconDueTime?: string | null; ageFlagDays?: number | null; maxAgeMinutes?: number | null; pickupBasis?: string | null; remittanceTolerance?: number | null };
 export type StatusComponent<T> = { state: 'ok' | 'unavailable'; checkedAt: string; data: T | null };
 export type CodRemittance = { id: string; code: string | null; status: string; expectedAmount: number; actualAmount: number; variance: number; createdAt: number | null; updatedAt: number | null; submittedAt: number | null; createdBy: string; submittedBy: string | null };
 export type CodStatusSnapshot = {
@@ -26,12 +26,17 @@ const submittedTime = (r: CodRemittance | null) => r && (timestamp(r.submittedAt
 const isOpen = (r: CodRemittance) => ['CREATED','PENDING_SUBMISSION'].includes(r.status.toUpperCase());
 const unknown = (reason: string): CodCheck => ({tone:'unavailable',label:'Needs verification',reason});
 
-/** People hierarchy is authoritative. Fall back to AOM only when no cluster is mapped. */
-export function codStatusOwner(row: {cluster_manager_names?: string[]; aom_names?: string[]}) {
+/** People hierarchy is authoritative. Fall back to the current available manager when no CLM/AOM is mapped. */
+export function codStatusOwner(row: {cluster_manager_names?: string[]; aom_names?: string[]; available_manager_names?: string[]}) {
   const clusters = (row.cluster_manager_names || []).map(n=>n.trim()).filter(Boolean);
   const aoms = (row.aom_names || []).map(n=>n.trim()).filter(Boolean);
-  const managers = [...new Set(clusters.length ? clusters : aoms)];
-  return {manager:managers.join(', '), managers, managerRole:(clusters.length ? 'Cluster' : aoms.length ? 'AOM' : 'Unmapped') as 'Cluster'|'AOM'|'Unmapped'};
+  const available = (row.available_manager_names || []).map(value => value.trim()).filter(Boolean);
+  const fallback = available.map(value => {
+    const separator = value.indexOf(' · ');
+    return { role: separator > 0 ? value.slice(0, separator) : 'Manager', name: separator > 0 ? value.slice(separator + 3) : value };
+  });
+  const managers = [...new Set(clusters.length ? clusters : aoms.length ? aoms : fallback.map(person => person.name))];
+  return {manager:managers.join(', '), managers, managerRole:clusters.length ? 'Cluster' : aoms.length ? 'AOM' : fallback[0]?.role || 'Unmapped'};
 }
 /** Raw portal records are retained. Earlier creation is a timing comparison,
  * never a claim that an open record has been closed or bank-settled. */

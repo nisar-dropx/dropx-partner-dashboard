@@ -15,9 +15,14 @@ function toggle(values: string[], value: string) {
 }
 
 function clusterManagerNames(location: CodLocationRow) {
-  return location.cluster_manager_names?.length
-    ? location.cluster_manager_names
-    : [location.cluster_manager].filter(Boolean) as string[];
+  if (location.cluster_manager_names?.length) return location.cluster_manager_names;
+  const clusterManager = [location.cluster_manager].filter(Boolean) as string[];
+  if (clusterManager.length) return clusterManager;
+  if (location.aom_names?.length) return location.aom_names.map((name) => `${name} · AOM`);
+  if (location.aom) return [`${location.aom} · AOM`];
+  return location.available_manager_names?.length
+    ? location.available_manager_names
+    : [];
 }
 
 function reportingAuthorityOptions(location: CodLocationRow) {
@@ -133,7 +138,7 @@ export function OpsContextSwitcher({
           </fieldset>
           <MultiFilter label="Region" options={regionOptions} values={regions} onChange={(value) => selectHierarchy(() => { setRegions(value); setAuthorities([]); setManagers([]); })} />
           <MultiFilter label="Reporting authority" options={authorityOptions} values={authorities} emptyText="Not assigned in People" onChange={(value) => selectHierarchy(() => { setAuthorities(value); setManagers([]); })} />
-          <MultiFilter label="Cluster Manager" options={managerOptions} values={managers} emptyText="Not assigned in People" onChange={(value) => selectHierarchy(() => setManagers(value))} />
+          <MultiFilter label="Cluster / AOM / manager" options={managerOptions} values={managers} emptyText="Not assigned in People" onChange={(value) => selectHierarchy(() => setManagers(value))} />
         </div>
         <fieldset className="ops-location-picker">
           <legend>Locations</legend>

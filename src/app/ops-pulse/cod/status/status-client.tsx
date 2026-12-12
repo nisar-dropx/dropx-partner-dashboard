@@ -163,7 +163,7 @@ export function CodStatusClient({ locations }: { locations: CodStatusLocation[] 
     <div className={styles.filters}>
       <input aria-label="Find station" placeholder="Find station…" value={search} onChange={e=>setSearch(e.target.value)} />
       <CompactFilter label="Region" values={region} onChange={setRegion} options={facets.options('region', [...options.regions.map(option),{value:'__unmapped',label:'Region not mapped'}])}/>
-      <CompactFilter label="Cluster / AOM" values={manager} onChange={setManager} options={facets.options('manager', [...options.managers.map(option),{value:'__unmapped',label:'Manager not mapped'}])}/>
+      <CompactFilter label="Cluster / AOM / manager" values={manager} onChange={setManager} options={facets.options('manager', [...options.managers.map(option),{value:'__unmapped',label:'Manager not mapped'}])}/>
       <CompactFilter label="Model" values={model} onChange={setModel} options={facets.options('model', options.models.map(option))}/>
       <CompactFilter label="Overall status" values={filter} onChange={setFilter} options={facets.options('overall', statusOptions)}/>
     </div>
