@@ -5,11 +5,14 @@ import { supabaseAdmin } from "@/lib/supabase-admin";
 import {
   biometricIdVariantsForDiagnostics,
   evaluateLocationTraceDiagnostics,
+  isValidBusinessDate,
   locationTraceDayBounds,
   type DiagnosticPerson,
   type DiagnosticSample,
   type LocationTraceDiagnosticResult
 } from "@/lib/ops-pulse/location-trace-diagnostics";
+
+const MAX_ENROLMENT_LOOKUP_IDS = 30;
 
 export type DiagnosticPersonOption = {
   value: string;
@@ -86,8 +89,9 @@ export async function searchLocationTracePeople(
   }
 
   if (term.length >= 2) {
-    // PostgREST `or=` filters treat `*` as the SQL `%` wildcard.
-    const like = `*${term}*`;
+    // Quote values so spaces in names don't break PostgREST `or=` parsing.
+    // `*` is the PostgREST wildcard for SQL `%`.
+    const like = `"*${term.replace(/"/g, "")}*"`;
     const [empRes, wfRes] = await Promise.all([
       supabaseAdmin
         .from("employees")
@@ -218,7 +222,7 @@ async function resolveEnrolmentIds(companyId: string, person: DiagnosticPerson) 
     }
   }
 
-  return Array.from(ids).filter(Boolean);
+  return Array.from(ids).filter(Boolean).slice(0, MAX_ENROLMENT_LOOKUP_IDS);
 }
 
 export async function loadLocationTraceDiagnostics(params: {
@@ -247,13 +251,33 @@ export async function loadLocationTraceDiagnostics(params: {
     };
   }
 
+  const businessDate = String(params.businessDate ?? "").trim();
+  if (!isValidBusinessDate(businessDate)) {
+    return {
+      person: null,
+      error: "Business date must be YYYY-MM-DD.",
+      result: evaluateLocationTraceDiagnostics({
+        businessDate,
+        includeWithoutPunch: params.includeWithoutPunch,
+        featureEnabled: params.featureEnabled,
+        companyOutsideTrackingEnabled: true,
+        person: null,
+        stationTrackingEnabled: null,
+        enrolmentIds: [],
+        punchTimes: [],
+        samples: [],
+        openOutsideFlagCount: 0
+      })
+    };
+  }
+
   const person = params.personKey ? await loadPerson(params.companyId, params.personKey) : null;
   if (!person) {
     return {
       person: null,
       error: params.personKey ? "Person not found in this company." : null,
       result: evaluateLocationTraceDiagnostics({
-        businessDate: params.businessDate,
+        businessDate,
         includeWithoutPunch: params.includeWithoutPunch,
         featureEnabled: params.featureEnabled,
         companyOutsideTrackingEnabled: true,
@@ -282,7 +306,7 @@ export async function loadLocationTraceDiagnostics(params: {
     : null;
 
   const enrolmentIds = await resolveEnrolmentIds(params.companyId, person);
-  const bounds = locationTraceDayBounds(params.businessDate);
+  const bounds = locationTraceDayBounds(businessDate);
 
   let punchTimes: string[] = [];
   if (enrolmentIds.length) {
@@ -290,14 +314,14 @@ export async function loadLocationTraceDiagnostics(params: {
       .from("attendance_punches")
       .select("punch_time, enrolment_id")
       .eq("company_id", params.companyId)
-      .eq("punch_date", params.businessDate)
+      .eq("punch_date", businessDate)
       .in("enrolment_id", enrolmentIds)
       .order("punch_time", { ascending: true })
       .limit(50);
     if (!punchesRes.error) {
       punchTimes = (punchesRes.data ?? [])
         .map((row) => String(row.punch_time ?? "").trim())
-        .filter(Boolean);
+        .filter((value) => value && Number.isFinite(Date.parse(value)));
     }
   }
 
@@ -349,7 +373,7 @@ export async function loadLocationTraceDiagnostics(params: {
       .from("attendance_integrity_flags")
       .select("id", { count: "exact", head: true })
       .eq("company_id", params.companyId)
-      .eq("punch_date", params.businessDate)
+      .eq("punch_date", businessDate)
       .in("flag_type", ["outside_geofence_gt_2h", "outside_geofence_punch", "outside_station_over_limit"])
       .in("status", ["open", "pending"]);
     if (enrolmentIds.length) {
@@ -358,11 +382,11 @@ export async function loadLocationTraceDiagnostics(params: {
       flagQuery = flagQuery.eq("profile_id", person.profileId);
     }
     const flagsRes = await flagQuery;
-    openOutsideFlagCount = Number(flagsRes.count ?? 0);
+    if (!flagsRes.error) openOutsideFlagCount = Number(flagsRes.count ?? 0);
   }
 
   const result = evaluateLocationTraceDiagnostics({
-    businessDate: params.businessDate,
+    businessDate,
     includeWithoutPunch: params.includeWithoutPunch,
     featureEnabled: params.featureEnabled,
     companyOutsideTrackingEnabled,

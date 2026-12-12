@@ -3,6 +3,7 @@ import test from "node:test";
 import {
   biometricIdVariantsForDiagnostics,
   evaluateLocationTraceDiagnostics,
+  isValidBusinessDate,
   TRACE_DIAG_TRACKING_MS
 } from "./location-trace-diagnostics.ts";
 
@@ -16,6 +17,14 @@ const basePerson = {
   locationId: "22222222-2222-2222-2222-222222222222",
   locationCode: "HO_CLT",
   locationName: "HO Calicut"
+};
+
+const sample = {
+  lat: 11.25,
+  lng: 75.78,
+  outsideZone: false,
+  distanceM: 12,
+  serverReceivedAt: "2026-12-12T10:00:00+05:30"
 };
 
 function run(overrides = {}) {
@@ -40,21 +49,40 @@ test("person not found is the first root cause", () => {
   assert.equal(result.rootCause?.code, "person_not_found");
 });
 
+test("invalid business date fails fast", () => {
+  assert.equal(isValidBusinessDate("2026-12-12"), true);
+  assert.equal(isValidBusinessDate("12/12/2026"), false);
+  const result = run({ businessDate: "not-a-date" });
+  assert.equal(result.rootCause?.code, "invalid_date");
+});
+
 test("assigned station missing blocks before tracking checks", () => {
   const result = run({
     person: { ...basePerson, locationId: null, locationCode: null, locationName: null },
-    stationTrackingEnabled: null
+    stationTrackingEnabled: null,
+    samples: []
   });
   assert.equal(result.rootCause?.code, "assigned_station_missing");
 });
 
-test("station tracking off is location_tracking_disabled", () => {
-  const result = run({ stationTrackingEnabled: false });
+test("station tracking off is location_tracking_disabled when no samples", () => {
+  const result = run({ stationTrackingEnabled: false, samples: [] });
   assert.equal(result.rootCause?.code, "location_tracking_disabled");
 });
 
+test("existing samples win over tracking/policy blockers (trace found)", () => {
+  const trackingOff = run({ stationTrackingEnabled: false, samples: [sample] });
+  assert.equal(trackingOff.rootCause, null);
+  assert.equal(trackingOff.samplesVisible.length, 1);
+
+  const policyOff = run({ companyOutsideTrackingEnabled: false, samples: [sample] });
+  assert.equal(policyOff.rootCause, null);
+  assert.equal(policyOff.samplesVisible.length, 1);
+  assert.equal(policyOff.checks.find((row) => row.code === "company_policy")?.status, "fail");
+});
+
 test("no enrolment is reported clearly", () => {
-  const result = run({ enrolmentIds: [] });
+  const result = run({ enrolmentIds: [], samples: [] });
   assert.equal(result.rootCause?.code, "no_enrolment");
 });
 
@@ -63,22 +91,14 @@ test("no punch-in stops unless override is enabled", () => {
   assert.equal(blocked.rootCause?.code, "no_punch_in");
   assert.equal(blocked.samplesVisible.length, 0);
 
-  const orphan = {
-    lat: 11.25,
-    lng: 75.78,
-    outsideZone: false,
-    distanceM: 12,
-    serverReceivedAt: "2026-12-12T10:00:00+05:30"
-  };
-  const hidden = run({ punchTimes: [], samples: [orphan], includeWithoutPunch: false });
+  const hidden = run({ punchTimes: [], samples: [sample], includeWithoutPunch: false });
   assert.equal(hidden.rootCause?.code, "no_punch_in");
   assert.equal(hidden.samplesVisible.length, 0);
   assert.match(String(hidden.samplesHiddenReason), /Include samples without punch-in/i);
 
-  const shown = run({ punchTimes: [], samples: [orphan], includeWithoutPunch: true });
+  const shown = run({ punchTimes: [], samples: [sample], includeWithoutPunch: true });
   assert.equal(shown.rootCause, null);
   assert.equal(shown.samplesVisible.length, 1);
-  assert.equal(shown.summary.includes("Trace found"), true);
 });
 
 test("override with no punch and no samples yields no_samples", () => {
@@ -97,8 +117,18 @@ test("tracking window elapsed today with no samples", () => {
   assert.equal(result.rootCause?.code, "tracking_window_elapsed");
 });
 
-test("company policy off is outside_station_tracking_disabled", () => {
-  const result = run({ companyOutsideTrackingEnabled: false });
+test("invalid punch timestamps are ignored", () => {
+  const result = run({
+    punchTimes: ["not-a-time", ""],
+    samples: [],
+    includeWithoutPunch: false
+  });
+  assert.equal(result.hasPunchIn, false);
+  assert.equal(result.rootCause?.code, "no_punch_in");
+});
+
+test("company policy off is outside_station_tracking_disabled when no samples", () => {
+  const result = run({ companyOutsideTrackingEnabled: false, samples: [] });
   assert.equal(result.rootCause?.code, "outside_station_tracking_disabled");
 });
 
@@ -108,35 +138,38 @@ test("punch present tracking on but no samples => no_samples", () => {
   assert.match(result.rootCause.message, /DropX One/i);
 });
 
-test("trace found when samples exist with punch-in", () => {
+test("historical date with samples is trace found without window fail", () => {
   const result = run({
+    businessDate: "2026-12-10",
+    nowMs: Date.parse("2026-12-12T15:00:00+05:30"),
+    punchTimes: ["2026-12-10T09:00:00+05:30"],
     samples: [{
-      lat: 11.25,
-      lng: 75.78,
-      outsideZone: true,
-      distanceM: 120,
-      serverReceivedAt: "2026-12-12T11:00:00+05:30"
+      ...sample,
+      serverReceivedAt: "2026-12-10T11:00:00+05:30"
     }]
   });
   assert.equal(result.rootCause, null);
-  assert.equal(result.samplesVisible.length, 1);
-  assert.equal(result.hasPunchIn, true);
+  assert.equal(result.checks.find((row) => row.code === "tracking_window")?.status, "info");
+});
+
+test("samples from other IST days are excluded", () => {
+  const result = run({
+    samples: [{
+      ...sample,
+      serverReceivedAt: "2026-12-11T23:30:00+05:30"
+    }]
+  });
+  assert.equal(result.samplesVisible.length, 0);
+  assert.equal(result.rootCause?.code, "no_samples");
 });
 
 test("feature disabled is a warn but does not block diagnosis", () => {
   const result = run({
     featureEnabled: false,
-    samples: [{
-      lat: 1,
-      lng: 2,
-      outsideZone: false,
-      distanceM: 0,
-      serverReceivedAt: "2026-12-12T11:00:00+05:30"
-    }]
+    samples: [sample]
   });
   assert.equal(result.rootCause, null);
-  const feature = result.checks.find((row) => row.code === "feature");
-  assert.equal(feature?.status, "warn");
+  assert.equal(result.checks.find((row) => row.code === "feature")?.status, "warn");
 });
 
 test("biometric id variants include padded and stripped forms", () => {

@@ -16,6 +16,7 @@ import {
   loadLocationTraceDiagnostics,
   searchLocationTracePeople
 } from "@/lib/ops-pulse/location-trace-diagnostics-load";
+import { isValidBusinessDate } from "@/lib/ops-pulse/location-trace-diagnostics";
 
 export const dynamic = "force-dynamic";
 
@@ -181,7 +182,8 @@ export default async function LocationIntegrityPage({
   }
 
   const canEdit = hasPermission(authorization, "location_integrity", "edit");
-  const selectedDate = searchParams?.date || todayIST();
+  const rawDate = String(searchParams?.date ?? "").trim();
+  const selectedDate = isValidBusinessDate(rawDate) ? rawDate : todayIST();
   const selectedStation = searchParams?.station || "";
   const diagPersonKey = String(searchParams?.diag_person ?? "").trim();
   const diagQuery = String(searchParams?.diag_q ?? "").trim();
