@@ -49,6 +49,11 @@ export type CodEodStationSummary = {
   driverCheckStatus: string | null;
   depositCheckStatus: string | null;
   lastEvaluatedAt: string | null;
+  /** Live COD money — filled by applyLiveCashOverlays (defaults 0 until overlaid). */
+  totalExpected: number;
+  totalCollected: number;
+  shortExcess: number;
+  cashEntryCount: number;
   drivers: Array<{
     driverId: string;
     driverName: string | null;
@@ -63,6 +68,47 @@ export type CodEodStationSummary = {
     cashSheetPending: boolean;
   }>;
 };
+
+export type CodEodCashEntryRow = {
+  location_id: string;
+  station_code?: string | null;
+  expected_amount?: number | string | null;
+  collected_amount?: number | string | null;
+};
+
+export type CodEodNetworkTotals = {
+  totalExpected: number;
+  totalCollected: number;
+  shortExcess: number;
+  incomplete: number;
+  missingScc: number;
+  waitingGrace: number;
+  driverValidationPending: number;
+  depositSummaryPending: number;
+  rtsPending: number;
+  certificates: number;
+  cashEntryCount: number;
+  stationCount: number;
+};
+
+function roundMoney(value: number) {
+  return Number((Number(value) || 0).toFixed(2));
+}
+
+function alertStateExpected(station: CodEodStationSummary) {
+  return roundMoney(station.drivers.reduce((sum, row) => sum + (Number(row.expectedAmount) || 0), 0));
+}
+
+function emptyMoneyFields(station: CodEodStationSummary): CodEodStationSummary {
+  const expected = alertStateExpected(station);
+  return {
+    ...station,
+    totalExpected: expected,
+    totalCollected: 0,
+    shortExcess: roundMoney(0 - expected),
+    cashEntryCount: 0,
+  };
+}
 
 function opsPulseLabel(status: string | null | undefined) {
   const value = String(status ?? "").trim();
@@ -145,6 +191,10 @@ export function summarizeCodEodAlertState(rows: CodEodAlertStateRow[], nowMs = D
       };
     });
 
+    const driversExpected = roundMoney(
+      drivers.reduce((sum, row) => sum + (Number(row.expectedAmount) || 0), 0),
+    );
+
     return {
       locationId: acc.locationId,
       stationCode: acc.stationCode,
@@ -169,6 +219,11 @@ export function summarizeCodEodAlertState(rows: CodEodAlertStateRow[], nowMs = D
       lastEvaluatedAt: stationRow?.last_evaluated_at
         ?? acc.drivers.map((row) => row.last_evaluated_at).filter(Boolean).sort().at(-1)
         ?? null,
+      // Default to Amazon alert-state expected until applyLiveCashOverlays runs.
+      totalExpected: driversExpected,
+      totalCollected: 0,
+      shortExcess: roundMoney(0 - driversExpected),
+      cashEntryCount: 0,
       drivers,
     };
   }).sort((a, b) => a.stationCode.localeCompare(b.stationCode));
@@ -226,6 +281,76 @@ export function applyLiveDayClosureOverlays(
       depositSummaryPending: cashSubmitted && driverCleared && !finalSubmitted,
     };
   });
+}
+
+/**
+ * Overlay saved executive-reconciliation cash onto station summaries.
+ * Prefer saved expected when the station has cash entries; otherwise keep
+ * Amazon alert-state DA expected. Collected always comes from saved rows.
+ */
+export function applyLiveCashOverlays(
+  stations: CodEodStationSummary[],
+  cashRows: CodEodCashEntryRow[],
+): CodEodStationSummary[] {
+  if (!stations.length) return stations;
+
+  type Acc = { expected: number; collected: number; count: number };
+  const byLocation = new Map<string, Acc>();
+  for (const row of cashRows) {
+    const locationId = String(row.location_id ?? "").trim();
+    if (!locationId) continue;
+    const current = byLocation.get(locationId) ?? { expected: 0, collected: 0, count: 0 };
+    current.expected += Number(row.expected_amount) || 0;
+    current.collected += Number(row.collected_amount) || 0;
+    current.count += 1;
+    byLocation.set(locationId, current);
+  }
+
+  return stations.map((station) => {
+    const cash = byLocation.get(station.locationId);
+    if (!cash || cash.count === 0) return emptyMoneyFields(station);
+    const totalExpected = roundMoney(cash.expected);
+    const totalCollected = roundMoney(cash.collected);
+    return {
+      ...station,
+      totalExpected,
+      totalCollected,
+      shortExcess: roundMoney(totalCollected - totalExpected),
+      cashEntryCount: cash.count,
+    };
+  });
+}
+
+type CodEodTotalsInput = {
+  totalExpected?: number | null;
+  totalCollected?: number | null;
+  shortExcess?: number | null;
+  incomplete?: number | null;
+  missingScc?: number | null;
+  waitingGrace?: number | null;
+  driverValidationPending?: boolean | null;
+  depositSummaryPending?: boolean | null;
+  rtsPending?: number | null;
+  certificateSent?: boolean | null;
+  cashEntryCount?: number | null;
+};
+
+/** Network money + stage totals for the permission-scoped station list only. */
+export function summarizeCodEodNetworkTotals(stations: CodEodTotalsInput[]): CodEodNetworkTotals {
+  return {
+    totalExpected: roundMoney(stations.reduce((sum, row) => sum + (Number(row.totalExpected) || 0), 0)),
+    totalCollected: roundMoney(stations.reduce((sum, row) => sum + (Number(row.totalCollected) || 0), 0)),
+    shortExcess: roundMoney(stations.reduce((sum, row) => sum + (Number(row.shortExcess) || 0), 0)),
+    incomplete: stations.reduce((sum, row) => sum + (Number(row.incomplete) || 0), 0),
+    missingScc: stations.reduce((sum, row) => sum + (Number(row.missingScc) || 0), 0),
+    waitingGrace: stations.reduce((sum, row) => sum + (Number(row.waitingGrace) || 0), 0),
+    driverValidationPending: stations.filter((row) => row.driverValidationPending).length,
+    depositSummaryPending: stations.filter((row) => row.depositSummaryPending).length,
+    rtsPending: stations.reduce((sum, row) => sum + (row.rtsPending ?? 0), 0),
+    certificates: stations.filter((row) => row.certificateSent).length,
+    cashEntryCount: stations.reduce((sum, row) => sum + (Number(row.cashEntryCount) || 0), 0),
+    stationCount: stations.length,
+  };
 }
 
 export function toneForCodEodStation(station: {

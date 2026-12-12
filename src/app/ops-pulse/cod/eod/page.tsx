@@ -15,7 +15,7 @@ export default async function CodEodPage() {
         <PageHead
           eyebrow="Operations · COD"
           title="EOD cash · RTS"
-          subtitle="Cash sheet → driver validation → deposit & summary, plus SCC misses, BoardRTS, and the EOD cash certificate. Click a station for DA detail."
+          subtitle="Live expected, collected, and short/excess by station — open a station for DA detail."
         />
         <CodSectionTabs active="eod" />
         <CodEodClient locationIds={locations.map((row) => row.id)} />

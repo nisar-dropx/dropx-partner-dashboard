@@ -1,8 +1,14 @@
 'use client';
+
+import Link from 'next/link';
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { ChevronRight, Search } from 'lucide-react';
 import { facetRows } from '@/lib/dependent-filters';
-import { CompactFilter } from '../status/compact-filter';
-import { toneForCodEodStation } from '@/lib/ops-pulse/cod-eod-status-summary';
+import {
+  summarizeCodEodNetworkTotals,
+  toneForCodEodStation,
+  type CodEodNetworkTotals,
+} from '@/lib/ops-pulse/cod-eod-status-summary';
 import styles from './eod.module.css';
 
 type DriverEod = {
@@ -18,7 +24,7 @@ type DriverEod = {
   cashSheetPending?: boolean;
 };
 
-type StationEod = {
+export type StationEod = {
   locationId: string;
   stationCode: string;
   incomplete: number;
@@ -40,10 +46,17 @@ type StationEod = {
   driverCheckStatus?: string | null;
   depositCheckStatus?: string | null;
   lastEvaluatedAt: string | null;
+  totalExpected?: number;
+  totalCollected?: number;
+  shortExcess?: number;
+  cashEntryCount?: number;
   drivers?: DriverEod[];
 };
 
 type ToneFilter = 'attention' | 'waiting' | 'clear' | 'unavailable';
+type SortKey = 'shortExcess' | 'totalExpected' | 'incomplete' | 'rtsPending' | 'stationCode';
+
+const PAGE_SIZE = 12;
 
 const toneLabel: Record<ToneFilter, string> = {
   attention: 'Needs action',
@@ -52,11 +65,23 @@ const toneLabel: Record<ToneFilter, string> = {
   unavailable: 'Not evaluated',
 };
 
-function money(n: number) {
-  return `₹${Number(n || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+export function money(n: number) {
+  return `₹${Number(n || 0).toLocaleString('en-IN', { minimumFractionDigits: 0, maximumFractionDigits: 0 })}`;
 }
 
-function clock(value: string | null | undefined) {
+export function moneyClass(n: number) {
+  if (n < -0.009) return styles.bad;
+  if (n > 0.009) return styles.warn;
+  return styles.good;
+}
+
+export function shortExcessLabel(n: number) {
+  if (n < -0.009) return `Short ${money(Math.abs(n))}`;
+  if (n > 0.009) return `Excess ${money(n)}`;
+  return money(0);
+}
+
+export function clock(value: string | null | undefined) {
   if (!value) return '—';
   const ms = Date.parse(value);
   if (!Number.isFinite(ms)) return '—';
@@ -70,24 +95,23 @@ function clock(value: string | null | undefined) {
   });
 }
 
-function cashSheetLabel(station: StationEod) {
+export function cashSheetLabel(station: StationEod) {
   if (station.cashSubmitted) return 'Submitted';
   if (station.incomplete > 0) return 'Pending';
   if (station.waitingGrace > 0) return 'In grace';
   return 'Open';
 }
 
-function driverValidationLabel(station: StationEod) {
+export function driverValidationLabel(station: StationEod) {
   if (!station.cashSubmitted) return 'Locked';
   if (station.driverCleared) return station.driverCheckStatus || 'Cleared';
   return station.driverCheckStatus || 'Pending';
 }
 
-function depositSummaryLabel(station: StationEod) {
+export function depositSummaryLabel(station: StationEod) {
   if (!station.cashSubmitted) return 'Locked';
   if (!station.driverCleared) return 'Locked';
   if (station.finalSubmitted) return 'Final submitted';
-  // Deposit gate can be Passed while final submit is still open — match depositSummaryPending KPI.
   if (station.depositSummaryPending) {
     const deposit = String(station.depositCheckStatus || '').trim();
     if (deposit === 'Passed' || deposit === 'Exception approved') return 'Awaiting final';
@@ -96,14 +120,20 @@ function depositSummaryLabel(station: StationEod) {
   return station.depositCheckStatus || 'Pending';
 }
 
+function emptyTotals(): CodEodNetworkTotals {
+  return summarizeCodEodNetworkTotals([]);
+}
+
 export function CodEodClient({ locationIds }: { locationIds: string[] }) {
   const [stations, setStations] = useState<StationEod[]>([]);
+  const [totals, setTotals] = useState<CodEodNetworkTotals>(emptyTotals);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const [running, setRunning] = useState(false);
+  const [query, setQuery] = useState('');
   const [tone, setTone] = useState<string[]>([]);
-  const [codes, setCodes] = useState<string[]>([]);
-  const [openId, setOpenId] = useState<string | null>(null);
+  const [sortKey, setSortKey] = useState<SortKey>('shortExcess');
+  const [page, setPage] = useState(1);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -114,6 +144,9 @@ export function CodEodClient({ locationIds }: { locationIds: string[] }) {
       if (!response.ok) throw new Error(body.error || 'EOD status unavailable');
       const rows = (body.stations as StationEod[]).filter((row) => locationIds.includes(row.locationId));
       setStations(rows);
+      // Always recompute from the permission-filtered rows so location-scoped
+      // viewers never inherit a broader network total from the API payload.
+      setTotals(summarizeCodEodNetworkTotals(rows));
     } catch (e) {
       setError(e instanceof Error ? e.message : 'EOD status unavailable');
     } finally {
@@ -138,111 +171,233 @@ export function CodEodClient({ locationIds }: { locationIds: string[] }) {
 
   useEffect(() => { void load(); }, [load]);
 
-  const facets = useMemo(() => facetRows(stations.map((station) => ({
-    station,
-    tone: toneForCodEodStation(station),
-  })), {
-    station: { selected: codes, values: (row) => row.station.stationCode },
-    tone: { selected: tone, values: (row) => row.tone },
-  }), [stations, codes, tone]);
+  const ranked = useMemo(
+    () => stations.map((station) => ({
+      ...station,
+      tone: toneForCodEodStation(station),
+      totalExpected: Number(station.totalExpected) || 0,
+      totalCollected: Number(station.totalCollected) || 0,
+      shortExcess: Number(station.shortExcess) || 0,
+      rtsPending: station.rtsPending ?? 0,
+    })),
+    [stations],
+  );
 
-  const visible = stations
-    .filter((station) => (!codes.length || codes.includes(station.stationCode)) && (!tone.length || tone.includes(toneForCodEodStation(station))))
-    .sort((a, b) => a.stationCode.localeCompare(b.stationCode));
+  const facets = useMemo(() => facetRows(
+    ranked.map((station) => ({ station, tone: station.tone })),
+    {
+      tone: {
+        selected: tone,
+        values: (row) => row.tone,
+      },
+    },
+  ), [ranked, tone]);
 
-  const openStation = visible.find((station) => station.locationId === openId) || null;
+  const toneOptions = useMemo(() => {
+    const available = new Set(facets.options('tone', (Object.keys(toneLabel) as ToneFilter[]).map((value) => ({
+      value,
+      label: toneLabel[value],
+    }))).map((option) => option.value));
+    return (Object.keys(toneLabel) as ToneFilter[])
+      .filter((value) => available.has(value) || tone.includes(value))
+      .map((value) => ({ value, label: toneLabel[value] }));
+  }, [facets, tone]);
 
-  const totals = {
-    incomplete: stations.reduce((n, s) => n + s.incomplete, 0),
-    missingScc: stations.reduce((n, s) => n + s.missingScc, 0),
-    waitingGrace: stations.reduce((n, s) => n + s.waitingGrace, 0),
-    driverValidationPending: stations.filter((s) => s.driverValidationPending).length,
-    depositSummaryPending: stations.filter((s) => s.depositSummaryPending).length,
-    rtsPending: stations.reduce((n, s) => n + (s.rtsPending ?? 0), 0),
-    certificates: stations.filter((s) => s.certificateSent).length,
-  };
+  const filtered = useMemo(() => {
+    const term = query.trim().toLowerCase();
+    let rows = ranked;
+    if (term) {
+      rows = rows.filter((row) => row.stationCode.toLowerCase().includes(term));
+    }
+    if (tone.length) {
+      rows = rows.filter((row) => tone.includes(row.tone));
+    }
+    rows = [...rows].sort((a, b) => {
+      if (sortKey === 'stationCode') return a.stationCode.localeCompare(b.stationCode);
+      if (sortKey === 'shortExcess') {
+        const byAbs = Math.abs(b.shortExcess) - Math.abs(a.shortExcess);
+        return byAbs || a.stationCode.localeCompare(b.stationCode);
+      }
+      if (sortKey === 'totalExpected') {
+        const diff = b.totalExpected - a.totalExpected;
+        return diff || a.stationCode.localeCompare(b.stationCode);
+      }
+      if (sortKey === 'incomplete') {
+        const diff = b.incomplete - a.incomplete;
+        return diff || a.stationCode.localeCompare(b.stationCode);
+      }
+      const diff = Number(b.rtsPending ?? 0) - Number(a.rtsPending ?? 0);
+      return diff || a.stationCode.localeCompare(b.stationCode);
+    });
+    return rows;
+  }, [ranked, query, tone, sortKey]);
+
+  const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
+  const safePage = Math.min(page, totalPages);
+  const pageRows = filtered.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE);
+
+  useEffect(() => {
+    setPage(1);
+  }, [query, tone, sortKey]);
+
+  const visibleTotals = useMemo(
+    () => summarizeCodEodNetworkTotals(filtered),
+    [filtered],
+  );
+
+  // Prefer filtered money when search/status narrow the list; otherwise network totals.
+  const moneyTotals = query.trim() || tone.length ? visibleTotals : totals;
 
   return (
     <div className={styles.root}>
       <div className={styles.toolbar}>
         <div>
-          <strong>Today’s EOD cash · RTS</strong>
-          <small>
-            Cash sheet (route close + 1h) → driver validation (+30m) → deposit & summary (+30m) → BoardRTS · certificate at DA close.
-            Pending KPIs move with each completed step. WhatsApp alerts route to each station’s war room.
-          </small>
+          <strong>Live COD · EOD</strong>
+          <small>Expected, collected, and short/excess for your stations. Open a station for DA detail.</small>
         </div>
-        <div style={{ display: 'flex', gap: 8 }}>
+        <div className={styles.toolbarActions}>
           <button type="button" className={styles.refresh} disabled={running || loading} onClick={() => void runNow()}>
             {running ? 'Evaluating…' : 'Run evaluation'}
           </button>
-          <button type="button" className={styles.refresh} disabled={loading || running} onClick={() => void load()}>
+          <button type="button" className={styles.secondary} disabled={loading || running} onClick={() => void load()}>
             {loading ? 'Refreshing…' : 'Refresh'}
           </button>
         </div>
       </div>
-      <div className={styles.kpis} aria-label="EOD totals">
-        <article><span>Cash sheet pending</span><strong className={totals.incomplete ? styles.bad : styles.good}>{totals.incomplete}</strong></article>
-        <article><span>Missing on SCC</span><strong className={totals.missingScc ? styles.bad : styles.good}>{totals.missingScc}</strong></article>
-        <article><span>In 1h grace</span><strong className={styles.active}>{totals.waitingGrace}</strong></article>
-        <article><span>Driver validation pending</span><strong className={totals.driverValidationPending ? styles.warn : styles.good}>{totals.driverValidationPending}</strong></article>
-        <article><span>Deposit & summary pending</span><strong className={totals.depositSummaryPending ? styles.warn : styles.good}>{totals.depositSummaryPending}</strong></article>
-        <article><span>RTS pending</span><strong className={totals.rtsPending ? styles.warn : styles.good}>{totals.rtsPending}</strong></article>
-        <article><span>Certificates sent</span><strong className={styles.neutral}>{totals.certificates}</strong></article>
+
+      <div className={styles.moneyKpis} aria-label="Live COD totals">
+        <article>
+          <span>Total expected</span>
+          <strong>{money(moneyTotals.totalExpected)}</strong>
+          <small>{moneyTotals.stationCount} station{moneyTotals.stationCount === 1 ? '' : 's'}</small>
+        </article>
+        <article>
+          <span>Total collected</span>
+          <strong>{money(moneyTotals.totalCollected)}</strong>
+          <small>{moneyTotals.cashEntryCount} cash entr{moneyTotals.cashEntryCount === 1 ? 'y' : 'ies'}</small>
+        </article>
+        <article>
+          <span>Short / excess</span>
+          <strong className={moneyClass(moneyTotals.shortExcess)}>{shortExcessLabel(moneyTotals.shortExcess)}</strong>
+          <small>Collected − expected</small>
+        </article>
       </div>
+
+      <div className={styles.stageKpis} aria-label="EOD stage totals">
+        <article><span>Cash sheet pending</span><strong className={moneyTotals.incomplete ? styles.bad : styles.good}>{moneyTotals.incomplete}</strong></article>
+        <article><span>Driver validation</span><strong className={moneyTotals.driverValidationPending ? styles.warn : styles.good}>{moneyTotals.driverValidationPending}</strong></article>
+        <article><span>Deposit & summary</span><strong className={moneyTotals.depositSummaryPending ? styles.warn : styles.good}>{moneyTotals.depositSummaryPending}</strong></article>
+        <article><span>RTS pending</span><strong className={moneyTotals.rtsPending ? styles.warn : styles.good}>{moneyTotals.rtsPending}</strong></article>
+      </div>
+
       <div className={styles.filters}>
-        <CompactFilter label="Stations" values={codes} onChange={setCodes} options={facets.options('station', stations.map((s) => ({ value: s.stationCode, label: s.stationCode })))} />
-        <CompactFilter label="Status" values={tone} onChange={setTone} options={facets.options('tone', (Object.keys(toneLabel) as ToneFilter[]).map((value) => ({ value, label: toneLabel[value] })))} />
+        <label className={styles.search}>
+          <Search size={16} aria-hidden />
+          <input
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            placeholder="Search station…"
+            aria-label="Search station"
+          />
+        </label>
+        <div className={styles.toneChips} role="group" aria-label="Status">
+          {(Object.keys(toneLabel) as ToneFilter[]).map((value) => {
+            const active = tone.includes(value);
+            const available = toneOptions.some((option) => option.value === value);
+            return (
+              <button
+                key={value}
+                type="button"
+                className={`${styles.chip} ${active ? styles.chipActive : ''}`}
+                disabled={!available && !active}
+                onClick={() => {
+                  setTone((current) => (
+                    current.includes(value)
+                      ? current.filter((item) => item !== value)
+                      : [...current, value]
+                  ));
+                }}
+              >
+                {toneLabel[value]}
+              </button>
+            );
+          })}
+          {tone.length ? (
+            <button type="button" className={styles.chipClear} onClick={() => setTone([])}>Clear</button>
+          ) : null}
+        </div>
+        <label>
+          Sort
+          <select
+            value={sortKey}
+            onChange={(event) => setSortKey(event.target.value as SortKey)}
+            aria-label="Sort stations"
+          >
+            <option value="shortExcess">Short / excess</option>
+            <option value="totalExpected">Expected</option>
+            <option value="incomplete">Cash sheet pending</option>
+            <option value="rtsPending">RTS pending</option>
+            <option value="stationCode">Station</option>
+          </select>
+        </label>
+        <span className={styles.filterMeta}>
+          <strong>{filtered.length}</strong> of {stations.length} stations
+        </span>
       </div>
+
       {error && <p className={styles.error} role="alert">{error}</p>}
       {!error && !stations.length && !loading && (
-        <p className={styles.note}>No EOD evaluations yet for today. Click <strong>Run evaluation</strong> above or wait for the next 15-minute cron run.</p>
+        <p className={styles.note}>
+          No EOD evaluations yet for today. Click <strong>Run evaluation</strong> or wait for the next 15-minute cron run.
+        </p>
       )}
-      {!!visible.length && (
+
+      {!!pageRows.length && (
         <div className={styles.tableWrap}>
           <table className={styles.table}>
             <thead>
               <tr>
                 <th>Station</th>
                 <th>Status</th>
+                <th>Expected</th>
+                <th>Collected</th>
+                <th>Short / excess</th>
                 <th>Cash sheet</th>
                 <th>Driver validation</th>
-                <th>Deposit & summary</th>
+                <th>Deposit</th>
                 <th>Incomplete</th>
-                <th>SCC miss</th>
                 <th>RTS</th>
-                <th>Certificate</th>
+                <th aria-label="Open" />
               </tr>
             </thead>
             <tbody>
-              {visible.map((station) => {
-                const status = toneForCodEodStation(station);
-                const selected = openId === station.locationId;
+              {pageRows.map((station) => {
+                const status = station.tone;
                 return (
-                  <tr
-                    key={station.locationId}
-                    className={selected ? styles.selectedRow : undefined}
-                    onClick={() => setOpenId(selected ? null : station.locationId)}
-                    onKeyDown={(event) => {
-                      if (event.key === 'Enter' || event.key === ' ') {
-                        event.preventDefault();
-                        setOpenId(selected ? null : station.locationId);
-                      }
-                    }}
-                    tabIndex={0}
-                    role="button"
-                    aria-expanded={selected}
-                    aria-label={`${station.stationCode} EOD details`}
-                  >
-                    <td><strong>{station.stationCode}</strong></td>
-                    <td><span className={status === 'attention' ? styles.bad : status === 'waiting' ? styles.warn : status === 'clear' ? styles.good : styles.neutral}>{toneLabel[status]}</span></td>
+                  <tr key={station.locationId}>
+                    <td>
+                      <Link className={styles.stationLink} href={`/cod/eod/${encodeURIComponent(station.stationCode)}`}>
+                        <strong>{station.stationCode}</strong>
+                      </Link>
+                    </td>
+                    <td>
+                      <span className={status === 'attention' ? styles.bad : status === 'waiting' ? styles.warn : status === 'clear' ? styles.good : styles.neutral}>
+                        {toneLabel[status]}
+                      </span>
+                    </td>
+                    <td>{money(station.totalExpected)}</td>
+                    <td>{money(station.totalCollected)}</td>
+                    <td><span className={moneyClass(station.shortExcess)}>{shortExcessLabel(station.shortExcess)}</span></td>
                     <td>{cashSheetLabel(station)}</td>
                     <td>{driverValidationLabel(station)}</td>
                     <td>{depositSummaryLabel(station)}</td>
                     <td>{station.incomplete}</td>
-                    <td>{station.missingScc}</td>
                     <td>{station.rtsComplete === true ? 'Clear' : station.rtsPending == null ? '—' : `${station.rtsPending} pending`}</td>
-                    <td>{station.certificateSent ? 'Sent' : '—'}</td>
+                    <td>
+                      <Link className={styles.rowOpen} href={`/cod/eod/${encodeURIComponent(station.stationCode)}`} aria-label={`Open ${station.stationCode}`}>
+                        <ChevronRight size={16} aria-hidden />
+                      </Link>
+                    </td>
                   </tr>
                 );
               })}
@@ -251,63 +406,19 @@ export function CodEodClient({ locationIds }: { locationIds: string[] }) {
         </div>
       )}
 
-      {openStation && (
-        <section className={styles.detail} aria-label={`${openStation.stationCode} detail`}>
-          <div className={styles.detailHead}>
-            <div>
-              <strong>{openStation.stationCode}</strong>
-              <small>
-                Cash {openStation.cashSubmitted ? `submitted ${clock(openStation.cashSubmittedAt)}` : cashSheetLabel(openStation)}
-                {' · '}
-                Driver {openStation.driverCleared ? `cleared ${clock(openStation.driverClearedAt)}` : driverValidationLabel(openStation)}
-                {' · '}
-                Deposit {depositSummaryLabel(openStation)}
-                {' · '}
-                RTS {openStation.rtsComplete === true ? 'clear' : openStation.rtsPending == null ? 'unknown' : `${openStation.rtsPending} pending`}
-              </small>
-            </div>
-            <button type="button" className={styles.closeDetail} onClick={() => setOpenId(null)}>Close</button>
-          </div>
-          <div className={styles.stageGrid}>
-            <article><span>1 · Cash sheet</span><strong className={openStation.cashSubmitted ? styles.good : openStation.incomplete ? styles.bad : styles.warn}>{cashSheetLabel(openStation)}</strong></article>
-            <article><span>2 · Driver validation</span><strong className={openStation.driverCleared ? styles.good : openStation.driverValidationPending ? styles.warn : styles.neutral}>{driverValidationLabel(openStation)}</strong></article>
-            <article><span>3 · Deposit & summary</span><strong className={openStation.finalSubmitted ? styles.good : openStation.depositSummaryPending ? styles.warn : styles.neutral}>{depositSummaryLabel(openStation)}</strong></article>
-            <article><span>Board RTS</span><strong className={openStation.rtsComplete ? styles.good : styles.warn}>{openStation.rtsComplete === true ? 'Clear' : openStation.rtsPending == null ? '—' : `${openStation.rtsPending} pending`}</strong></article>
-          </div>
-          <div className={styles.detailTableWrap}>
-            <table className={styles.table}>
-              <thead>
-                <tr>
-                  <th>DA name</th>
-                  <th>DA ID</th>
-                  <th>COD due</th>
-                  <th>OpsPulse</th>
-                  <th>SCC</th>
-                  <th>Route closed</th>
-                  <th>Grace ends</th>
-                </tr>
-              </thead>
-              <tbody>
-                {(openStation.drivers || []).length ? (openStation.drivers || []).map((driver) => (
-                  <tr key={`${openStation.locationId}-${driver.driverId}`}>
-                    <td>{driver.driverName || '—'}</td>
-                    <td>{driver.driverId || '—'}</td>
-                    <td>{money(driver.expectedAmount)}</td>
-                    <td>{driver.opsPulseLabel || (driver.opsPulseStatus === 'Missing' ? 'Pending' : (driver.opsPulseStatus || '—'))}</td>
-                    <td>{driver.sccStatus || '—'}</td>
-                    <td>{clock(driver.routeCompletedAt)}</td>
-                    <td>{clock(driver.graceEndsAt)}</td>
-                  </tr>
-                )) : (
-                  <tr><td colSpan={7}>No DA rows evaluated for this station yet.</td></tr>
-                )}
-              </tbody>
-            </table>
-          </div>
-        </section>
-      )}
+      {filtered.length > PAGE_SIZE ? (
+        <div className={styles.pager}>
+          <button type="button" className={styles.secondary} disabled={safePage <= 1} onClick={() => setPage((current) => Math.max(1, current - 1))}>
+            Previous
+          </button>
+          <span>Page {safePage} of {totalPages}</span>
+          <button type="button" className={styles.secondary} disabled={safePage >= totalPages} onClick={() => setPage((current) => Math.min(totalPages, current + 1))}>
+            Next
+          </button>
+        </div>
+      ) : null}
 
-      {!loading && !error && stations.length > 0 && !visible.length && (
+      {!loading && !error && stations.length > 0 && !filtered.length && (
         <p className={styles.empty}>No stations match these filters.</p>
       )}
     </div>

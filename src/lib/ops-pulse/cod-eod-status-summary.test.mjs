@@ -1,8 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  applyLiveCashOverlays,
   applyLiveDayClosureOverlays,
   summarizeCodEodAlertState,
+  summarizeCodEodNetworkTotals,
   toneForCodEodStation,
 } from "./cod-eod-status-summary.ts";
 
@@ -227,4 +229,96 @@ test("live day-closure overlay advances pending before cron alert_state catches 
   }]);
   assert.equal(afterFinal[0].depositSummaryPending, false);
   assert.equal(afterFinal[0].finalSubmitted, true);
+});
+
+test("cash overlay prefers saved expected when entries exist; falls back to alert-state DA expected", () => {
+  const stations = summarizeCodEodAlertState([
+    {
+      location_id: "loc-a",
+      station_code: "TIRC",
+      driver_id: "",
+      rts_complete: true,
+      rts_pending_count: 0,
+    },
+    {
+      location_id: "loc-a",
+      station_code: "TIRC",
+      driver_id: "DA1",
+      expected_amount: 5000,
+      ops_pulse_status: "Missing",
+    },
+    {
+      location_id: "loc-b",
+      station_code: "KLZA",
+      driver_id: "",
+      rts_complete: true,
+      rts_pending_count: 0,
+    },
+    {
+      location_id: "loc-b",
+      station_code: "KLZA",
+      driver_id: "DA2",
+      expected_amount: 1200,
+      ops_pulse_status: "Completed",
+    },
+  ], now);
+
+  // No cash rows yet — expected comes from alert-state DAs, collected 0.
+  const empty = applyLiveCashOverlays(stations, []);
+  assert.equal(empty.find((row) => row.stationCode === "TIRC")?.totalExpected, 5000);
+  assert.equal(empty.find((row) => row.stationCode === "TIRC")?.totalCollected, 0);
+  assert.equal(empty.find((row) => row.stationCode === "TIRC")?.shortExcess, -5000);
+  assert.equal(empty.find((row) => row.stationCode === "KLZA")?.totalExpected, 1200);
+
+  const withCash = applyLiveCashOverlays(stations, [
+    { location_id: "loc-a", expected_amount: 4800, collected_amount: 4500 },
+    { location_id: "loc-a", expected_amount: 200, collected_amount: 200 },
+  ]);
+  const tirc = withCash.find((row) => row.stationCode === "TIRC");
+  assert.equal(tirc?.cashEntryCount, 2);
+  assert.equal(tirc?.totalExpected, 5000);
+  assert.equal(tirc?.totalCollected, 4700);
+  assert.equal(tirc?.shortExcess, -300);
+  // KLZA still uses alert-state fallback when it has no cash entries.
+  assert.equal(withCash.find((row) => row.stationCode === "KLZA")?.totalExpected, 1200);
+  assert.equal(withCash.find((row) => row.stationCode === "KLZA")?.cashEntryCount, 0);
+
+  const excess = applyLiveCashOverlays(stations, [
+    { location_id: "loc-b", expected_amount: 1000, collected_amount: 1250 },
+  ]);
+  assert.equal(excess.find((row) => row.stationCode === "KLZA")?.shortExcess, 250);
+});
+
+test("network totals only sum the permission-scoped station list", () => {
+  const stations = applyLiveCashOverlays(summarizeCodEodAlertState([
+    {
+      location_id: "loc-a",
+      station_code: "TIRC",
+      driver_id: "DA1",
+      expected_amount: 1000,
+      ops_pulse_status: "Missing",
+      route_completed_at: "2026-12-08T10:00:00+05:30",
+      grace_ends_at: "2026-12-08T11:00:00+05:30",
+    },
+    {
+      location_id: "loc-b",
+      station_code: "KLZA",
+      driver_id: "DA2",
+      expected_amount: 2000,
+      ops_pulse_status: "Missing",
+      route_completed_at: "2026-12-08T10:00:00+05:30",
+      grace_ends_at: "2026-12-08T11:00:00+05:30",
+    },
+  ], now), [
+    { location_id: "loc-a", expected_amount: 1000, collected_amount: 900 },
+    { location_id: "loc-b", expected_amount: 2000, collected_amount: 2000 },
+  ]);
+
+  const scoped = stations.filter((row) => row.stationCode === "TIRC");
+  const totals = summarizeCodEodNetworkTotals(scoped);
+  assert.equal(totals.stationCount, 1);
+  assert.equal(totals.totalExpected, 1000);
+  assert.equal(totals.totalCollected, 900);
+  assert.equal(totals.shortExcess, -100);
+  assert.equal(totals.incomplete, 1);
 });

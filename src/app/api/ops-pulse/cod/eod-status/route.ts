@@ -6,8 +6,10 @@ import { istDate } from "@/lib/ops-pulse/cod-eod-core";
 import { runCodEodReconciliation } from "@/lib/ops-pulse/cod-eod-runner";
 import { parseCashSubmittedAt } from "@/lib/ops-pulse/cod-eod-stages";
 import {
+  applyLiveCashOverlays,
   applyLiveDayClosureOverlays,
   summarizeCodEodAlertState,
+  summarizeCodEodNetworkTotals,
 } from "@/lib/ops-pulse/cod-eod-status-summary";
 
 export const dynamic = "force-dynamic";
@@ -21,6 +23,7 @@ export async function GET(request: Request) {
 
   const url = new URL(request.url);
   const businessDate = url.searchParams.get("date") || istDate();
+  const stationFilter = String(url.searchParams.get("station") || "").trim().toUpperCase();
   if (!/^\d{4}-\d{2}-\d{2}$/.test(businessDate)) {
     return NextResponse.json({ error: "Invalid date." }, { status: 400 });
   }
@@ -32,16 +35,29 @@ export async function GET(request: Request) {
     .eq("business_date", businessDate);
 
   if (!auth.hasAllLocationAccess) {
-    if (!auth.locationScopeIds.length) return NextResponse.json({ date: businessDate, stations: [] });
+    if (!auth.locationScopeIds.length) {
+      return NextResponse.json({
+        date: businessDate,
+        stations: [],
+        totals: summarizeCodEodNetworkTotals([]),
+      });
+    }
     query = query.in("location_id", auth.locationScopeIds);
   }
 
   const { data, error } = await query.limit(5000);
   if (error) return NextResponse.json({ error: error.message }, { status: 500 });
 
-  const summarized = summarizeCodEodAlertState(data ?? []).filter((station) =>
+  let summarized = summarizeCodEodAlertState(data ?? []).filter((station) =>
     auth.hasAllLocationAccess || auth.locationScopeIds.includes(station.locationId),
   );
+
+  if (stationFilter) {
+    summarized = summarized.filter((station) => station.stationCode.toUpperCase() === stationFilter);
+    if (!summarized.length) {
+      return NextResponse.json({ error: "Station not found or not in your location scope." }, { status: 404 });
+    }
+  }
 
   const locationIds = [...new Set(summarized.map((station) => station.locationId))];
   let overlays: Array<{
@@ -52,15 +68,31 @@ export async function GET(request: Request) {
     depositCheckStatus: string | null;
     finalSubmitted: boolean;
   }> = [];
+  let cashRows: Array<{
+    location_id: string;
+    station_code: string | null;
+    expected_amount: number | string | null;
+    collected_amount: number | string | null;
+  }> = [];
 
   if (locationIds.length) {
-    const { data: closures, error: closureError } = await supabaseAdmin
-      .from("cod_day_closures")
-      .select("location_id,is_final_submitted,submission_status,validation_snapshot,driver_check_status,deposit_check_status")
-      .eq("company_id", companyId)
-      .eq("business_date", businessDate)
-      .in("location_id", locationIds);
+    const [{ data: closures, error: closureError }, { data: cashData, error: cashError }] = await Promise.all([
+      supabaseAdmin
+        .from("cod_day_closures")
+        .select("location_id,is_final_submitted,submission_status,validation_snapshot,driver_check_status,deposit_check_status")
+        .eq("company_id", companyId)
+        .eq("business_date", businessDate)
+        .in("location_id", locationIds),
+      supabaseAdmin
+        .from("cod_executive_reconciliations")
+        .select("location_id,station_code,expected_amount,collected_amount")
+        .eq("company_id", companyId)
+        .eq("business_date", businessDate)
+        .in("location_id", locationIds)
+        .limit(5000),
+    ]);
     if (closureError) return NextResponse.json({ error: closureError.message }, { status: 500 });
+    if (cashError) return NextResponse.json({ error: cashError.message }, { status: 500 });
 
     overlays = (closures ?? []).map((row) => {
       const snapshot = row.validation_snapshot && typeof row.validation_snapshot === "object" && !Array.isArray(row.validation_snapshot)
@@ -78,11 +110,21 @@ export async function GET(request: Request) {
         finalSubmitted: !!row.is_final_submitted,
       };
     });
+    cashRows = (cashData ?? []).map((row) => ({
+      location_id: String(row.location_id),
+      station_code: (row.station_code as string | null) ?? null,
+      expected_amount: row.expected_amount as number | string | null,
+      collected_amount: row.collected_amount as number | string | null,
+    }));
   }
 
-  const stations = applyLiveDayClosureOverlays(summarized, overlays);
+  const stations = applyLiveCashOverlays(
+    applyLiveDayClosureOverlays(summarized, overlays),
+    cashRows,
+  );
+  const totals = summarizeCodEodNetworkTotals(stations);
 
-  return NextResponse.json({ date: businessDate, stations });
+  return NextResponse.json({ date: businessDate, stations, totals });
 }
 
 /** On-demand EOD evaluation for the current user's scoped stations when cron rows aren't populated yet. */
