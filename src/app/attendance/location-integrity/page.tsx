@@ -12,6 +12,10 @@ import { isSupabaseAdminConfigured, supabaseAdmin } from "@/lib/supabase-admin";
 import { redirect } from "next/navigation";
 import { saveLocationIntegrityEnabled, saveStationLocationTracking } from "./actions";
 import { loadCompanyStationAttendanceSettings } from "@/lib/biometric/station-attendance-settings";
+import {
+  loadLocationTraceDiagnostics,
+  searchLocationTracePeople
+} from "@/lib/ops-pulse/location-trace-diagnostics-load";
 
 export const dynamic = "force-dynamic";
 
@@ -157,7 +161,16 @@ async function loadEmployeeNames(
 export default async function LocationIntegrityPage({
   searchParams
 }: {
-  searchParams?: { date?: string; station?: string; error?: string; notice?: string };
+  searchParams?: {
+    date?: string;
+    station?: string;
+    error?: string;
+    notice?: string;
+    diag_person?: string;
+    diag_q?: string;
+    diag_override?: string;
+    diag?: string;
+  };
 }) {
   const authorization = await getAuthorization();
   if (!authorization) redirect("/login");
@@ -170,6 +183,10 @@ export default async function LocationIntegrityPage({
   const canEdit = hasPermission(authorization, "location_integrity", "edit");
   const selectedDate = searchParams?.date || todayIST();
   const selectedStation = searchParams?.station || "";
+  const diagPersonKey = String(searchParams?.diag_person ?? "").trim();
+  const diagQuery = String(searchParams?.diag_q ?? "").trim();
+  const diagOverride = searchParams?.diag_override === "1" || searchParams?.diag_override === "true";
+  const diagOpen = searchParams?.diag === "1" || Boolean(diagPersonKey) || Boolean(diagQuery) || diagOverride;
 
   let loadError = "";
   let featureEnabled = false;
@@ -291,6 +308,21 @@ export default async function LocationIntegrityPage({
     ...allStations.map((s) => ({ value: s.id, label: s.station_name || s.station_code || s.id }))
   ];
 
+  const diagPeopleOptions = !loadError
+    ? await searchLocationTracePeople(companyId, diagQuery, diagPersonKey)
+    : [];
+  const effectiveDiagPerson = diagPersonKey
+    || (diagPeopleOptions.length === 1 ? diagPeopleOptions[0].value : "");
+  const diagLoad = effectiveDiagPerson && !loadError
+    ? await loadLocationTraceDiagnostics({
+        companyId,
+        businessDate: selectedDate,
+        personKey: effectiveDiagPerson,
+        includeWithoutPunch: diagOverride,
+        featureEnabled
+      })
+    : null;
+
   return (
     <AppShell active="onboard" pageCode="location_integrity">
       <PageHead
@@ -351,6 +383,175 @@ export default async function LocationIntegrityPage({
           </form>
 
         </section>
+      ) : null}
+
+      {/* ── Trace diagnostics ─────────────────────────────────────────── */}
+      {!loadError ? (
+        <details className="panel" open={diagOpen}>
+          <summary style={{ cursor: "pointer", listStyle: "none" }}>
+            <div className="panel-head" style={{ marginBottom: 0 }}>
+              <div>
+                <h2>Trace diagnostics (why no GPS?)</h2>
+                <p className="subtle">
+                  Optional check for a person and date. Explains why Location Trace shows No Trace.
+                  Read-only — does not change live heartbeat rules or notify employees.
+                </p>
+              </div>
+            </div>
+          </summary>
+          <div style={{ paddingTop: 12 }}>
+            <form method="GET" className="form-grid two">
+              <input type="hidden" name="diag" value="1" />
+              {selectedStation ? <input type="hidden" name="station" value={selectedStation} /> : null}
+              <label>
+                Date
+                <input className="field" type="date" name="date" defaultValue={selectedDate} />
+              </label>
+              <label>
+                Search name / code
+                <input
+                  className="field"
+                  name="diag_q"
+                  defaultValue={diagQuery}
+                  placeholder="Type at least 2 characters, then Check trace"
+                />
+              </label>
+              <label>
+                Person
+                <SearchableSelect
+                  name="diag_person"
+                  options={diagPeopleOptions}
+                  defaultValue={effectiveDiagPerson}
+                  placeholder={diagPeopleOptions.length ? "Select person" : "Search first, then select"}
+                  allowClear
+                />
+              </label>
+              <label style={{ display: "flex", alignItems: "center", gap: 8, marginTop: 24 }}>
+                <input
+                  type="checkbox"
+                  name="diag_override"
+                  value="1"
+                  defaultChecked={diagOverride}
+                />
+                <span>
+                  Include samples without punch-in
+                  <span className="subtle" style={{ display: "block" }}>
+                    Override to inspect orphan GPS samples when no punches were marked.
+                  </span>
+                </span>
+              </label>
+              <div className="form-actions span-2 align-right">
+                <button className="button" type="submit">
+                  Check trace
+                </button>
+              </div>
+            </form>
+
+            {diagLoad?.error ? (
+              <p className="subtle" style={{ marginTop: 12, color: "var(--danger, #b42318)" }}>
+                {diagLoad.error}
+              </p>
+            ) : null}
+
+            {diagLoad?.result ? (
+              <div style={{ marginTop: 16 }}>
+                <div
+                  className="panel"
+                  style={{
+                    marginBottom: 12,
+                    borderColor: diagLoad.result.rootCause ? "var(--warn, #b54708)" : "var(--success, #027a48)"
+                  }}
+                >
+                  <strong>{diagLoad.result.summary}</strong>
+                  {diagLoad.result.rootCause ? (
+                    <p className="subtle" style={{ marginTop: 6 }}>
+                      Root cause: {diagLoad.result.rootCause.message}
+                    </p>
+                  ) : (
+                    <p className="subtle" style={{ marginTop: 6 }}>
+                      GPS samples are present for this person and date.
+                    </p>
+                  )}
+                  {diagLoad.result.samplesHiddenReason ? (
+                    <p className="subtle" style={{ marginTop: 6 }}>
+                      {diagLoad.result.samplesHiddenReason}
+                    </p>
+                  ) : null}
+                </div>
+
+                <div className="table-wrap">
+                  <ReportTable className="data-table">
+                    <thead>
+                      <tr>
+                        <th>Check</th>
+                        <th>Status</th>
+                        <th>Detail</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {diagLoad.result.checks.map((check) => (
+                        <tr key={check.code}>
+                          <td><strong>{check.label}</strong></td>
+                          <td><StatusPill status={check.status} /></td>
+                          <td>{check.detail}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </ReportTable>
+                </div>
+
+                {diagLoad.result.samplesVisible.length ? (
+                  <div style={{ marginTop: 16 }}>
+                    <h3 style={{ marginBottom: 8 }}>GPS samples ({diagLoad.result.samplesVisible.length})</h3>
+                    <div className="table-wrap">
+                      <ReportTable className="data-table">
+                        <thead>
+                          <tr>
+                            <th>Time</th>
+                            <th>Location</th>
+                            <th>Outside</th>
+                            <th>Distance</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {diagLoad.result.samplesVisible.map((sample, index) => {
+                            const lat = sample.lat;
+                            const lng = sample.lng;
+                            return (
+                              <tr key={`${sample.serverReceivedAt}-${index}`}>
+                                <td>{new Date(sample.serverReceivedAt).toLocaleString("en-IN", { timeZone: "Asia/Kolkata" })}</td>
+                                <td>
+                                  {lat != null && lng != null ? (
+                                    <div>
+                                      <div className="subtle">{lat.toFixed(5)}, {lng.toFixed(5)}</div>
+                                      <a href={mapsUrl(lat, lng)} target="_blank" rel="noreferrer">Open map</a>
+                                    </div>
+                                  ) : (
+                                    <span className="subtle">—</span>
+                                  )}
+                                </td>
+                                <td>{sample.outsideZone == null ? "—" : sample.outsideZone ? "Yes" : "No"}</td>
+                                <td>{sample.distanceM != null ? `${Math.round(sample.distanceM)}m` : "—"}</td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </ReportTable>
+                    </div>
+                  </div>
+                ) : effectiveDiagPerson ? (
+                  <p className="subtle" style={{ marginTop: 12 }}>
+                    No GPS samples to display for this selection.
+                  </p>
+                ) : null}
+              </div>
+            ) : diagOpen && !effectiveDiagPerson ? (
+              <p className="subtle" style={{ marginTop: 12 }}>
+                Search for a person, select them, then click Check trace.
+              </p>
+            ) : null}
+          </div>
+        </details>
       ) : null}
 
       {/* ── Per-station tracking toggles ───────────────────────────────── */}
