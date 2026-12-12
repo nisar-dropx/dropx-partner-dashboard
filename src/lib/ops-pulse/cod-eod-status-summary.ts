@@ -283,10 +283,85 @@ export function applyLiveDayClosureOverlays(
   });
 }
 
+/** Empty station shell used when cash exists before the first EOD evaluation. */
+export function emptyCodEodStationShell(locationId: string, stationCode: string): CodEodStationSummary {
+  return {
+    locationId,
+    stationCode,
+    incomplete: 0,
+    missingScc: 0,
+    waitingGrace: 0,
+    completed: 0,
+    rtsPending: null,
+    rtsComplete: null,
+    certificateSent: false,
+    cashSubmitted: false,
+    driverCleared: false,
+    depositCleared: false,
+    finalSubmitted: false,
+    driverValidationPending: false,
+    depositSummaryPending: false,
+    cashSubmittedAt: null,
+    driverClearedAt: null,
+    cashSubmissionStatus: null,
+    driverCheckStatus: null,
+    depositCheckStatus: null,
+    lastEvaluatedAt: null,
+    totalExpected: 0,
+    totalCollected: 0,
+    shortExcess: 0,
+    cashEntryCount: 0,
+    drivers: [],
+  };
+}
+
+function aggregateCashByLocation(cashRows: CodEodCashEntryRow[]) {
+  type Acc = { expected: number; collected: number; count: number; stationCode: string };
+  const byLocation = new Map<string, Acc>();
+  for (const row of cashRows) {
+    const locationId = String(row.location_id ?? "").trim();
+    if (!locationId) continue;
+    const current = byLocation.get(locationId) ?? {
+      expected: 0,
+      collected: 0,
+      count: 0,
+      stationCode: String(row.station_code ?? "").trim().toUpperCase(),
+    };
+    current.expected += Number(row.expected_amount) || 0;
+    current.collected += Number(row.collected_amount) || 0;
+    current.count += 1;
+    if (!current.stationCode) {
+      current.stationCode = String(row.station_code ?? "").trim().toUpperCase();
+    }
+    byLocation.set(locationId, current);
+  }
+  return byLocation;
+}
+
+/**
+ * Include stations that already have cash entries but no cod_eod_alert_state yet,
+ * so live money KPIs appear before the first evaluation/cron run.
+ */
+export function mergeCashOnlyStations(
+  stations: CodEodStationSummary[],
+  cashRows: CodEodCashEntryRow[],
+): CodEodStationSummary[] {
+  if (!cashRows.length) return stations;
+  const known = new Set(stations.map((row) => row.locationId));
+  const extras: CodEodStationSummary[] = [];
+  for (const [locationId, cash] of aggregateCashByLocation(cashRows)) {
+    if (known.has(locationId) || !cash.stationCode) continue;
+    extras.push(emptyCodEodStationShell(locationId, cash.stationCode));
+  }
+  if (!extras.length) return stations;
+  return [...stations, ...extras].sort((a, b) => a.stationCode.localeCompare(b.stationCode));
+}
+
 /**
  * Overlay saved executive-reconciliation cash onto station summaries.
- * Prefer saved expected when the station has cash entries; otherwise keep
- * Amazon alert-state DA expected. Collected always comes from saved rows.
+ * Collected always comes from saved rows. Expected keeps Amazon alert-state dues
+ * when evaluation exists so partial cash entry cannot understate remaining COD;
+ * falls back to saved expected when there is no Amazon expected yet.
  */
 export function applyLiveCashOverlays(
   stations: CodEodStationSummary[],
@@ -294,23 +369,17 @@ export function applyLiveCashOverlays(
 ): CodEodStationSummary[] {
   if (!stations.length) return stations;
 
-  type Acc = { expected: number; collected: number; count: number };
-  const byLocation = new Map<string, Acc>();
-  for (const row of cashRows) {
-    const locationId = String(row.location_id ?? "").trim();
-    if (!locationId) continue;
-    const current = byLocation.get(locationId) ?? { expected: 0, collected: 0, count: 0 };
-    current.expected += Number(row.expected_amount) || 0;
-    current.collected += Number(row.collected_amount) || 0;
-    current.count += 1;
-    byLocation.set(locationId, current);
-  }
+  const byLocation = aggregateCashByLocation(cashRows);
 
   return stations.map((station) => {
     const cash = byLocation.get(station.locationId);
+    const amazonExpected = alertStateExpected(station);
     if (!cash || cash.count === 0) return emptyMoneyFields(station);
-    const totalExpected = roundMoney(cash.expected);
+    const savedExpected = roundMoney(cash.expected);
     const totalCollected = roundMoney(cash.collected);
+    const totalExpected = amazonExpected > 0.01
+      ? roundMoney(Math.max(amazonExpected, savedExpected))
+      : savedExpected;
     return {
       ...station,
       totalExpected,

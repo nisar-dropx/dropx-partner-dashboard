@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   applyLiveCashOverlays,
   applyLiveDayClosureOverlays,
+  mergeCashOnlyStations,
   summarizeCodEodAlertState,
   summarizeCodEodNetworkTotals,
   toneForCodEodStation,
@@ -287,6 +288,45 @@ test("cash overlay prefers saved expected when entries exist; falls back to aler
     { location_id: "loc-b", expected_amount: 1000, collected_amount: 1250 },
   ]);
   assert.equal(excess.find((row) => row.stationCode === "KLZA")?.shortExcess, 250);
+
+  // Partial cash entry must not understate remaining Amazon expected.
+  const partial = applyLiveCashOverlays(stations, [
+    { location_id: "loc-a", expected_amount: 2000, collected_amount: 2000 },
+  ]);
+  const partialTirc = partial.find((row) => row.stationCode === "TIRC");
+  assert.equal(partialTirc?.totalExpected, 5000);
+  assert.equal(partialTirc?.totalCollected, 2000);
+  assert.equal(partialTirc?.shortExcess, -3000);
+  assert.equal(partialTirc?.cashEntryCount, 1);
+});
+
+test("mergeCashOnlyStations adds cash-only locations before first EOD evaluation", () => {
+  const stations = summarizeCodEodAlertState([
+    {
+      location_id: "loc-a",
+      station_code: "TIRC",
+      driver_id: "DA1",
+      expected_amount: 1000,
+      ops_pulse_status: "Missing",
+    },
+  ], now);
+
+  const merged = mergeCashOnlyStations(stations, [
+    { location_id: "loc-a", station_code: "TIRC", expected_amount: 1000, collected_amount: 900 },
+    { location_id: "loc-c", station_code: "GNTF", expected_amount: 2500, collected_amount: 2500 },
+  ]);
+  assert.equal(merged.length, 2);
+  assert.equal(merged.some((row) => row.stationCode === "GNTF"), true);
+
+  const withMoney = applyLiveCashOverlays(merged, [
+    { location_id: "loc-c", station_code: "GNTF", expected_amount: 2500, collected_amount: 2500 },
+  ]);
+  const gntf = withMoney.find((row) => row.stationCode === "GNTF");
+  assert.equal(gntf?.totalExpected, 2500);
+  assert.equal(gntf?.totalCollected, 2500);
+  assert.equal(gntf?.shortExcess, 0);
+  assert.equal(gntf?.cashEntryCount, 1);
+  assert.equal(toneForCodEodStation(gntf), "unavailable");
 });
 
 test("network totals only sum the permission-scoped station list", () => {

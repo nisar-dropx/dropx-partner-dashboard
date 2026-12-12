@@ -8,6 +8,8 @@ import { parseCashSubmittedAt } from "@/lib/ops-pulse/cod-eod-stages";
 import {
   applyLiveCashOverlays,
   applyLiveDayClosureOverlays,
+  emptyCodEodStationShell,
+  mergeCashOnlyStations,
   summarizeCodEodAlertState,
   summarizeCodEodNetworkTotals,
 } from "@/lib/ops-pulse/cod-eod-status-summary";
@@ -28,6 +30,14 @@ export async function GET(request: Request) {
     return NextResponse.json({ error: "Invalid date." }, { status: 400 });
   }
 
+  if (!auth.hasAllLocationAccess && !auth.locationScopeIds.length) {
+    return NextResponse.json({
+      date: businessDate,
+      stations: [],
+      totals: summarizeCodEodNetworkTotals([]),
+    });
+  }
+
   let query = supabaseAdmin
     .from("cod_eod_alert_state")
     .select("location_id,station_code,driver_id,driver_name,expected_amount,route_completed_at,grace_ends_at,ops_pulse_status,scc_status,last_incomplete_alert_at,incomplete_alert_count,missing_scc_alerted_at,rts_pending_count,rts_complete,eod_certificate_sent_at,last_evaluated_at,cash_submitted_at,driver_cleared_at,cash_submission_status,driver_check_status,deposit_check_status,final_submitted,final_submitted_at")
@@ -35,13 +45,6 @@ export async function GET(request: Request) {
     .eq("business_date", businessDate);
 
   if (!auth.hasAllLocationAccess) {
-    if (!auth.locationScopeIds.length) {
-      return NextResponse.json({
-        date: businessDate,
-        stations: [],
-        totals: summarizeCodEodNetworkTotals([]),
-      });
-    }
     query = query.in("location_id", auth.locationScopeIds);
   }
 
@@ -52,10 +55,51 @@ export async function GET(request: Request) {
     auth.hasAllLocationAccess || auth.locationScopeIds.includes(station.locationId),
   );
 
+  // Load today's cash for the whole permission scope (not only locations that
+  // already have alert_state), so money KPIs appear before the first evaluation.
+  let cashQuery = supabaseAdmin
+    .from("cod_executive_reconciliations")
+    .select("location_id,station_code,expected_amount,collected_amount")
+    .eq("company_id", companyId)
+    .eq("business_date", businessDate)
+    .limit(5000);
+  if (!auth.hasAllLocationAccess) {
+    cashQuery = cashQuery.in("location_id", auth.locationScopeIds);
+  }
+  const { data: cashData, error: cashError } = await cashQuery;
+  if (cashError) return NextResponse.json({ error: cashError.message }, { status: 500 });
+
+  const cashRows = (cashData ?? []).map((row) => ({
+    location_id: String(row.location_id),
+    station_code: (row.station_code as string | null) ?? null,
+    expected_amount: row.expected_amount as number | string | null,
+    collected_amount: row.collected_amount as number | string | null,
+  }));
+
+  summarized = mergeCashOnlyStations(summarized, cashRows);
+
   if (stationFilter) {
     summarized = summarized.filter((station) => station.stationCode.toUpperCase() === stationFilter);
     if (!summarized.length) {
-      return NextResponse.json({ error: "Station not found or not in your location scope." }, { status: 404 });
+      // Authorized station with no evaluation and no cash yet — return an empty shell
+      // instead of 404 so the drill-down page can still render.
+      let stationLookup = supabaseAdmin
+        .from("stations")
+        .select("id,station_code")
+        .eq("company_id", companyId)
+        .eq("station_code", stationFilter)
+        .eq("is_active", true)
+        .limit(1);
+      if (!auth.hasAllLocationAccess) {
+        stationLookup = stationLookup.in("id", auth.locationScopeIds);
+      }
+      const { data: stationRows, error: stationError } = await stationLookup;
+      if (stationError) return NextResponse.json({ error: stationError.message }, { status: 500 });
+      const match = stationRows?.[0];
+      if (!match) {
+        return NextResponse.json({ error: "Station not found or not in your location scope." }, { status: 404 });
+      }
+      summarized = [emptyCodEodStationShell(String(match.id), String(match.station_code).toUpperCase())];
     }
   }
 
@@ -68,31 +112,15 @@ export async function GET(request: Request) {
     depositCheckStatus: string | null;
     finalSubmitted: boolean;
   }> = [];
-  let cashRows: Array<{
-    location_id: string;
-    station_code: string | null;
-    expected_amount: number | string | null;
-    collected_amount: number | string | null;
-  }> = [];
 
   if (locationIds.length) {
-    const [{ data: closures, error: closureError }, { data: cashData, error: cashError }] = await Promise.all([
-      supabaseAdmin
-        .from("cod_day_closures")
-        .select("location_id,is_final_submitted,submission_status,validation_snapshot,driver_check_status,deposit_check_status")
-        .eq("company_id", companyId)
-        .eq("business_date", businessDate)
-        .in("location_id", locationIds),
-      supabaseAdmin
-        .from("cod_executive_reconciliations")
-        .select("location_id,station_code,expected_amount,collected_amount")
-        .eq("company_id", companyId)
-        .eq("business_date", businessDate)
-        .in("location_id", locationIds)
-        .limit(5000),
-    ]);
+    const { data: closures, error: closureError } = await supabaseAdmin
+      .from("cod_day_closures")
+      .select("location_id,is_final_submitted,submission_status,validation_snapshot,driver_check_status,deposit_check_status")
+      .eq("company_id", companyId)
+      .eq("business_date", businessDate)
+      .in("location_id", locationIds);
     if (closureError) return NextResponse.json({ error: closureError.message }, { status: 500 });
-    if (cashError) return NextResponse.json({ error: cashError.message }, { status: 500 });
 
     overlays = (closures ?? []).map((row) => {
       const snapshot = row.validation_snapshot && typeof row.validation_snapshot === "object" && !Array.isArray(row.validation_snapshot)
@@ -110,12 +138,6 @@ export async function GET(request: Request) {
         finalSubmitted: !!row.is_final_submitted,
       };
     });
-    cashRows = (cashData ?? []).map((row) => ({
-      location_id: String(row.location_id),
-      station_code: (row.station_code as string | null) ?? null,
-      expected_amount: row.expected_amount as number | string | null,
-      collected_amount: row.collected_amount as number | string | null,
-    }));
   }
 
   const stations = applyLiveCashOverlays(

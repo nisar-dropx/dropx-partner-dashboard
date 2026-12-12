@@ -45,8 +45,10 @@ export function CodEodStationClient({
       const body = await response.json();
       if (!response.ok) throw new Error(body.error || 'EOD station status unavailable');
       const rows = (body.stations as StationEod[]).filter((row) => row.locationId === locationId);
-      setStation(rows[0] ?? null);
-      if (!rows[0]) setError('No EOD evaluation for this station today yet.');
+      const next = rows[0] ?? null;
+      setStation(next);
+      // Empty shell (authorized, no evaluation/cash yet) is valid — not an error.
+      if (!next) setError('No EOD data for this station today yet.');
     } catch (e) {
       setError(e instanceof Error ? e.message : 'EOD station status unavailable');
     } finally {

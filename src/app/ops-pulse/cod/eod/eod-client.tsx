@@ -240,6 +240,12 @@ export function CodEodClient({ locationIds }: { locationIds: string[] }) {
     setPage(1);
   }, [query, tone, sortKey]);
 
+  // Keep page in range when the filtered set shrinks without a filter change
+  // (e.g. refresh returns fewer stations).
+  useEffect(() => {
+    if (page > totalPages) setPage(totalPages);
+  }, [page, totalPages]);
+
   const visibleTotals = useMemo(
     () => summarizeCodEodNetworkTotals(filtered),
     [filtered],
