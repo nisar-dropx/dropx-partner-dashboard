@@ -10,11 +10,20 @@ export function nlPeopleClusters(
   for (const station of stations) {
     const current = hierarchy.get(station.id);
     const managers = current?.clusterManagers ?? [];
-    const owners = managers.length ? managers : (current?.areaOperationsManagers ?? []);
-    const entries = [...new Map(owners.map((person) => [
-      `${managers.length ? "cm" : "aom"}:${person.personId}`,
-      `${person.name}${managers.length ? "" : " (AOM)"}`,
-    ])).entries()];
+    const aoms = current?.areaOperationsManagers ?? [];
+    const available = current?.reportingAuthorities?.length
+      ? current.reportingAuthorities
+      : current?.stationLeads ?? [];
+    const owners = managers.length ? managers : aoms.length ? aoms : available;
+    const entries = [...new Map(owners.map((person) => {
+      const key = managers.length ? `cm:${person.personId}`
+        : aoms.length ? `aom:${person.personId}`
+          : `manager:${person.personId}`;
+      const label = managers.length ? person.name
+        : aoms.length ? `${person.name} (AOM)`
+          : `${person.role} · ${person.name}`;
+      return [key, label] as const;
+    })).entries()];
     if (!entries.length) entries.push(["unmapped", "Not mapped in People"]);
     entries.forEach(([key, label]) => options.set(key, label));
     byStation.set(station.id, {

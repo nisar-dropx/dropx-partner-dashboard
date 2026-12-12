@@ -175,7 +175,7 @@ export function adHocDateRange(
 }
 
 export function adHocClusterLabel(location: CodLocationRow) {
-  return String(location.cluster || location.cluster_manager || location.aom || "Unassigned").trim() || "Unassigned";
+  return String(location.cluster || location.cluster_manager || location.aom || location.available_manager_names?.join(", ") || "Unassigned").trim() || "Unassigned";
 }
 
 function normalizedWords(value: unknown) {

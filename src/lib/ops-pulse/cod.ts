@@ -38,6 +38,7 @@ export type CodLocationRow = {
   aom_names?: string[];
   cluster_manager?: string | null;
   cluster_manager_names?: string[];
+  available_manager_names?: string[];
   cluster?: string | null;
   reporting_authorities?: Array<{ name: string; role: string }>;
   hierarchy_source?: "people";
@@ -609,6 +610,9 @@ export const loadCodLocations = cache(async (companyId: string, locationScopeIds
     const clusterManagers = resolved?.clusterManagers ?? [];
     const aoms = resolved?.areaOperationsManagers ?? [];
     const reportingAuthorities = resolved?.reportingAuthorities ?? [];
+    const availableManagers = reportingAuthorities.length
+      ? reportingAuthorities
+      : resolved?.stationLeads ?? [];
     const primaryClusterManager = clusterManagers[0]?.name ?? null;
     return {
       ...row,
@@ -616,6 +620,7 @@ export const loadCodLocations = cache(async (companyId: string, locationScopeIds
       aom_names: aoms.map((person) => person.name),
       cluster_manager: primaryClusterManager,
       cluster_manager_names: clusterManagers.map((person) => person.name),
+      available_manager_names: availableManagers.map((person) => `${person.role} · ${person.name}`),
       cluster: primaryClusterManager,
       reporting_authorities: reportingAuthorities.map((person) => ({ name: person.name, role: person.role })),
       hierarchy_source: "people" as const,

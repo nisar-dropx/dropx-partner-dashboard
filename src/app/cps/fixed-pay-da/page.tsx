@@ -17,7 +17,7 @@ export default async function FixedPayPage({ searchParams = {} }: { searchParams
     });
     const data = await loadCpsSnapshot(companyId, period.from, period.to, selected);
     const rows = fixedPayRows(data.da_details ?? [], selected.map(l => ({ code:l.station_code, name:l.station_name || l.station_code,
-      cluster:l.cluster_manager || l.aom || 'Unassigned', region:l.region || 'Unassigned' })));
+      cluster:l.cluster_manager || l.aom || l.available_manager_names?.join(', ') || 'Unassigned', region:l.region || 'Unassigned' })));
     return <AppShell active="CPS" pageCode="cps_overview"><FixedPayInsights key={`${period.from}:${period.to}:${searchParams.scope || "all"}`} rows={rows} from={period.from} to={period.to} today={today} sourceDate={data.source_dates?.shipments || null} canExport={hasPermission(auth,'cps_reports','access')} /></AppShell>;
   } catch (error) {
     console.error('Fixed pay insights', error instanceof Error ? error.message : 'Load failed');

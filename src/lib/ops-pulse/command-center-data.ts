@@ -29,7 +29,7 @@ export async function loadCommandCenter(a: AuthorizationContext, locations: CodL
       const selected = scope.all.filter(l => codes.includes(l.station_code));
       const snapshot = await loadCpsSnapshot(company, period.from, period.to, selected);
       return { snapshot, places:selected.map(l => ({code:l.station_code,name:l.station_name || l.station_code,
-        parent:l.parent_station_code,isXpt:l.is_xpt,owner:l.cluster_manager_names?.join(', ') || l.cluster_manager || ''})) };
+        parent:l.parent_station_code,isXpt:l.is_xpt,owner:l.cluster_manager_names?.join(', ') || l.cluster_manager || l.aom_names?.join(', ') || l.aom || l.available_manager_names?.join(', ') || ''})) };
     }) : null,
     canPerformance && codes.length ? attempt('Hawkeye performance', async () => {
       if (!supabaseAdmin) throw Error('Database unavailable');
@@ -52,7 +52,7 @@ export async function loadCommandCenter(a: AuthorizationContext, locations: CodL
     }) : null,
     canLosses && codes.length ? attempt('Recoverable losses', () => loadLossRecoveryCommand(a, locations)) : null,
   ]);
-  const places = cost?.places ?? locations.map(l => ({code:l.station_code,name:l.station_name || l.station_code,owner:l.cluster_manager_names?.join(', ') || l.cluster_manager || ''}));
+  const places = cost?.places ?? locations.map(l => ({code:l.station_code,name:l.station_name || l.station_code,owner:l.cluster_manager_names?.join(', ') || l.cluster_manager || l.aom_names?.join(', ') || l.aom || l.available_manager_names?.join(', ') || ''}));
   return { model:buildCommandCenter({snapshot:cost?.snapshot ?? null, places, period, performance:perf?.facts ?? null,
     targets:perf?.targets ?? null,reviews,performanceDate}),errors,canCost,canCostAttention:hasPermission(a,'cps_unmapped','access'),canPerformance,canReview,canLosses,performanceDate,
     lossRecovery: losses?.summary ?? null, lossHrefs: losses?.hrefs ?? {} };
