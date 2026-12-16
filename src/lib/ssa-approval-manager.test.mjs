@@ -92,10 +92,14 @@ test('missing CM login blocks instead of silently substituting TL/AOM',async()=>
 test('station, company and effective date boundaries prevent unrelated approvers',async()=>{
   for(const edit of [
     f=>{f.state.tables.hr_work_assignments.find(a=>a.id==='a-worker').location_id='other-station';f.state.tables.hr_reporting_relationships=f.state.tables.hr_reporting_relationships.filter(r=>r.subject_assignment_id!=='a-worker')},
-    f=>f.state.tables.hr_people.find(p=>p.id==='cm').company_id='other',
-    f=>f.state.tables.hr_engagements.find(e=>e.person_id==='cm').start_date='2027-01-01',
-    f=>f.state.tables.hr_work_assignments.find(a=>a.id==='a-cm').effective_to='2026-09-01'
+    f=>{f.state.tables.hr_people.find(p=>p.id==='cm').company_id='other';f.state.tables.hr_engagements.find(e=>e.person_id==='aom').status='inactive'},
+    f=>{f.state.tables.hr_engagements.find(e=>e.person_id==='cm').start_date='2027-01-01';f.state.tables.hr_engagements.find(e=>e.person_id==='aom').status='inactive'},
+    f=>{f.state.tables.hr_work_assignments.find(a=>a.id==='a-cm').effective_to='2026-09-01';f.state.tables.hr_engagements.find(e=>e.person_id==='aom').status='inactive'}
   ]){const f=fixture();edit(f);await assert.rejects(f.manager(),/Map a Cluster Manager or Area Operations Manager/);}
+  // An ended CM seat must not block the still-active AOM above them.
+  const endedCm = fixture();
+  endedCm.state.tables.hr_work_assignments.find((a) => a.id === 'a-cm').effective_to = '2026-09-01';
+  assert.equal((await endedCm.manager()).personId, 'aom');
 });
 test('attendance keeps its HR final stage and does not refill a TL/second manager',async()=>{
   const f=fixture();Object.assign(f.route,{workflow_code:'attendance_regularization',level_2_required:false,hr_final_required:true});
@@ -316,4 +320,47 @@ test('workforce advance uses the station head only with no CLM or AOM and honors
   const standard = regular.load('src/lib/payment-advance-approval.ts').resolvePayAdvanceManagerApprover;
   assert.equal((await standard(input)).personId, 'cm');
   assert.equal((await standard({ ...input, profileType: 'employee' })).personId, 'tl');
+});
+
+test('Part Time SSA uses the same station CLM/AOM/HLM seat as full-time SSA', async () => {
+  const f = fixture();
+  f.state.tables.designations.find((row) => row.code === 'SSA').code = 'PTSSA';
+  f.state.tables.designations.find((row) => row.id === 'SSA').name = 'Part Time Station Support Associate';
+  f.route.requester_designation_id = 'SSA';
+  assert.equal((await f.manager()).personId, 'cm');
+});
+
+test('Head of Last Mile matched by People name still owns the station when no CLM/AOM exists', async () => {
+  const f = directOperationsStation('OPSHEAD');
+  Object.assign(f.state.tables.designations.find((row) => row.id === 'AOM'), {
+    code: 'OPSHEAD',
+    name: 'Head Operations- Last Mile'
+  });
+  const result = await f.manager();
+  assert.equal(result.personId, 'aom');
+  assert.equal(result.stepName, 'Head of Operations approval');
+});
+
+test('sub-station with nobody mapped inherits the mother station CLM', async () => {
+  const f = fixture();
+  f.state.tables.stations = [
+    { id: 'station', company_id: 'company', parent_station_id: null },
+    { id: 'xpt', company_id: 'company', parent_station_id: 'station' }
+  ];
+  f.state.tables.hr_work_assignments.find((row) => row.id === 'a-worker').location_id = 'xpt';
+  f.state.tables.hr_work_assignments.find((row) => row.id === 'a-tl').location_id = 'station';
+  f.state.tables.hr_reporting_relationships = f.state.tables.hr_reporting_relationships
+    .filter((row) => row.subject_assignment_id !== 'a-worker');
+  assert.equal((await f.manager()).personId, 'cm');
+});
+
+test('evenly split Cluster Managers fall through to the station Head of Operations', async () => {
+  const f = fixture();
+  addOtherClusterManager(f);
+  f.state.tables.hr_reporting_relationships = f.state.tables.hr_reporting_relationships
+    .filter((row) => row.subject_assignment_id !== 'a-worker');
+  Object.assign(f.state.tables.designations.find((row) => row.code === 'AOM'), { code: 'HLM', name: 'Head of Operations' });
+  const result = await f.manager();
+  assert.equal(result.personId, 'aom');
+  assert.equal(result.stepName, 'Head of Operations approval');
 });
