@@ -30,6 +30,13 @@ export function WorkforcePayoutPeriodFilter({ title, audience = "workforce", mod
     event.preventDefault();if(pending)return;
     const query=new URLSearchParams();
     new FormData(event.currentTarget).forEach((value,key)=>query.set(key,String(value)));
+    if (mode === "monthly") {
+      const monthFrom = /^\d{4}-\d{2}$/.test(selectedMonth) ? `${selectedMonth}-01` : "";
+      const monthTo = monthFrom ? payoutSelectionMonthEnd(monthFrom) : undefined;
+      if (!monthTo) return;
+      query.set("from", monthFrom);
+      query.set("to", monthTo);
+    }
     if (mode === "range" && !validPayoutSelectionPeriod(query.get("from") ?? "", query.get("to") ?? "")) return;
     const target=`${pathname}?${query}`;
     startTransition(()=>{
@@ -81,3 +88,4 @@ export function WorkforcePayoutPeriodFilter({ title, audience = "workforce", mod
     </div> : null}
   </>;
 }
+
