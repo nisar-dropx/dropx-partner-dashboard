@@ -210,7 +210,8 @@ export function mergeCpsMonths(parts: CpsSnapshot[]): CpsSnapshot {
       deliveries:a.deliveries+b.deliveries,customer_returns:a.customer_returns+b.customer_returns,
       seller_pickups:a.seller_pickups+b.seller_pickups,seller_returns:a.seller_returns+b.seller_returns,
       salary:a.salary+b.salary,variable:a.variable+b.variable,fuel:a.fuel+b.fuel,van:a.van+b.van,
-      pending_fixed_dates:[...new Set([...(a.pending_fixed_dates??[]),...(b.pending_fixed_dates??[])])]
+      pending_fixed_dates:[...new Set([...(a.pending_fixed_dates??[]),...(b.pending_fixed_dates??[])])],
+      pending_by_date: { ...a.pending_by_date, ...b.pending_by_date }
     })),
     staff: parts.flatMap((p) => p.staff ?? []),
     vehicles: parts.flatMap((p) => p.vehicles ?? []),

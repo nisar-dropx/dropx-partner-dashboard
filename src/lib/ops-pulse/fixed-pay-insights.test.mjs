@@ -33,3 +33,32 @@ test('facets include choices beyond the first display page',()=>{
  const r=fixedPayRows(Array.from({length:120},(_,i)=>row(String(i),i===119?'B':'A')),locs);
  assert.deepEqual(fixedPayChoices(r,clear(),'','code'),['A','B']);
 });
+
+const {fixedPayGroups,filterFixedGroups,sortFixedGroups,fixedPayFacet,fixedPayReasons}=m.exports;
+test('station and associate view retain weighted totals, numeric ranges and missing CPS last',()=>{
+ const data=fixedPayRows([row('1','A',{salary:400}),row('2','A',{salary:200,customer_returns:5}),
+   row('3','B',{pending_fixed_dates:['2026-11-01']})],locs);
+ const stations=fixedPayGroups(data,'station'), people=fixedPayGroups(data,'associate');
+ assert.equal(stations.length,2);
+ assert.equal(people.length,3);
+ assert.equal(stations[0].associates,2);
+ assert.equal(stations[0].cps,24);
+ assert.equal(stations[0].cost,600);
+ const cols={ranges:{cost:{min:'500',max:'600'}}};
+ assert.deepEqual(filterFixedGroups(stations,cols).map(g=>g.label),['A']);
+ assert.deepEqual(filterFixedGroups(people,cols),[]);
+ assert.deepEqual(fixedPayFacet(data,clear(),'','region','station',cols),['KL']);
+ assert.deepEqual(filterFixedGroups(people,{status:'Needs input'}).map(g=>g.label),['3']);
+ assert.deepEqual(filterFixedGroups(people,{station:'A',label:'2'}).map(g=>g.label),['2']);
+ for(const descending of [true,false]) {
+   const sorted=sortFixedGroups(people,{key:'cps',descending});
+   assert.equal(sorted.at(-1).label,'3');
+   assert.equal(sorted[0].label,descending?'1':'2');
+ }
+});
+test('reasons retain dates without double counting repeated evidence',()=>{
+ const day='2026-11-01';
+ const r=row('1','A',{pending_fixed_dates:[day],pending_by_date:{[day]:['Hours missing','Fuel pending']}});
+ assert.deepEqual(fixedPayReasons([r,r]),[{reason:'Hours missing',dates:[day]},{reason:'Fuel pending',dates:[day]}]);
+ assert.match(fixedPayReasons([{...r,pending_by_date:undefined}])[0].reason,/unavailable/);
+});

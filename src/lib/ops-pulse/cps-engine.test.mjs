@@ -68,6 +68,7 @@ test('CPS missing or stale mapping routes stay visibly pending with known parcel
  const r=rebuildCps(base([day('A','2026-10-01')]),f);
  assert.equal(r.daily[0].da,1000);assert.equal(r.associates[0].mapping_status,'Route distance pending');
  assert.ok(r.gaps.some(g=>g.kind.startsWith('Fuel distance pending')));
+ assert.match(r.da_details[0].pending_by_date['2026-10-01'][0],/Fuel distance pending/);
  }
 });
 test('CPS completed route accrues fuel while a parcel import is absent without inventing deliveries',()=>{
@@ -550,6 +551,7 @@ test('mixed fixed and packet pay exposes absent attendance without inventing wag
  const r=rebuildCps(base([day('A','2026-09-01',208)]),f);
  assert.equal(r.daily[0].da,675);assert.equal(r.da_details[0].salary,0);
  assert.deepEqual(r.da_details[0].pending_fixed_dates,['2026-09-01']);
+ assert.match(r.da_details[0].pending_by_date['2026-09-01'][0],/without attendance/);
  assert.ok(r.gaps.some(g=>g.kind==='Fixed pay attendance missing'&&g.dropx_id==='D1'));
  assert.equal(r.da_details[0].periods[0].production_details.reduce((n,p)=>n+p.amount,0),675);
  f.attendance=[{workforce_id:'w1',punch_date:'2026-09-01',status:'P'}];
@@ -581,6 +583,7 @@ test('Dashboard production uploads and dated rate overrides are included once ac
 test('a missing production field retains known fixed pay and flags the incomplete component',()=>{
  const f=facts();f.components.push({payment_method_id:'per-packet',component_code:'UNKNOWN',component_type:'production'});f.mappings[0].payment_values.UNKNOWN=2;
  const r=rebuildCps(base(),f);near(r.daily[0].da,1000);assert.ok(r.gaps.some(g=>/production source/.test(g.kind)));assert.ok(r.da_details[0].pending_fixed_dates.length);
+ assert.match(r.da_details[0].pending_by_date['2026-09-01'].join(' '),/UNKNOWN/);
 });
 
 test('uploaded attendance range wins over shipment attendance and pays exactly once at range end',()=>{
@@ -590,6 +593,7 @@ test('uploaded attendance range wins over shipment attendance and pays exactly o
  f.payout_inputs={attendancePeriods:[{workforce_id:'w1',station_id:'station-a',attendance_basis:'days',effective_from:'2026-09-01',effective_to:'2026-09-02',quantity:1.5}]};
  const r=rebuildCps(base([day(),day('A','2026-09-02')]),f);assert.deepEqual(r.daily.map(d=>d.da),[0,1050]);
  const partial=rebuildCps(base(),f);assert.equal(partial.daily[0].da,0);assert.ok(partial.gaps.some(g=>/full-period/.test(g.kind)));
+ assert.match(partial.da_details[0].pending_by_date['2026-09-01'].join(' '),/full range 2026-09-01.*2026-09-02/);
  f.mappings.push({...f.mappings[0],id:'overlap'});
  const conflict=rebuildCps(base([day(),day('A','2026-09-02')]),f);assert.equal(conflict.daily.reduce((s,d)=>s+d.da,0),0);assert.ok(conflict.gaps.some(g=>/setup changes/.test(g.kind)));
 });
@@ -645,6 +649,7 @@ test('missing configured kilometre input is visible while known pay remains coun
  const f=facts();f.mappings[0].payment_values.KM_RUN=4;
  f.components.push({payment_method_id:'per-packet',payment_field_id:'km',component_code:'KM_RUN',label:'Kilometres',component_type:'production',calculation_type:'count_x_rate',is_custom_production:true});
  const r=rebuildCps(base(),f);assert.equal(r.daily[0].da,1000);assert.ok(r.gaps.some(g=>g.kind==='Kilometres input missing'));
+ assert.match(r.da_details[0].pending_by_date['2026-09-01'].join(' '),/Missing Kilometres/);
 
 });
 
