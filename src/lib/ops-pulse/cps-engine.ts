@@ -218,7 +218,7 @@ function hasFixedDaPay(card: RecordRow, cs: RecordRow[]) {
     !/VAN|VEHICLE|DOCK|FUEL|KILOMET|\bKM\b/i.test(`${c.component_code} ${c.label}`) &&
     num(Object.entries(card.payment_values??{}).find(([k])=>key(k)===key(c.component_code))?.[1])>0);
 }
-export function rebuildCps(base: CpsSnapshot, facts: CpsFacts): CpsSnapshot & { associates: LiveAssociate[]; gaps: CpsGap[]; people: CpsPersonCost[] } {
+export function rebuildCps(base: CpsSnapshot, facts: CpsFacts, includeFixedDays = false): CpsSnapshot & { associates: LiveAssociate[]; gaps: CpsGap[]; people: CpsPersonCost[] } {
   const policyFor = (e: RecordRow, date: string) => (facts.people_policies ?? [])
     .filter(p=>p.designation_code===e.designation && p.effective_from<=date)
     .sort((a,b)=>b.effective_from.localeCompare(a.effective_from))[0];
@@ -853,5 +853,5 @@ export function rebuildCps(base: CpsSnapshot, facts: CpsFacts): CpsSnapshot & { 
       g.href=g.href.replace('https://dashboard.dropxlogistics.com','');
     }
   }
-  return {...base,da_details:summarizeDaDetails(detailDays.filter(d=>selected.has(d.station_code)&&!privateCodes.has(d.dropx_id)&&!privateWorkerIds.has(d.worker_id))),allocation_notices:[...allocationNotices],staff:[...staff.values()].sort((a,b)=>b.amount-a.amount),daily,breakup:lines,associates:associates.filter(r=>selected.has(r.station_code)&&!privateCodes.has(r.dropx_emp_code)).map(r=>({...r,mfn:0,mfn_return:0,total_activity:Math.max(0,num(r.total_activity)-num(r.mfn)-num(r.mfn_return))})),gaps:[...gaps.values()].sort((a,b)=>b.deliveries-a.deliveries||a.first_date.localeCompare(b.first_date)),people:[...people.values()].filter(p=>selected.has(p.station_code)&&!privateCodes.has(p.dropx_id)&&!privateWorkerIds.has(p.id)).sort((a,b)=>b.salary-a.salary)};
+  return {...base,da_details:summarizeDaDetails(detailDays.filter(d=>selected.has(d.station_code)&&!privateCodes.has(d.dropx_id)&&!privateWorkerIds.has(d.worker_id)),includeFixedDays),allocation_notices:[...allocationNotices],staff:[...staff.values()].sort((a,b)=>b.amount-a.amount),daily,breakup:lines,associates:associates.filter(r=>selected.has(r.station_code)&&!privateCodes.has(r.dropx_emp_code)).map(r=>({...r,mfn:0,mfn_return:0,total_activity:Math.max(0,num(r.total_activity)-num(r.mfn)-num(r.mfn_return))})),gaps:[...gaps.values()].sort((a,b)=>b.deliveries-a.deliveries||a.first_date.localeCompare(b.first_date)),people:[...people.values()].filter(p=>selected.has(p.station_code)&&!privateCodes.has(p.dropx_id)&&!privateWorkerIds.has(p.id)).sort((a,b)=>b.salary-a.salary)};
 }

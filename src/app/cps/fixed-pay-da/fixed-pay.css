@@ -210,3 +210,29 @@
 @media (min-width:961px) and (max-width:1080px) {
   body:has(.fixed-pay-workspace) .shell.ops-modern > .sidebar { position:fixed; }
 }
+
+.fp-column-menu:has(.fp-checklist) { width:min(280px,90vw); gap:7px; }
+.fp-checklist,.fp-choices { display:grid; min-width:0; gap:3px; }
+.fp-checklist>input { width:100%; }
+.fp-bulk { display:flex; align-items:center; justify-content:space-between; }
+.fp-bulk button { min-height:24px; padding:2px 0; border:0; color:var(--blue); }
+.fp-choices { max-height:min(185px,27dvh); overflow:auto; overscroll-behavior:contain; }
+.fp-choices label { display:flex; align-items:center; gap:7px; padding:4px; cursor:pointer; overflow-wrap:anywhere; border-radius:4px; }
+.fp-choices label:has(:checked),.fp-choices label:hover { background:var(--soft); }
+.fp-choices input { flex:none; width:14px; height:14px; margin:0; accent-color:var(--blue); }
+.fp-column-menu .fp-checklist input[type=checkbox] { min-height:14px; }
+.fp-person>.fixed-toolbar { margin:0 0 6px; }
+.fp-person>.fixed-toolbar>span { flex:1; color:var(--muted); }
+.fp-person>.fp-scroll { max-height:32vh; container:daily / inline-size; }
+.fp-person .fp-day>tbody>tr>td { height:29px; font-size:11.5px; padding-block:1px; }
+.fp-rate { margin-top:7px; }
+.fp-day .fp-open small { font-size:11px; font-weight:400; }
+.fp-day .fp-open strong { font-size:11.5px; }
+.fp-day .fp-person { padding:5px 10px; }
+.fp-day .fp-reasons { margin-top:5px; }
+.fp-child:has(.fp-person)>.fp-scroll { max-height:60vh; }
+@container fixedpay (max-width:620px) {
+  .fp-column-menu .fp-checklist label { min-height:32px; }
+  .fp-day .fp-open small { font-size:10px; }
+  .fp-person>.fixed-toolbar>span { min-width:90px; }
+}

@@ -734,3 +734,22 @@ test('mapping month rolls over only when scoped activity becomes available', () 
   assert.equal(providerMappingEntryFilters({month:'2026-11'}, '2026-11-01', previous).month, '2026-11');
   assert.equal(providerMappingEntryFilters({month:'all'}, '2026-11-01', previous).month, '');
 });
+
+test('fixed pay day evidence is opt-in, preserves each date across months and stays inside station scope',()=>{
+ const fixed=()=>({
+   workforce_id:'w',worker_id:'w',dropx_id:'DA1',station_code:'A',name:'Test',pay_type:'MG',
+   provider_ids:['0001'],cohort:'guarantee',worked:true,work_basis:'attendance',source:'Card',
+   deliveries:10,customer_returns:2,seller_pickups:0,seller_returns:0,salary:100,variable:20,fuel:5,van:99,
+   date:'2026-09-30',card_from:'2026-09-01',rates:[]
+ });
+ const project=details.exports.summarizeDaDetails;
+ assert.equal(project([fixed()])[0].fixed_days,undefined);
+ assert.equal(project([{...fixed(),cohort:'variable'}],true)[0].fixed_days,undefined);
+ const part=date=>({...base([day('A',date)]),da_details:project([{...fixed(),date},{...fixed(),date,station_code:'B'}],true)});
+ const scoped=cps.exports.cpsForStation(cps.exports.mergeCpsMonths([part('2026-09-30'),part('2026-10-01')]),'A');
+ assert.equal(scoped.da_details.length,1);
+ const [d]=scoped.da_details;
+ assert.deepEqual(d.fixed_days.map(r=>r.date),['2026-09-30','2026-10-01']);
+ assert.equal(d.fixed_days.reduce((n,r)=>n+r.salary,0),d.salary);
+ assert.equal(d.fixed_days.reduce((n,r)=>n+r.deliveries,0),d.deliveries);
+});

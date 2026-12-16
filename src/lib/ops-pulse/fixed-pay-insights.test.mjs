@@ -101,6 +101,15 @@ test('Excel round-trip preserves filtered totals, literal IDs, issue dates and p
  assert.equal(read('Rate cards')[0]['Rate (₹)'],100);
  assert.equal(read('Production')[0]['Minimum deducted'],10);
  assert.ok(book.Sheets.Stations['!autofilter']);
+ const [one]=selected;
+ const dailyRow={...one,fixed_days:[{date,provider_ids:one.provider_ids,worked:true,work_basis:'attendance',
+   salary:100,variable:0,fuel:0,deliveries:10,customer_returns:2,van:50,source:'Card',card_from:date}]};
+ const dailyBook=XLSX.read(await fixedPayWorkbook([dailyRow],date,date,date),{type:'array'});
+ const [line]=XLSX.utils.sheet_to_json(dailyBook.Sheets.Daily);
+ assert.equal(line.Date,date);
+ assert.equal(line['DA cost (₹)'],100);
+ assert.equal(line['CPS (₹)'],8.33);
+ assert.equal(line['Provider IDs'],'001234567890123456');
 });
 
 test('the expanded pay types preserve costs and count a DA only once in the station total',()=>{
@@ -143,4 +152,32 @@ test('column ordering uses displayed managers and keeps ready, no shipment and p
      assert.deepEqual(order('station'),descending?['C','B','A']:['A','B','C']);
    }
  }
+});
+
+test('multi-select combines choices within a column and intersects columns without mixing identities',()=>{
+ const data=fixedPayRows([row('1','A'),row('1','B'),row('2','A',{deliveries:0}),row('3','B',{pending_fixed_dates:['2026-11-01']})],locs);
+ const groups=fixedPayGroups(data,'associate');
+ const selected={station:['A','B'],pending:['No shipments','Needs input']};
+ assert.deepEqual(filterFixedGroups(groups,{selected}).map(g=>g.id),['2|A','3|B']);
+ assert.deepEqual(filterFixedGroups(groups,{selected:{cluster:['Manager A'],label:['1|A','1|B']}}).map(g=>g.id),['1|A']);
+ assert.equal(filterFixedGroups(groups,{selected:{label:[],station:[],pending:[]}}).length,4);
+});
+
+test('day totals reconcile across pay types, providers, months, no-volume dates and missing inputs',()=>{
+ const line=(date,salary,deliveries,overrides={})=>({date,salary,deliveries,customer_returns:0,variable:0,fuel:0,van:900,worked:true,provider_ids:['0001'],work_basis:'attendance',source:'Workforce',card_from:'2026-11-01',...overrides});
+ const first='2026-11-30', second='2026-12-01', third='2026-12-03';
+ const data=fixedPayRows([row('1','A',{salary:120,deliveries:12,customer_returns:2,variable:8,work_dates:[first,second],
+   pending_fixed_dates:[second],pending_by_date:{[second]:['Missing KM']},
+   fixed_days:[line(first,60,10,{customer_returns:2}),line(first,0,2,{variable:8,provider_ids:['0002']}),line(second,60,0)]}),
+   row('1','A',{salary:25,deliveries:0,work_dates:[],pay_type:'People DA CTC',
+     fixed_days:[line(first,15,0,{worked:false}),line(third,10,0,{worked:false})]})],locs);
+ const days=fixedPayGroups(data,'day');
+ assert.deepEqual(days.map(g=>g.label),[first,second,third]);
+ assert.deepEqual(days.map(g=>g.cost),[83,60,10]);
+ assert.deepEqual(days.map(g=>g.workDays),[1,1,0]);
+ assert.deepEqual(days.map(g=>g.cps),[83/14,null,null]);
+ assert.deepEqual(days.map(g=>g.status),['Ready','Needs input','No shipments']);
+ assert.deepEqual(fixedPayReasons(days[1].items),[{reason:'Missing KM',dates:[second]}]);
+ assert.equal(days.reduce((s,g)=>s+g.cost,0),fixedPayTotals(data).cost);
+ assert.equal(fixedPayGroups(fixedPayRows([row('1','A')],locs),'day').length,0);
 });

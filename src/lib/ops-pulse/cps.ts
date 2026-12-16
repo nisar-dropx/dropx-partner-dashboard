@@ -204,7 +204,8 @@ export function mergeCpsMonths(parts: CpsSnapshot[]): CpsSnapshot {
     advertising: parts.flatMap((p) => p.advertising ?? []),
     associates: parts.flatMap((p) => p.associates ?? []),
     da_details: merge(parts.flatMap(p=>p.da_details??[]), p=>`${p.worker_id}|${p.station_code}|${p.cohort}|${p.pay_type ?? ""}`, (a,b)=>({
-      ...a, provider_ids:[...new Set([...a.provider_ids,...b.provider_ids])],
+      ...a, fixed_days:a.fixed_days && b.fixed_days ? [...a.fixed_days,...b.fixed_days] : undefined,
+      provider_ids:[...new Set([...a.provider_ids,...b.provider_ids])],
       work_dates:[...new Set([...a.work_dates,...b.work_dates])], cost_dates:[...new Set([...a.cost_dates,...b.cost_dates])],
       work_bases:[...new Set([...a.work_bases,...b.work_bases])], periods:[...a.periods,...b.periods],
       deliveries:a.deliveries+b.deliveries,customer_returns:a.customer_returns+b.customer_returns,

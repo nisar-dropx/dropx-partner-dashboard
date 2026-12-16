@@ -49,6 +49,14 @@ export async function fixedPayWorkbook(rows: FixedPayRow[], from: string, to: st
     'Work dates':unique(items.flatMap(r=>r.work_dates)),'Work evidence':unique(items.flatMap(r=>r.work_bases)),
     'Cost dates':unique(items.flatMap(r=>r.cost_dates)),
   })));
+  if (rows.some(r=>r.fixed_days?.length)) {
+    add('Daily',fixedPayGroups(rows,'day').sort((a,b)=>a.id.localeCompare(b.id)).map(({items,label})=>({
+      ...identity(items[0]),Date:label,'Pay type':unique(items.map(r=>r.payType)),
+      'Provider IDs':unique(items.flatMap(r=>r.provider_ids)),'Work evidence':unique(items.flatMap(r=>r.work_bases))||'No work evidence',
+      Source:unique(items.flatMap(r=>r.fixed_days?.map(d=>d.source)??[])),...figures(items),
+      'Pending reasons':unique(items.flatMap(r=>r.pending_by_date?.[label]??[])),
+    })));
+  }
   add('Needs input', rows.flatMap(r=>(r.pending_fixed_dates??[]).flatMap(date=>{
     const reasons=r.pending_by_date?.[date];
     return (reasons?.length ? reasons : ['Reason unavailable. Refresh and check the payment setup.'])

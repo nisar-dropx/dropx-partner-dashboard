@@ -43,7 +43,7 @@ export function fixedPayTotals(rows: FixedPayRow[]) {
     noVolume: [...workers.values()].filter(w => w.cost > 0 && w.shipments === 0).length };
 }
 
-export type FixedView = 'station' | 'associate';
+export type FixedView = 'station' | 'associate' | 'day';
 export type FixedMetric = keyof ReturnType<typeof fixedPayTotals>;
 export type FixedColumn = 'label' | 'station' | 'cluster' | FixedMetric;
 export type FixedSort = { key: FixedColumn; descending: boolean };
@@ -52,13 +52,27 @@ export type FixedColumns = {
   station?: string;
   cluster?: string;
   status?: string;
+  selected?: Partial<Record<'label' | 'station' | 'cluster' | 'pending', string[]>>;
   ranges?: Partial<Record<FixedMetric, { min?: string; max?: string }>>;
 };
 
+// Preserve actual per-source amounts. A CTC allocation and a provider activity
+// can describe the same DA-day. They contribute money once and share one date.
+function fixedDayRows(rows: FixedPayRow[]): FixedPayRow[] {
+  return rows.flatMap(row => (row.fixed_days ?? []).map(day => {
+    const pending = row.pending_fixed_dates?.includes(day.date);
+    return {
+      ...row, ...day, fixed_days:[day], periods:[], work_dates:day.worked?[day.date]:[],
+      work_bases:day.worked?[day.work_basis]:[], cost_dates:[day.date],
+      pending_fixed_dates:pending?[day.date]:[], pending_by_date:pending?row.pending_by_date:undefined,
+    };
+  }));
+}
+
 export function fixedPayGroups(rows: FixedPayRow[], view: FixedView) {
   const groups = new Map<string, FixedPayRow[]>();
-  for (const row of rows) {
-    const id = view === 'station' ? row.code : `${row.worker_id}|${row.code}`;
+  for (const row of view === 'day' ? fixedDayRows(rows) : rows) {
+    const id = view === 'station' ? row.code : `${row.worker_id}|${row.code}` + (view==='day'?'|'+row.cost_dates[0]:'');
     const items = groups.get(id);
     if (items) items.push(row);
     else groups.set(id, [row]);
@@ -66,10 +80,10 @@ export function fixedPayGroups(rows: FixedPayRow[], view: FixedView) {
   return [...groups].map(([id, items]) => {
     const first = items[0], totals = fixedPayTotals(items);
     const status = totals.pending ? 'Needs input' : totals.shipments ? 'Ready' : 'No shipments';
-    const searchLabel = view === 'station' ? `${first.code} ${first.stationName} ${first.region}`
+    const searchLabel = view === 'day' ? first.cost_dates[0] : view === 'station' ? `${first.code} ${first.stationName} ${first.region}`
       : `${first.name} ${first.dropx_id} ${items.flatMap(row => row.provider_ids).join(' ')}`;
     const managerName = first.cluster.split(', ').map(item => item.split(' · ').pop()).join(', ');
-    return { id, items, searchLabel, managerName, label: view === 'station' ? first.code : first.name, station: first.code, cluster: first.cluster, status, ...totals };
+    return { id, items, searchLabel, managerName, label: view === 'day' ? first.cost_dates[0] : view === 'station' ? first.code : first.name, station: first.code, cluster: first.cluster, status, ...totals };
   });
 }
 export type FixedGroup = ReturnType<typeof fixedPayGroups>[number];
@@ -91,7 +105,12 @@ export function filterFixedGroups(groups: FixedGroup[], filters: FixedColumns) {
   const cluster = filters.cluster?.trim().toLowerCase();
   const text = filters.label?.trim().toLowerCase(), station = filters.station?.trim().toLowerCase();
   const ranges = Object.entries(filters.ranges ?? {}) as [FixedMetric, {min?:string;max?:string}][];
+  const selected = filters.selected;
   return groups.filter(g => {
+    if (selected?.label?.length && !selected.label.includes(g.id)) return false;
+    if (selected?.cluster?.length && !selected.cluster.includes(g.cluster)) return false;
+    if (selected?.station?.length && !selected.station.includes(g.station)) return false;
+    if (selected?.pending?.length && !selected.pending.includes(g.status)) return false;
     if (text && !g.searchLabel.toLowerCase().includes(text)) return false;
     if (station && !`${g.station} ${g.items[0].stationName}`.toLowerCase().includes(station)) return false;
     if (cluster && !g.cluster.toLowerCase().includes(cluster)) return false;

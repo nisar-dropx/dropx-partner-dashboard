@@ -22,15 +22,18 @@ export type CpsDaPeriod = {
   salary: number; variable: number; fuel: number; van: number;
   production_details?: CpsProductionDetail[];
 };
+export type CpsFixedDay = Pick<CpsDaDay, "date" | "provider_ids" | "worked" | "work_basis" |
+  "deliveries" | "customer_returns" | "salary" | "variable" | "fuel" | "van" | "source" | "card_from">;
 export type CpsDaDetail = Omit<CpsDaDay, "date" | "worked" | "work_basis" | "card_from" | "rates" | "source" | "pending_fixed_pay" | "pending_reasons" | "production_details"> & {
   work_dates: string[]; cost_dates: string[]; work_bases: string[]; periods: CpsDaPeriod[];
+  fixed_days?: CpsFixedDay[];
   pending_fixed_dates?: string[];
   pending_by_date?: Record<string, string[]>;
 };
 const amounts = ["deliveries", "customer_returns", "seller_pickups", "seller_returns", "salary", "variable", "fuel", "van"] as const;
 // One identity may have multiple provider IDs. Days are distinct and salary is
 // already allocated once by the engine; this projection never recalculates pay.
-export function summarizeDaDetails(days: CpsDaDay[]): CpsDaDetail[] {
+export function summarizeDaDetails(days: CpsDaDay[], includeFixedDays = false): CpsDaDetail[] {
   const groups = new Map<string, CpsDaDetail>();
   for (const d of days) {
     const k = `${d.worker_id}|${d.station_code}|${d.cohort}|${d.pay_type ?? ""}`;
@@ -40,6 +43,10 @@ export function summarizeDaDetails(days: CpsDaDay[]): CpsDaDetail[] {
         cohort:d.cohort, pay_type:d.pay_type, provider_ids:[], work_dates:[], cost_dates:[], work_bases:[], periods:[],
         deliveries:0, customer_returns:0, seller_pickups:0, seller_returns:0, salary:0, variable:0, fuel:0, van:0 };
       groups.set(k,g);
+    }
+    if (includeFixedDays && d.cohort === "guarantee") {
+      const {date, provider_ids, worked, work_basis, deliveries, customer_returns, salary, variable, fuel, van, source, card_from} = d;
+      (g.fixed_days ??= []).push({date, provider_ids, worked, work_basis, deliveries, customer_returns, salary, variable, fuel, van, source, card_from});
     }
     for (const field of amounts) g[field] += d[field];
     if (d.pending_fixed_pay) {

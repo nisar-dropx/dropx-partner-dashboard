@@ -16,7 +16,7 @@ import { cpsMonthSlices, mergeCpsMonths, type CpsSnapshot } from "./cps";
 // No cookies/auth context inside the cache. Every read is scoped first and every
 // company, station list and exact date range participates in the cache key.
 const snapshot = cache(
-  async (company: string, from: string, to: string, codesKey: string) => {
+  async (company: string, from: string, to: string, codesKey: string, includeFixedDays: boolean) => {
     const codes: string[] = JSON.parse(codesKey);
     if (!supabaseAdmin) throw Error("CPS data is temporarily unavailable.");
     const attendanceFrom = workforcePaymentMonthStart(from);
@@ -331,6 +331,7 @@ const snapshot = cache(
         advertising: advertising.rows,
       } as CpsSnapshot,
       sourceFacts,
+      includeFixedDays,
     );
     return { ...rebuilt, daily: applyCpsTargets(rebuilt.daily, targets.data ?? [], stationFlags.data ?? []) };
   },
@@ -340,6 +341,7 @@ export async function loadCpsSnapshot(
   from: string,
   to: string,
   locations: { station_code: string }[],
+  options?: { includeFixedDays?: boolean },
 ) {
   if (!locations.length)
     return {
@@ -353,6 +355,6 @@ export async function loadCpsSnapshot(
   const parts: CpsSnapshot[] = [];
   // Bound database concurrency; a date range never becomes a single oversized RPC.
   for (const slice of cpsMonthSlices(from, to))
-    parts.push(await snapshot(company, slice.from, slice.to, codes));
+    parts.push(await snapshot(company, slice.from, slice.to, codes, options?.includeFixedDays === true));
   return parts.length === 1 ? parts[0] : mergeCpsMonths(parts);
 }
