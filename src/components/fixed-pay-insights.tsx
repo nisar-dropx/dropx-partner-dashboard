@@ -168,6 +168,29 @@ export function FixedPayInsights({rows,from,to,today,sourceDate,canExport}:{rows
     [d,fixedPayFacet(rows,filters,search,d,view,columns)])) as Record<FixedPayDimension,string[]>,[rows,filters,search,view,columns]);
   const filtered=useMemo(()=>groups.flatMap(g=>g.items),[groups]);
   const total=useMemo(()=>fixedPayTotals(filtered),[filtered]);
+  const [exporting,setExporting] = useState(false);
+  const [exportError,setExportError] = useState('');
+  async function exportExcel() {
+    if (!canExport || exporting || !filtered.length) return;
+    setExporting(true);
+    setExportError('');
+    try {
+      const {fixedPayWorkbook} = await import('@/lib/ops-pulse/fixed-pay-workbook');
+      const bytes = await fixedPayWorkbook(filtered,from,to,sourceDate);
+      const url = URL.createObjectURL(new Blob([new Uint8Array(bytes)],{
+        type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      }));
+      const link = document.createElement('a');
+      link.href=url;
+      link.download=`fixed-pay-da-${from}-to-${to}.xlsx`;
+      link.click();
+      window.setTimeout(()=>URL.revokeObjectURL(url),60000);
+    } catch {
+      setExportError('Excel export failed. Retry or choose a shorter date range.');
+    } finally {
+      setExporting(false);
+    }
+  }
   function pageOne(){stations.setPage(0);associates.setPage(0);}
   function apply(first=start,last=end){
     const q=new URLSearchParams(params.toString());
@@ -211,8 +234,14 @@ export function FixedPayInsights({rows,from,to,today,sourceDate,canExport}:{rows
       </div>
       <small>{groups.length} results · {count(total.workDays)} DA-days · {total.noVolume} DAs with cost but no shipments</small>
       <TableControls table={table}/>
-      {canExport && <button disabled={!filtered.length} onClick={exportCsv}>Export filtered CSV</button>}
+      {canExport && <div className="fp-actions">
+        <button className="fp-primary" disabled={!filtered.length || exporting || pending} onClick={exportExcel}>
+          {exporting?'Preparing…':'Export Excel'}
+        </button>
+        <button disabled={!filtered.length || pending} onClick={exportCsv}>Export filtered CSV</button>
+      </div>}
     </div>
+    {exportError && <p role="alert">{exportError}</p>}
     <PayTable key={view} table={table}/>
     <details className="fp-help"><summary>How CPS is calculated</summary>
       <p>Fixed pay or minimum guarantee, variable pay and fuel divided by deliveries plus C-returns. Vehicle rent is excluded. Days count each associate once per date. Costs are estimates before deductions.</p>
