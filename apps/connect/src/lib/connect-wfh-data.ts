@@ -272,7 +272,7 @@ export async function createConnectWfhRequest(input: {
     approver_user_id: string;
     approver_person_id: string;
     approver_name: string;
-    route_id: string;
+    route_id: string | null;
     resolved_via: string;
     original_approver_person_id: string | null;
     fallback_reason: string | null;
@@ -346,16 +346,19 @@ export async function createConnectWfhRequest(input: {
           .eq("person_id", eng!.data!.person_id)
           .maybeSingle() : null;
         if (link?.data?.status === "active" && link.data.user_id) {
+          // route_id is uuid | null on hr_wfh_approval_steps — an empty string
+          // fails insert with "invalid input syntax for type uuid" and DropX One
+          // surfaces that as the generic "Unable to submit work from home."
           routeName = "Reporting manager (WFH)";
           steps = [{
             step_name: "Reporting manager approval",
             approver_user_id: link.data.user_id,
             approver_person_id: eng!.data!.person_id,
             approver_name: String(person!.data!.display_name ?? ""),
-            route_id: "",
-            resolved_via: "configured_designation" as const,
+            route_id: null,
+            resolved_via: "fallback" as const,
             original_approver_person_id: null,
-            fallback_reason: null
+            fallback_reason: "No work_from_home approval route configured for this designation"
           }];
         }
       }
