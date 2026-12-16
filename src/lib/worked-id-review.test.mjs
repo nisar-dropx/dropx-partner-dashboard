@@ -1,6 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { workedIdDayCost } from "./worked-id-day-cost.ts";
+import { cpsShipmentCount } from "./ops-pulse/cps.ts";
 import {
   workedIdCounts,
   workedIdActivityTotals,
@@ -10,6 +12,27 @@ import {
   workedIdDeliveryRoles,
   workedIdErrorMessage,
 } from "./worked-id-review.ts";
+
+test("day CPS uses daily gross and counts credited deliveries and C-returns once", () => {
+  const day = { baseAmount: 419.35, cpsShipments: cpsShipmentCount(13, 0) };
+  assert.equal(workedIdDayCost([day], true, false).cps.toFixed(2), "32.26");
+  const shared = { ...day, cpsShipments: cpsShipmentCount(13, 2) };
+  const result = workedIdDayCost([shared, { ...shared, baseAmount: 30.65 }], true, false);
+  assert.equal(result.shipments, 15);
+  assert.equal(result.cps, 30);
+  assert.equal(workedIdDayCost([{ baseAmount: 0, cpsShipments: 1 }], true, false).cps, 0);
+});
+
+test("daily CPS stays unavailable for missing, excluded or bulk evidence", () => {
+  const day = { baseAmount: 450, cpsShipments: 15 };
+  for (const rows of [[], [{ ...day, cpsShipments: 0 }], [{ baseAmount: 450 }],
+    [{ ...day, exclusion: {} }], [day, { ...day, cpsShipments: 16 }],
+    [{ ...day, attendanceRange: { effectiveFrom: "2026-12-01", effectiveTo: "2026-12-15" } }]]) {
+    assert.equal(workedIdDayCost(rows, true, false).cps, null);
+  }
+  assert.equal(workedIdDayCost([day], false, false).cps, null);
+  assert.equal(workedIdDayCost([day], true, true).cps, null);
+});
 
 test('whole-day pickup and delivery totals count transferred station rows once',()=>{
  const day={workerId:'w',date:'2026-11-01',ownDeliveries:3,sourceCounts:{c_return:21,mfn:44}};

@@ -3,6 +3,10 @@ import {workedIdMonth,workedIdErrorMessage} from '../../../../lib/worked-id-revi
 const station='11111111-1111-1111-1111-111111111111';
 function route({allowed=true,failure=false,db=null,readOnly=false,refresh,scopeIds,allLocations=false}={}){
  const calls=[];const mocks={
+  '@/lib/workforce-payout-loader':{loadWorkforcePayoutRows:async(...args)=>{
+    calls.push(args);
+    return {rows:[{locationId:station,paymentDetailsAvailable:true,dailyBreakdown:[{date:'2026-11-20',baseAmount:450,cpsShipments:15}]}]};
+  }},
   '@/lib/authorization':{getAuthorization:async()=>({companyId:'company',userId:'viewer',readOnly,hasAllLocationAccess:allLocations,locationScopeIds:allowed?(scopeIds||[station]):[]}),hasPermission:()=>true},
   '@/lib/provider-mapping-access':{currentProviderMappingPageCode:()=> 'ops_provider_mapping'},
   '@/lib/worked-id-review':{workedIdMonth,workedIdErrorMessage},
@@ -18,6 +22,17 @@ function route({allowed=true,failure=false,db=null,readOnly=false,refresh,scopeI
  return {...m.exports,calls};
 }
 const get=(extra={})=>new Request('https://ops.dropxlogistics.com/api/provider-mapping/worked-id-review?'+new URLSearchParams({station,month:'2026-11',provider:'2001',...extra}));
+test('review returns shipment counts only with the scoped daily pay request',async()=>{
+ const r=route();
+ const response=await r.GET(get({provider:'',worker:station}));
+ assert.equal(response.status,200);
+ assert.equal((await response.json()).pay[0].days[0].cpsShipments,15);
+ assert.deepEqual(r.calls[0][1].locationScopeIds,[station]);
+ assert.deepEqual(r.calls[0][4],{workforceIds:[station],includeLossRecoveries:false,includeReviewShipments:true});
+ const denied=route({allowed:false});
+ assert.equal((await denied.GET(get({provider:'',worker:station}))).status,400);
+ assert.equal(denied.calls.length,0);
+});
 test('provider drill-down rejects out-of-scope stations before loading personal details',async()=>{
  const r=route({allowed:false});assert.equal((await r.GET(get())).status,400);assert.equal(r.calls.length,0);
 });

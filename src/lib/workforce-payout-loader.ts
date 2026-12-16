@@ -1,4 +1,5 @@
 import { indexPayoutNilMaps } from "@/lib/workforce-payout-nil-map";
+import { cpsShipmentCount } from "@/lib/ops-pulse/cps";
 import { applyCountInclusions } from "@/lib/payout-count-inclusion";
 import { driverAbsentDayBreakdown } from "@/lib/adhoc-driver";
 import { workedIdAbsenceDays, workedIdAbsenceReason, workedIdAbsentBreakdown } from './worked-id-absence';
@@ -131,6 +132,8 @@ export type WorkforcePayoutLoadScope = {
   providerCostSegmentsOnly?: boolean;
   /** Only honored for read-only provider cost segments; never changes payroll eligibility. */
   providerDailyCostBasis?: "delivery_days";
+  /** Read-only shipment evidence for the Worked ID review. */
+  includeReviewShipments?: boolean;
 };
 
 export async function loadWorkforcePayoutRows(
@@ -642,7 +645,8 @@ export async function loadWorkforcePayoutRows(
   }
   const aggregateShipmentDeliveriesByWorkerStationDate = (
     rows: any[],
-    resolutionByRow: Map<any, ReturnType<typeof resolveShipmentPayoutMapping>>
+    resolutionByRow: Map<any, ReturnType<typeof resolveShipmentPayoutMapping>>,
+    reviewCounts?: Map<string, number>
   ) => {
     const totals = new Map<string, number>();
     for (const row of rows) {
@@ -652,12 +656,18 @@ export async function loadWorkforcePayoutRows(
       if (resolution?.kind !== "mapped" || !resolution.workforceId || !stationId || !date) continue;
       const key = providerAttendanceLocationKey(resolution.workforceId, stationId, date);
       totals.set(key, (totals.get(key) ?? 0) + Math.max(0, Number(row.total_delivery ?? 0) || 0));
+      // Count each credited fact once, even if several payment methods match.
+      if (reviewCounts && scopedIdentityIds.has(resolution.workforceId)) {
+        reviewCounts.set(key, (reviewCounts.get(key) ?? 0) + cpsShipmentCount(row.total_delivery, row.c_return));
+      }
     }
     return totals;
   };
+  const reviewCounts = scope.includeReviewShipments ? new Map<string, number>() : undefined;
   const authorizedShipmentDeliveriesByWorkerStationDate = aggregateShipmentDeliveriesByWorkerStationDate(
     metricsResult.data ?? [],
-    shipmentResolutionByRow
+    shipmentResolutionByRow,
+    reviewCounts
   );
   const attendanceShipmentDeliveriesByWorkerStationDate = aggregateShipmentDeliveriesByWorkerStationDate(
     thresholdMetricRows,
@@ -1571,6 +1581,10 @@ export async function loadWorkforcePayoutRows(
     const deductions = deductionBreakdown.reduce((sum, line) => sum + line.amount, 0);
     const payoutRow = {
       ...row,
+      dailyBreakdown: reviewCounts ? row.dailyBreakdown.map(day => ({
+        ...day,
+        cpsShipments: reviewCounts.get(providerAttendanceLocationKey(workforceId, row.locationId, day.date))
+      })) : row.dailyBreakdown,
       history: historyByWorkforceId.get(workforceId) ?? [],
       incentiveAmount,
       incentiveBreakdown: (incentive?.plans ?? []).map((plan) => ({
