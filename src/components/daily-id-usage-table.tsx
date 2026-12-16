@@ -2,6 +2,7 @@
 import { ChevronRight } from "lucide-react";
 import styles from "./daily-id-usage-table.module.css";
 import { useEffect, useMemo, useState } from "react";
+import { workedIdChecks, workedIdDailyNeedsReview } from "@/lib/worked-id-history";
 import { dailyUsageStatus } from "@/lib/daily-id-usage";
 
 export function DailyIdUsageTable({
@@ -57,15 +58,10 @@ export function DailyIdUsageTable({
   const pageEntries = entries.slice(page * 30, (page + 1) * 30);
   const editable = (r: any) =>
     !r.lockReason && r.hasPaySetup && !r.reviewElsewhere;
-  const mismatch = (r: any) =>
-    !r.lockReason &&
-    !["worked", "not_worked"].includes(r.decision) &&
-    r.hasStationDeliveryData &&
-    ((r.punches > 0 && !r.ownDeliveries) ||
-      (!r.punches && r.ownDeliveries > 0));
+  const mismatch = workedIdDailyNeedsReview;
   const metrics = [
     [new Set(rows.map((r) => r.workerId)).size, "Associates"],
-    [rows.filter((r) => r.punches > 0).length, "Days with biometric punch"],
+    [new Set(rows.filter(r=>r.punches || r.linkedPunchStations?.length).map(r=>r.workerId+"|"+r.date)).size, "Days with biometric punch"],
     [rows.filter(mismatch).length, "Attendance / delivery gaps"],
     [rows.filter((r) => r.paymentLocked).length, "Payment-locked days"],
   ];
@@ -240,6 +236,8 @@ export function DailyIdUsageTable({
                         <td>
                           {r.punches
                             ? `${r.punches} biometric punches`
+                            : r.linkedPunchStations?.length ? "Punch at " + r.linkedPunchStations.join(", ")
+                            : r.unlocatedPunch ? "Check punch location"
                             : r.bulkPeriods?.length
                               ? "Bulk · period total"
                               : "No biometric punch"}
@@ -285,7 +283,7 @@ export function DailyIdUsageTable({
                                       : ""
                               }
                             >
-                              {dailyUsageStatus(r)}
+                              {workedIdChecks(r).join(" · ") || dailyUsageStatus(r)}
                             </span>
                           </div>
                           {r.lockReason && (

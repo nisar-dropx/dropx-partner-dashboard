@@ -8,5 +8,7 @@ export function workedIdPaymentLocks(mapping:PaymentLock[],payments:PaymentLock[
  return result;
 }
 export function workedIdLockOn(locks:ReadonlyMap<string,PaymentLock[]>,worker:string,date:string) {
- return (locks.get(worker)||[]).find(lock=>lock.from_date<=date&&lock.to_date>=date);
+ const rows = locks.get(worker) || [];
+ const current = (lock:PaymentLock) => lock.from_date <= date && lock.to_date >= date;
+ return rows.find(lock=>current(lock) && /^Ad hoc (processed|paid) · /i.test(lock.reason)) || rows.find(current);
 }

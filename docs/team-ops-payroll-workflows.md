@@ -1761,3 +1761,21 @@ be checked through a read-only ticket refresh before resubmission.
 Tests: dispute processing/source SQL suite (repeatable migration, immediate and
 final-stage rejection, scope/role/version, terminal retry and applied-source
 guards), `dispute-live-state.test.mjs`, scoped TypeScript and production build.
+
+### Worked ID cross-station review · 16 December 2026
+
+Use Provider ID Mapping → Review → Cross-station review. The unit of review is
+one DA and work date. A punch outside the dated fixed-pay station, an unlocated
+punch or a delivery report elsewhere for a mapped ID is evidence for review.
+Neither the punch location nor the number of provider IDs creates another day.
+The review list groups dates by DA. Choose one pay station and verify the
+selected dates before saving. Review ID loans, split work, Nill Maps, existing
+allocations and manual attendance separately. A one-day loan does not change
+the permanent mapping. Processed ad hoc days stay accessible under All.
+
+The station check RPC and save RPC are service-only. The save rechecks dates
+under the payroll lock. A pending day marks the fixed-pay calculation incomplete.
+No migration step rewrites raw punches, published payslips, paid requests or
+past allocations. Verify old overlaps with Ops and Finance before corrections.
+Run the worked-id-review test suite before release. Apply only the reviewed
+worked_id_source_integrity migration before deploying the dependent code.

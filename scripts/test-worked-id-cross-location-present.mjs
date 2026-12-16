@@ -10,11 +10,21 @@ export async function testCrossLocationPresent(db,{id,company,station,owner,acto
   await db.query("insert into field_executive_provider_mappings select (jsonb_populate_record(null::field_executive_provider_mappings,to_jsonb(m)||jsonb_build_object('id',gen_random_uuid(),'workforce_id',$1::uuid,'provider_member_id',$2::text,'station_id',$3::uuid))).* from field_executive_provider_mappings m where workforce_id=$4 limit 1",[w,code,st,owner]);
  }
  await db.query("insert into attendance_punches(id,company_id,account_id,location_id,punch_date,source) values(gen_random_uuid(),$1,$2,$3,$4,'biometric')",[company,worker,station,date]);
+ await db.query("insert into attendance_daily(id,company_id,workforce_id,location_id,punch_date,status,work_minutes,in_time) values(gen_random_uuid(),$1,$2,$3,$4,'P',480,'2026-11-25 03:30+00')",[company,worker,station,date]);
  const entry=(decision,version)=>({workerId:worker,stationId:station,date,decision,version,reason:'Verified other station duties with supervisor',shares:[]});
  const save=e=>db.query('select save_workforce_worked_id_batch($1,$2,$3)',[company,actor,JSON.stringify([e])]);
  await assert.rejects(save({...entry('other_present',0),reason:''}),/reason/);
  await assert.rejects(save(entry('confirmed_work',0)),/mapped deliveries/);
- await save(entry('other_present',0));
+ const checks=async()=> (await db.query('select worked_id_station_checks($1,$2,$2,array[$3::uuid]) checks',[company,date,station])).rows[0].checks.filter(c=>c.worker===worker);
+ assert.deepEqual(await checks(),[]);
+ await db.query("update attendance_punches set location_id=$1 where account_id=$2 and punch_date=$3",[otherStation,worker,date]);
+ assert.deepEqual(await checks(),[{station_id:station,worker,day:date,other_punch:true,other_report:false,pending:true}]);
+ const stationSave=days=>db.query('select save_worked_id_station_batch($1,$2,$3)',[company,actor,JSON.stringify(days)]);
+ await assert.rejects(stationSave([entry('other_present',0),entry('other_present',0)]),/one pay station/);
+ await stationSave([entry('other_present',0)]);
+ await assert.rejects(stationSave([entry('other_present',0)]),/changed/);
+ assert.equal((await checks())[0].pending,false);
+ await db.query("update attendance_punches set location_id=$1 where account_id=$2 and punch_date=$3",[station,worker,date]);
  const review=(await db.query('select decision,reason from workforce_worked_id_reviews where workforce_id=$1 and work_date=$2',[worker,date])).rows[0];
  assert.equal(review.decision,'confirmed_work');assert.match(review.reason,/Other - Mark Present:/);
  const facts=(await db.query('select status from workforce_payout_attendance_facts where workforce_id=$1 and punch_date=$2',[worker,date])).rows;
@@ -32,5 +42,22 @@ export async function testCrossLocationPresent(db,{id,company,station,owner,acto
  await assert.rejects(save({...shared,version:3,shares:[{...shared.shares[0],quantities:{...counts,total_delivery:4}}]}),/exceeds/);
  assert.deepEqual((await db.query('select count(*) n from workforce_worked_id_events')).rows,before.rows,'Failed saves are atomic');
  assert.equal((await db.query("select has_function_privilege('authenticated','public.save_workforce_worked_id_batch(uuid,uuid,jsonb)','execute') ok")).rows[0].ok,false);
+ // Two separate source IDs on one day must produce one recipient review.
+ const second=id(4205),member='SECOND-SOURCE';
+ await db.query("insert into field_executive_provider_mappings select (jsonb_populate_record(null::field_executive_provider_mappings,to_jsonb(m)||jsonb_build_object('id',gen_random_uuid(),'provider_member_id',$1::text))).* from field_executive_provider_mappings m where workforce_id=$2 limit 1",[member,otherOwner]);
+ await db.query("insert into cps_shipment_daily select (jsonb_populate_record(null::cps_shipment_daily,to_jsonb(s)||jsonb_build_object('id',$1::uuid,'provider_employee_id',$2::text))).* from cps_shipment_daily s where id=$3",[second,member,src]);
+ const next={...shared,version:3,shares:[shared.shares[0],{...shared.shares[0],source_shipment_id:second}]};
+ await assert.rejects(save({...next,shares:[...shared.shares,...shared.shares]}));
+ await assert.rejects(save({...next,shares:[shared.shares[0],{...next.shares[1],owner_worked:false}]}),/Conflicting attendance|another review|owner/i);
+ await db.query("update stations set provider_id=$1 where id=$2",[id(4206),otherStation]);
+ await db.query("insert into provider_member_nil_maps(company_id,provider_id,station_id,provider_member_id,effective_from,effective_to) values($1,$2,$3,$4,$5,$5)",[company,id(4206),otherStation,member,date]);
+ await assert.rejects(save(next),/Nill Map/);
+ assert.deepEqual((await db.query('select count(*) n from workforce_worked_id_events')).rows,before.rows);
+ await db.query('delete from provider_member_nil_maps where provider_member_id=$1',[member]);
+ await save(next);
+ const saved=await db.query('select r.id,count(*) n from workforce_worked_id_reviews r join workforce_worked_id_shares sh on sh.review_id=r.id where r.workforce_id=$1 and r.work_date=$2 group by r.id',[worker,date]);
+ assert.equal(saved.rows.length,1);assert.equal(Number(saved.rows[0].n),2);
+ const attendance=await db.query("select id from workforce_payout_attendance_facts where workforce_id=$1 and punch_date=$2 and status='P'",[worker,date]);
+ assert.equal(attendance.rows.length,1);
  console.log('Other Present and cross-location source: required remarks, one Present fact, stale checks, context reset, original-source preservation, conservation and private RPC passed.');
 }

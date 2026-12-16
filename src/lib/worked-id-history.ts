@@ -20,7 +20,7 @@ export function workedIdRowVisible(r: any, daily: boolean, deliveryGap: boolean,
   const fixed = r.hasFixedPay ?? r.hasPaySetup;
   if (deliveryGap) return fixed && r.ownDeliveries > 0 && r.punches === 0;
   if (lowDelivery) return fixed && r.ownDeliveries > 0 && r.ownDeliveries < 15;
-  return r.version > 0 || (fixed && r.ownDeliveries === 0);
+  return Boolean(r.crossStationReview) || (fixed && r.ownDeliveries === 0);
 }
 
 /** Resolve once per associate/date, independent of which station/tab displays it. */
@@ -35,14 +35,22 @@ export function workedIdReviewByDay(reviews: any[]) {
   return result;
 }
 
+// Payment coverage and a manually saved attendance decision are distinct.
+export function workedIdAdhocProcessed(r: any) {
+  return /^Ad hoc (processed|paid) · /i.test(r.lockReason || '');
+}
+
 export function workedIdPending(r: any) {
+  if (workedIdAdhocProcessed(r)) return false;
+  if (r.crossStationReview) return !!r.crossStationPending;
   return (!r.resolvedByAllocation && ['pending', 'reopened'].includes(r.decision)) ||
     r.training?.status === 'pending' || Boolean(r.ownerAbsenceNeedsReview);
 }
 
 export function workedIdDailyNeedsReview(r: any) {
-  return !r.lockReason && !r.ownerExcluded && workedIdPending(r) && r.hasStationDeliveryData &&
-    ((r.punches > 0 && !r.ownDeliveries) || (!r.punches && r.ownDeliveries > 0));
+  if (r.lockReason || r.ownerExcluded || !workedIdPending(r)) return false;
+  return Boolean(r.crossStationReview || (r.hasStationDeliveryData &&
+    ((r.punches > 0 && !r.ownDeliveries) || (!r.punches && r.ownDeliveries > 0))));
 }
 
 export function workedIdAllocationState(own: any[], assigned: Map<string, number>, absentOwners: Set<string>) {
@@ -53,4 +61,36 @@ export function workedIdAllocationState(own: any[], assigned: Map<string, number
   const remainingDeliveries = own.reduce((n, s) => n + Math.max(0, Number(s.total_delivery || 0) - (assigned.get(s.id) || 0)), 0);
   return { allocatedDeliveries, remainingDeliveries,
     resolvedByAllocation: total > 0 && remainingDeliveries === 0 && own.some(s => absentOwners.has(s.id)) };
+}
+
+// Indicators are prompts to review evidence, never a payout decision.
+export function workedIdChecks(r:any) {
+  const checks:string[] = [];
+  if (r.crossStationPunch) checks.push(r.unlocatedPunch ? "Verify punch location" : "Punch outside the fixed-pay station");
+  if (r.crossStationReport) checks.push("Mapped ID used at another station");
+  if (r.nilReports?.length) checks.push("Nill Map overlaps a dated ID");
+  if (r.unlocatedPunch) checks.push("Punch location missing");
+  if ((r.decision === "not_worked" || r.ownerExcluded) && (r.punches || r.linkedPunchStations?.length))
+    checks.push("Absence with a biometric punch");
+  if (workedIdAdhocProcessed(r) && ["worked","confirmed_work"].includes(r.decision))
+    checks.push("Ad hoc payment and confirmed work");
+  if (r.linkedPayConflict) checks.push("Check fixed pay at both stations");
+  return checks;
+}
+
+// Keep a cross-station mismatch in one queue and show one count per date.
+export function workedIdStationQueue(r:any, crossView:boolean) {
+  return crossView ? !!r.crossStationReview : !(r.crossStationDay && workedIdPending(r));
+}
+export function workedIdDayCount(rows:any[]) {
+  return new Set(rows.map(r=>r.workerId+'|'+r.date)).size;
+}
+export function workedIdMatchingDates(drafts:any[],stationId:string) {
+  return drafts.map(d=>{
+    const r=d.row;
+    const enabled=r.crossStationPending && r.stationId===stationId && !r.lockReason &&
+      !r.reviewElsewhere && !r.unlocatedPunch && !r.nilReports?.length && !d.shares.length &&
+      !r.bulkPeriods?.length && !r.training && r.hasFixedPay && !r.version;
+    return {...d,enabled:Boolean(enabled),decision:enabled ? (r.ownDeliveries>0?'confirmed_work':'other_present') : d.decision};
+  });
 }

@@ -55,3 +55,38 @@ test('Daily ID usage does not reopen resolved mismatches from raw biometric evid
  assert.equal(workedIdDailyNeedsReview({...raw,hasStationDeliveryData:false}),false);
  assert.equal(workedIdDailyNeedsReview({...raw,decision:'reopened'}),true);
 });
+
+test('processed ad hoc days remain viewable and leave the pending queue',()=>{
+ for (const status of ['processed','paid']){
+  const row={decision:'pending',lockReason:'Ad hoc '+status+' · REF',hasFixedPay:true,ownDeliveries:29,punches:0};
+  assert.equal(workedIdRowVisible(row,false,true),true);
+  assert.equal(workedIdPending(row),false);
+ }
+ assert.equal(workedIdPending({decision:'pending',lockReason:'Ad hoc processing · REF'}),true);
+});
+
+test('evidence checks never turn a past absence into new payroll credit',async()=>{
+ const {workedIdChecks}=await import('./worked-id-history.ts');
+ const day={decision:'not_worked',linkedPunchStations:['XPT']};
+ assert.equal(workedIdPending(day),false);
+ assert.deepEqual(workedIdChecks(day),['Absence with a biometric punch']);
+ assert.equal(workedIdChecks({decision:'confirmed_work',lockReason:'Ad hoc paid · REF'}).length,1);
+ assert.deepEqual(workedIdChecks({decision:'worked',punches:2}),[]);
+});
+
+test('station review groups once per DA-day and selects only the chosen station and safe dates',async()=>{
+ const {workedIdStationQueue,workedIdDayCount,workedIdMatchingDates}=await import('./worked-id-history.ts');
+ const d={date:'2026-12-01',workerId:'w',stationId:'x',crossStationReview:true,crossStationPending:true,crossStationDay:true,hasFixedPay:true,decision:'pending'};
+ const rows=[d,{...d,stationId:'y'},{...d,date:'2026-12-02',ownDeliveries:12}];
+ assert.equal(workedIdDayCount(rows),2);
+ assert.ok(workedIdStationQueue(d,true));assert.equal(workedIdStationQueue(d,false),false);
+ assert.equal(workedIdStationQueue({...d,crossStationReview:false},true),false);
+ assert.equal(workedIdPending({...d,crossStationPending:false}),false);
+ const selected=workedIdMatchingDates(rows.map(row=>({row,shares:[]})),'x');
+ assert.deepEqual(selected.map(r=>r.enabled),[true,false,true]);
+ assert.equal(selected[0].decision,'other_present');
+ assert.equal(selected[2].decision,'confirmed_work');
+ for(const extra of [{lockReason:'Paid'},{version:1},{unlocatedPunch:true},{nilReports:['N']},{bulkPeriods:[{}]},{reviewElsewhere:true}])
+  assert.equal(workedIdMatchingDates([{row:{...d,...extra},shares:[]}],'x')[0].enabled,false);
+ assert.equal(workedIdMatchingDates([{row:d,shares:[{}]}],'x')[0].enabled,false);
+});

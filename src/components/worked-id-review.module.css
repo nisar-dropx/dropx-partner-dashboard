@@ -523,3 +523,20 @@
 .splitWorkers table { width: 100%; min-width: 0; table-layout: fixed; font-size: 13px; }
 .splitWorkers th, .splitWorkers td { padding: 7px 5px; white-space: normal; overflow-wrap: anywhere; }
 .splitWorkers input[type="number"] { box-sizing: border-box; width: 100%; min-width: 0; padding: 7px; font: inherit; border: 1px solid #cbd5e1; border-radius: 6px; }
+.sourceBar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 6px 12px;
+  margin-block: 6px;
+  font-size: 13px;
+}
+.reportGroup {
+  padding: 10px 12px;
+  margin-bottom: 10px;
+  border-radius: 8px;
+  background: #f1f6fc;
+  color: #234469;
+  font-size: 13px;
+}

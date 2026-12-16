@@ -22,6 +22,7 @@ export function workedIdReportSources(sources: any[], row: any, reportStation = 
     .sort((a,b) => workedIdSourceLabel(a).localeCompare(workedIdSourceLabel(b)));
 }
 export function workedIdSourceBlock(s: any, row: any) {
+  if (s.nilMapped) return 'Nill Map · Verify the dated mapping before allocation';
   if (s.mappingIssue || !s.ownerId) return 'Resolve the dated ID mapping first';
   if (s.lockReason) return 'Locked · ' + s.lockReason + ' · Check with Finance';
   const saved = row.shares?.find((a: any) => a.source_shipment_id === s.id);
@@ -60,4 +61,38 @@ export function workedIdBulkOptions(days: {row:any; sources:any[]}[]) {
     helper: [reason, source.provider_employee_name, source.station_code, source.client,
       count + '/' + days.length + ' dates', count !== days.length && 'Choose per day below'].filter(Boolean).join(' · '),
   })).sort((a,b)=>Number(a.disabled)-Number(b.disabled) || a.label.localeCompare(b.label));
+}
+
+// The report ID is the unit of allocation. A provider can have several
+// independent imports on one day, including reports at neighbouring stations.
+export function workedIdDayReports(sources: any[], source: any) {
+  const norm = (value: string) => String(value || '').trim().toUpperCase();
+  const reports = new Map<string, any>();
+  for (const s of sources) {
+    if (s.work_date !== source.work_date || !source.ownerId || s.ownerId !== source.ownerId ||
+        !norm(source.client) || norm(s.client) !== norm(source.client) ||
+        !norm(source.provider_employee_id) || norm(s.provider_employee_id) !== norm(source.provider_employee_id)) continue;
+    reports.set(s.id, s);
+  }
+  const rows = [...reports.values()].sort((a,b) => a.station_code.localeCompare(b.station_code));
+  const total = rows.reduce((n,s) => n + Number(s.counts.total_delivery), 0);
+  return {rows, total};
+}
+
+export function workedIdShareSelectionError(shares: any[], sources: any[]) {
+  if (shares.length > 10) return 'Choose up to 10 reports for one day.';
+  const ids = new Set<string>();
+  const ownerAnswers = new Map<string, boolean>();
+  for (const share of shares) {
+    const id = share.source_shipment_id;
+    if (ids.has(id)) return 'This report is already selected.';
+    ids.add(id);
+    const s = sources.find(source => source.id === id);
+    if (!s) return 'Source report changed. Reload.';
+    if (typeof share.owner_worked !== 'boolean') continue;
+    if (ownerAnswers.has(s.ownerId) && ownerAnswers.get(s.ownerId) !== share.owner_worked)
+      return 'Use the same attendance answer for this ID owner on every report for the day.';
+    ownerAnswers.set(s.ownerId, share.owner_worked);
+  }
+  return '';
 }

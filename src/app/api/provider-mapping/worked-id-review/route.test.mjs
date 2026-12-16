@@ -153,3 +153,12 @@ test('two-DA saves and corrections recheck both workers and the source station, 
   assert.deepEqual(r.calls[0].refresh.workforceIds,['a','b','c']);
  }
 });
+
+test('station checks use the transactional recheck for only the selected date',async()=>{
+ const calls=[],db={rpc:async(name,args)=>{calls.push({name,args});return {data:{affected_workforce_ids:['w']},error:null}}};
+ const entries=[{stationId:station,workerId:station,date:'2026-11-20',decision:'other_present',version:0,reason:'Verified linked shift',shares:[]}];
+ const request=new Request('https://ops.dropxlogistics.com/api/provider-mapping/worked-id-review',{method:'POST',headers:{origin:'https://ops.dropxlogistics.com'},body:JSON.stringify({scope:'exceptions',crossStation:true,entries})});
+ assert.equal((await route({db}).POST(request)).status,200);
+ assert.equal(calls[0].name,'save_worked_id_station_batch');
+ assert.equal(calls[0].args.p_entries.length,1);
+});

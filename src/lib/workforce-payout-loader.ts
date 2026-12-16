@@ -457,7 +457,11 @@ export async function loadWorkforcePayoutRows(
     { column: "contractor_id", ids: canonicalWorkers.filter((worker: any) => worker.source_profile_type === "contractor").map((worker: any) => worker.source_profile_id) },
     { column: "field_executive_id", ids: canonicalWorkers.filter((worker: any) => worker.source_profile_type === "field_executive").map((worker: any) => worker.source_profile_id) }
   ].map((group) => ({ ...group, ids: Array.from(new Set(group.ids.filter(Boolean))) }));
-  const attendanceResult = attendanceIdentityGroups.some((group) => group.ids.length) ? await (async () => {
+  const [stationCheck,attendanceResult] = await Promise.all([
+    admin.rpc("worked_id_station_checks", {
+      p_company:companyId,p_from:fromDate,p_to:toDate,p_stations:[...allowed]
+    }),
+    attendanceIdentityGroups.some((group) => group.ids.length) ? (async () => {
     const jobs = attendanceIdentityGroups.flatMap((group) => chunkedValues(group.ids, 100)
       .map((ids) => ({ column: group.column, ids })));
     const results = await mapWithConcurrency(jobs, 4, async (job) => readAllRows(admin.from("workforce_payout_attendance_facts")
@@ -475,7 +479,14 @@ export async function loadWorkforcePayoutRows(
       rows.push(...(result.data ?? []));
     }
     return { data: [...new Map(rows.map((row) => [row.id, row])).values()], error: null };
-  })() : { data: [], error: null };
+  })() : { data: [], error: null }
+  ]);
+  if (stationCheck.error || !Array.isArray(stationCheck.data))
+    return {rows: [] as WorkforcePayoutRow[],error:"Unable to verify cross-station attendance. Retry before calculating payouts."};
+  const stationReviewDays = new Set(stationCheck.data.filter((r:any)=>r.pending !== false).map((r:any) => providerAttendanceLocationKey(r.worker,r.station_id,r.day)));
+  const needsStationReview = (worker:string,station:string,date:string) =>
+    stationReviewDays.has(providerAttendanceLocationKey(worker,station,date)) &&
+    !absentDay(worker,date) && !paidWorkerDay(worker,station,date);
   if (attendanceResult.error) return { rows: [] as WorkforcePayoutRow[], error: attendanceResult.error.message };
   const componentsByMethod = new Map<string, DirectPayComponent[]>();
   for (const row of methodComponentsResult.data ?? []) {
@@ -903,6 +914,13 @@ export async function loadWorkforcePayoutRows(
       stationId,
       date
     );
+    // The decision must belong to this worker and date. A cross-site
+    // biometric or a second report alone cannot authorize attendance.
+    if (ownership.ownerId && needsStationReview(workforceId,stationId,date)) {
+      providerAttendanceConflictDates.add(cacheKey);
+      attendanceOwnerByWorkerStationDate.set(cacheKey,"");
+      return "";
+    }
     if (ownership.conflict) providerAttendanceConflictDates.add(cacheKey);
     attendanceOwnerByWorkerStationDate.set(cacheKey, ownership.ownerId);
     return ownership.ownerId;
@@ -1728,11 +1746,12 @@ export async function loadWorkforcePayoutRows(
         const hasImportedAttendance = hasImportedAttendanceForDate(workforceId, String(allocation.station_id), date, attendanceSourceKey);
         const hasImportedDayAttendance = hasImportedAttendance
           || aggregateAttendance?.period.attendance_basis === "days";
+        const conflict = needsStationReview(workforceId,String(allocation.station_id),date);
         const calculation = directPayForDay(
           paymentValuesForDate(allocation.payment_values, components, workforceId, String(allocation.station_id), date),
           components,
           date,
-          attendanceForDate(workforceId, String(allocation.station_id), date),
+          conflict ? null : attendanceForDate(workforceId, String(allocation.station_id), date),
           {
             policyHistory: paymentPolicyHistory,
             cumulativeAttendanceUnitsBefore: cumulativeDirectPayUnitsBefore(
@@ -1743,13 +1762,13 @@ export async function loadWorkforcePayoutRows(
                 : 0
             ),
             attendanceSource: hasImportedAttendance ? "biometric" : captureSetting.capture_method,
-            attendanceInput: aggregateAttendance?.input
+            attendanceInput: conflict ? undefined : aggregateAttendance?.input
           }
         );
         return {
           date,
           baseAmount: calculation.total,
-          missing: calculation.missing
+          missing: conflict || calculation.missing
             || Boolean(aggregateAttendance?.issue)
             || invalidAggregateAttendance,
           lines: orderPayoutLines(calculation.lines.map((line) => ({

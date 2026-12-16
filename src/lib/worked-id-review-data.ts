@@ -1,4 +1,6 @@
 import "server-only";
+import { stationAttendanceLinks } from "./linked-station-attendance";
+import { indexPayoutNilMaps } from "./workforce-payout-nil-map";
 import {workedIdPaymentLocks,workedIdLockOn} from './worked-id-locks';
 import { dailyUsageDates, dailyUsageShares } from "./daily-id-usage";
 import { loadPeopleOperationalHierarchy } from "./people-operational-hierarchy";
@@ -117,10 +119,15 @@ export async function loadWorkedIdReview(
     readAllRows(
       db
         .from("stations")
-        .select("id,station_code")
+        .select("id,station_code,provider_id,parent_station_id,is_active,location_models(code)")
         .eq("company_id", company)
         .order("id"),
     ),
+    readAllRows(db.from("provider_member_nil_maps")
+      .select("provider_id,station_id,provider_member_id,effective_from,effective_to")
+      .eq("company_id",company).in("station_id",stationIds)
+      .lte("effective_from",evidenceTo).or(`effective_to.is.null,effective_to.gte.${evidenceFrom}`).order("id")),
+    db.rpc("worked_id_station_checks",{p_company:company,p_from:from,p_to:to,p_stations:stationIds}),
   ]);
   for (const r of results) if (r.error) throw Error(r.error.message);
   const [
@@ -131,12 +138,24 @@ export async function loadWorkedIdReview(
     reviews,
     allocations,
     stations,
+    nilPeriods,
+    stationChecks,
   ] = results.map((r) => r.data ?? []) as any[][];
+  if (!Array.isArray(results.at(-1)?.data)) throw Error("Unable to verify cross-station attendance.");
+  const stationCheckByDay = new Map(stationChecks.map(c=>[workedIdHistoryKey(c.station_id,c.worker,c.day),c]));
+  const crossDays = new Set(stationChecks.map(c=>workedIdKey(c.worker,c.day)));
   const first = (x: any) => (Array.isArray(x) ? x[0] : x);
   const wm = new Map<string, any>();
   for (const w of workers)
     for (const id of [w.id, w.source_profile_id].filter(Boolean)) wm.set(id, w);
   const stationCodes = new Map(stations.map((s) => [s.id, s.station_code]));
+  const links = stationAttendanceLinks(stations);
+  const stationByCode = new Map(stations.map(s=>[s.station_code,s]));
+  const isNil = indexPayoutNilMaps(nilPeriods);
+  const isNilReport = (s:any) => {
+    const st = stationByCode.get(s.station_code);
+    return !!st && isNil(st.id,st.provider_id,String(s.provider_employee_id || ""),s.work_date);
+  };
   const active = (m: any, d: string) =>
     m.effective_from <= d && (!m.effective_to || m.effective_to >= d);
   const mids = mappings.map((m) => ({
@@ -182,9 +201,11 @@ export async function loadWorkedIdReview(
   // Check the candidate's IDs across stations privately. A transfer or report station
   // mismatch must not manufacture a "no delivery" attendance exception.
   const candidateIds = new Set([
+    ...stationChecks.map(c=>c.worker),
     ...reviews.map(r => r.workforce_id),
     ...((dailyUsage || deliveriesWithoutPunch || lowDelivery) ? shipments.map(s=>resolve(s).workforceId).filter(Boolean) : []),
-    ...(dailyUsage ? mids.map(m => m.workforceId) : (deliveriesWithoutPunch || lowDelivery)
+    ...(dailyUsage ? allocations.map(a => a.workforce_id) : []),
+    ...((dailyUsage || deliveriesWithoutPunch || lowDelivery)
       ? mids.filter(m => selectedCodes.includes(m.stationCode)).map(m => m.workforceId) : []),
     ...bulkInputs.map((p) => p.workforce_id),
     ...punches
@@ -209,11 +230,11 @@ export async function loadWorkedIdReview(
   // Selected-station reports are already loaded. Only read the remaining
   // stations for whole-day verification, avoiding a second copy of the month.
   const evidence: any[] = [...shipments];
-  const deliveredIdentities = (deliveriesWithoutPunch || lowDelivery) ? [...new Set(shipments.filter(s=>Number(s.total_delivery)>0).flatMap(s=>{
-    const owner=resolve(s),w=owner.kind==='mapped'?wm.get(owner.workforceId):null;
+  const punchIdentities = [...new Set([...candidateIds].flatMap(id=>{
+    const w=wm.get(id);
     return w?[w.id,w.source_profile_id].filter(Boolean):[];
-  }))] : [];
-  const outsideResult = await db.rpc('worked_id_outside_evidence',{p_company:company,p_from:evidenceFrom,p_to:evidenceTo,p_stations:stationIds,p_members:memberIds,p_identities:deliveredIdentities});
+  }))];
+  const outsideResult = await db.rpc('worked_id_outside_evidence',{p_company:company,p_from:evidenceFrom,p_to:evidenceTo,p_stations:stationIds,p_members:memberIds,p_identities:punchIdentities});
   if(outsideResult.error||!outsideResult.data)throw Error('Cross-station evidence could not be verified. Please retry.');
   const outside=outsideResult.data as {shipments:any[];punches:any[]};
   evidence.push(...outside.shipments);
@@ -273,9 +294,30 @@ export async function loadWorkedIdReview(
     if (!reportRows.has(key)) reportRows.set(key,[]);
     reportRows.get(key)!.push(s);
   }
+  // Keep the physical event at its recorded location. Cross-site evidence
+  // can explain a gap but must not manufacture another attendance record.
+  const punchLocations = new Map<string,Set<string>>();
+  const allPunches = [...punches,...outside.punches];
+  for (const punch of allPunches) {
+    const worker = wm.get(punch.account_id || punch.field_executive_id || punch.contractor_id || punch.employee_id);
+    if (!worker || !punch.punch_time) continue;
+    const key=workedIdKey(worker.id,punch.punch_date);
+    if (!punchLocations.has(key)) punchLocations.set(key,new Set());
+    punchLocations.get(key)!.add(punch.location_id || "");
+  }
   const dayEvidence = [...punches];
   const savedDayKeys = new Set(reviews.map(r => workedIdHistoryKey(r.station_id, r.workforce_id, r.work_date)));
   if (!deliveriesWithoutPunch && !lowDelivery) dayEvidence.push(...missingWorkedIdHistoryDays(reviews, dayEvidence, wm));
+  if (!dailyUsage && !deliveriesWithoutPunch && !lowDelivery) {
+    // Queue a pay-station review even when the only evidence is outside
+    // the selection. Never copy a punch time or create a second fact.
+    const seen = new Set(dayEvidence.map(p => workedIdHistoryKey(p.location_id,
+      wm.get(p.account_id || p.field_executive_id || p.contractor_id || p.employee_id)?.id || "",p.punch_date)));
+    for (const c of stationChecks) {
+      if (!selectedStations.has(c.station_id) || seen.has(workedIdHistoryKey(c.station_id,c.worker,c.day))) continue;
+      dayEvidence.push({account_id:c.worker,location_id:c.station_id,punch_date:c.day,punch_time:null,synthetic:true});
+    }
+  }
   if (deliveriesWithoutPunch || lowDelivery) {
     // A single biometric punch on the person's work date is sufficient, even
     // at a linked parent/XPT or another station. Only the presence flag is used.
@@ -304,12 +346,12 @@ export async function loadWorkedIdReview(
       const station = st.data.find(s => s.station_code === d.stationCode);
       if (!station) continue;
       const matching = punchesByDay.get(workedIdKey(d.workerId,d.date)) || [];
-      if (lowDelivery && matching.length) dayEvidence.push(...matching.map(p => ({...p, account_id:d.workerId, location_id:station.id})));
+      if (lowDelivery && matching.length) dayEvidence.push(...matching.map(p => ({...p, privatePunch:!selectedStations.has(p.location_id), account_id:d.workerId, location_id:station.id})));
       else dayEvidence.push({ account_id: d.workerId, location_id: station.id, punch_date: d.date, punch_time: null, synthetic: true });
     }
     for (const day of missingWorkedIdHistoryDays(reviews, dayEvidence, wm)) {
       const matching = punchesByDay.get(workedIdKey(day.account_id, day.punch_date)) || [];
-      dayEvidence.push(...(matching.length ? matching.map(p => ({ ...p, account_id: day.account_id, location_id: day.location_id })) : [day]));
+      dayEvidence.push(...(matching.length ? matching.map(p => ({ ...p, privatePunch:!selectedStations.has(p.location_id), account_id: day.account_id, location_id: day.location_id })) : [day]));
     }
   }
   if (dailyUsage) {
@@ -492,10 +534,36 @@ export async function loadWorkedIdReview(
       };
     if (!(p as any).synthetic) {
       r.punches++;
-      r.punchTimes.push(p.punch_time);
+      if (!p.privatePunch) r.punchTimes.push(p.punch_time);
     }
+    const check = stationCheckByDay.get(k);
+    r.crossStationPunch = !!check?.other_punch;
+    r.crossStationReport = !!check?.other_report;
+    r.crossStationReview = !!check;
+    r.crossStationPending = !!check && check.pending !== false;
+    r.crossStationDay = crossDays.has(dayKey);
     r.hasFixedPay = r.hasFixedPay ?? r.hasPaySetup;
     const reported = reportRows.get(workedIdHistoryKey(r.stationCode,w.id,r.date)) || [];
+    const locations = punchLocations.get(dayKey);
+    const linked = links.get(stationId);
+    r.linkedPunchStations = [...(locations || [])].filter(id=>linked?.has(id))
+      .map(id=>selectedStations.has(id) ? stationCodes.get(id) : "linked station");
+    r.unlocatedPunch = locations?.has("") || false;
+    if (check) {
+      r.punchSites = [...new Set([...(locations || [])].map(id=>!id ? "Unlocated" :
+        selectedStations.has(id) ? stationCodes.get(id) : "Other station"))];
+      r.workReports = selectedCodes.flatMap(code => {
+        const sources=reportRows.get(workedIdHistoryKey(code,w.id,r.date)) || [];
+        const station=stationByCode.get(code);
+        return station && sources.length ? [{stationId:station.id,stationCode:code,
+          deliveries:sources.reduce((n,s)=>n+Number(s.total_delivery),0),
+          nil:sources.filter(isNilReport).map(s=>s.provider_employee_id)}] : [];
+      });
+      r.reportSites = r.workReports.map((report:any)=>report.stationCode + " · " + report.deliveries);
+      if (check.other_report && !r.reportSites.some((name:string)=>!name.startsWith(r.stationCode+" · ")))
+        r.reportSites.push("Other station");
+    }
+    r.nilReports = check ? r.workReports.flatMap((report:any)=>report.nil) : reported.filter(isNilReport).map(s=>s.provider_employee_id);
     r.dayDeliveries = r.ownDeliveries;
     r.reportDeliveries = reported.reduce((sum,s)=>sum+Number(s.total_delivery),0);
     if ((deliveriesWithoutPunch || lowDelivery) && reported.length) {
@@ -514,6 +582,19 @@ export async function loadWorkedIdReview(
         active(a, p.punch_date),
     );
     rows.set(k, r);
+  }
+  if (dailyUsage) {
+    for (const r of rows.values()) {
+      if (!r.hasFixedPay || !(r.punches || r.reportDeliveries)) continue;
+      for (const peer of links.get(r.stationId) || []) {
+        const other = rows.get(workedIdHistoryKey(peer,r.workerId,r.date));
+        if (other?.hasFixedPay && !other.payrollStationId && !r.payrollStationId &&
+            (other.punches || other.reportDeliveries)) {
+          r.linkedPayConflict = true;
+          other.linkedPayConflict = true;
+        }
+      }
+    }
   }
   const [mappingLocks,lockResult] = await Promise.all([db.rpc("worked_id_mapping_locks", {
     p_company: company, p_workers: [...new Set([
@@ -730,7 +811,8 @@ export async function loadWorkedIdReview(
             ),
           ),
         ].join(", ") || (owner ? "Mapped at another station" : ""),
-        mappingIssue: rr.kind !== "mapped",
+        nilMapped: isNilReport(s),
+        mappingIssue: rr.kind !== "mapped" || isNilReport(s),
         lockReason:
           (locksByWorker.get(owner?.id) || []).find(
             (l) => l.from_date <= s.work_date && l.to_date >= s.work_date,

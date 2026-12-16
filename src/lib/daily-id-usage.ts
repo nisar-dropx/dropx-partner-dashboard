@@ -52,10 +52,15 @@ export function dailyUsageShares(
 export function dailyUsageStatus(row: any) {
   if (row.paymentLocked || (row.lockReason && row.canAllocate !== false)) return "Payment locked";
   if (row.canAllocate === false) return "Non-delivery role · view only";
+  if (row.nilReports?.length) return "Nill Map · verify before allocation";
+  if ((row.ownerExcluded || row.decision === "not_worked") && row.linkedPunchStations?.length) return "Review absence · linked punch";
   if (row.ownerExcluded) return "Owner attendance excluded";
   if (row.decision === "not_worked") return "Marked absent";
   if (row.decision === "worked") return "Work allocated";
   if (row.bulkPeriods?.length) return "Bulk period";
+  if (!row.punches && row.linkedPunchStations?.length) return "Linked biometric evidence";
+  if (!row.punches && row.unlocatedPunch) return "Verify punch location";
+  if (row.punches && row.hasLinkedDelivery && !row.ownDeliveries) return "Deliveries at linked station";
   if (!row.hasPaySetup) return "Payment setup needed";
   if (!row.hasStationDeliveryData) return "Report missing";
   if (row.punches > 0 && row.ownDeliveries === 0)

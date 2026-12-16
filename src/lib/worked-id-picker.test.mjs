@@ -78,3 +78,18 @@ test('only positive activity for this report station, date and other owner is se
    assert.ok(bulk([report],alt).every(o=>o.disabled));
  assert.match(bulk([{...report,lockReason:'paid'}])[0].helper,/paid/);
 });
+
+test('two IDs preserve separate shares and a single provider has a date-specific report breakdown',async()=>{
+ const {workedIdDayReports,workedIdShareSelectionError,workedIdSourceBlock}=await import('./worked-id-picker.ts');
+ const a={id:'a',ownerId:'one',work_date:'2026-12-05',provider_employee_id:'100',station_code:'A',counts:{total_delivery:2},client:'Amazon'};
+ const b={...a,id:'b',station_code:'B',counts:{total_delivery:34,amazon_delivery:31,swa_delivery:3},nilMapped:true};
+ const c={...a,id:'c',ownerId:'two',provider_employee_id:'101'};
+ const rows=[a,b,b,c,{...a,id:'d',work_date:'2026-12-06'},{...a,id:'e',client:'other'}];
+ const result=workedIdDayReports(rows,a);
+ assert.equal(result.total,36);assert.deepEqual(result.rows,[a,b]);
+ assert.match(workedIdSourceBlock(b,{}),/Nill Map/);
+ const share=id=>({source_shipment_id:id,owner_worked:true});
+ assert.equal(workedIdShareSelectionError([share('a'),share('c')],rows),'');
+ assert.match(workedIdShareSelectionError([share('a'),share('a')],rows),/already/);
+ assert.match(workedIdShareSelectionError([share('a'),{...share('b'),owner_worked:false}],rows),/same attendance/);
+});

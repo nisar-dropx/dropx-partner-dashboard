@@ -319,6 +319,9 @@ const {testManualExclusion}=await import('./test-worked-id-manual-exclusion.mjs'
 await testManualExclusion(db,{id,company,station,owner,actor,source});
 const {testPunchImport}=await import('./test-worked-id-punch-import.mjs');
 await testPunchImport(db,{id,company,station,owner,actor,source});
+await db.exec('create table if not exists provider_member_nil_maps(id uuid default gen_random_uuid(),company_id uuid,station_id uuid,provider_id uuid,provider_member_id text,effective_from date,effective_to date)');
+const integrity = readFileSync('supabase/migrations/20261216123500_worked_id_source_integrity.sql','utf8');
+await db.exec(integrity);await db.exec(integrity);
 const {testCrossLocationPresent}=await import('./test-worked-id-cross-location-present.mjs');
 await testCrossLocationPresent(db,{id,company,station,owner,actor,source});
 const {testReportDay}=await import('./test-worked-id-report-day.mjs');

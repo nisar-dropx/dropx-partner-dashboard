@@ -284,6 +284,7 @@ export async function POST(req: Request) {
         ? p.preview === true
           ? "validate_daily_id_usage_batch"
           : "save_daily_id_usage_batch"
+        : p.crossStation === true && p.scope === "exceptions" ? "save_worked_id_station_batch"
         : ["delivery_without_punch","low_delivery"].includes(p.scope) ? "save_worked_delivery_review_batch" : "save_workforce_worked_id_batch",
       {
         p_company: a.companyId,
