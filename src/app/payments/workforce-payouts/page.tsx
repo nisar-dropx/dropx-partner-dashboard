@@ -5,6 +5,7 @@ import {
 } from "@/lib/workforce-payout-row-enrichment";
 import { validPayoutPublicationPeriod, validPayoutSelectionPeriod, PAYOUT_SELECTION_PERIOD_ERROR } from "@/lib/payout-publication-period";
 import Link from "next/link";
+import { redirect } from "next/navigation";
 import { AppShell } from "@/components/app-shell";
 import { PageHead } from "@/components/page-head";
 import { WorkforcePayoutBulkUpload } from "@/components/workforce-payout-bulk-upload";
@@ -52,7 +53,9 @@ function resolvePeriod(params: Record<string, string | string[] | undefined>): R
   if (mode === "daily") return { mode, month, day, from, to, fromDate: day, toDate: day, title: `Daily payout worksheet · ${day}` };
   if (mode === "range") return { mode, month, day, from, to, fromDate: from, toDate: to, title: `Payout worksheet · ${from} to ${to}` };
   const end = new Date(`${month}-01T00:00:00Z`); end.setUTCMonth(end.getUTCMonth() + 1); end.setUTCDate(0);
-  return { mode, month, day, from, to, fromDate: `${month}-01`, toDate: end.toISOString().slice(0, 10), title: `Monthly payout worksheet · ${month}` };
+  const monthFrom = `${month}-01`;
+  const monthTo = end.toISOString().slice(0, 10);
+  return { mode, month, day, from: monthFrom, to: monthTo, fromDate: monthFrom, toDate: monthTo, title: `Monthly payout worksheet · ${month}` };
 }
 
 async function loadOpenMappingUnlocks(companyId: string, fromDate: string, toDate: string) {
@@ -204,6 +207,21 @@ async function settleEnrichment<T>(work: Promise<T>, fallback: T, label: string,
 
 export default async function WorkforcePayoutsPage({ searchParams = {} }: { searchParams?: Record<string, string | string[] | undefined> }) {
   const period = resolvePeriod(searchParams);
+  if (period.mode === "monthly" && (
+    (typeof searchParams.from === "string" ? searchParams.from : "") !== period.from
+    || (typeof searchParams.to === "string" ? searchParams.to : "") !== period.to
+  )) {
+    const query = new URLSearchParams();
+    for (const [key, value] of Object.entries(searchParams)) {
+      if (Array.isArray(value)) value.forEach((item) => query.append(key, item));
+      else if (typeof value === "string") query.set(key, value);
+    }
+    query.set("period", "monthly");
+    query.set("month", period.month);
+    query.set("from", period.from);
+    query.set("to", period.to);
+    redirect(`/payments/workforce-payouts?${query.toString()}`);
+  }
   const audience = searchParams.audience === "helpers" ? "helpers" : "workforce";
   const initialSearch = typeof searchParams.q === "string" ? searchParams.q.trim() : "";
   const accessSurface = currentAdminAccessSurface();
@@ -427,3 +445,4 @@ export default async function WorkforcePayoutsPage({ searchParams = {} }: { sear
     </div>
   </AppShell>;
 }
+
