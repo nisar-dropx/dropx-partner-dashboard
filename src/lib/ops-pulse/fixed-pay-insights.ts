@@ -45,11 +45,12 @@ export function fixedPayTotals(rows: FixedPayRow[]) {
 
 export type FixedView = 'station' | 'associate';
 export type FixedMetric = keyof ReturnType<typeof fixedPayTotals>;
-export type FixedColumn = 'label' | 'station' | FixedMetric;
+export type FixedColumn = 'label' | 'station' | 'cluster' | FixedMetric;
 export type FixedSort = { key: FixedColumn; descending: boolean };
 export type FixedColumns = {
   label?: string;
   station?: string;
+  cluster?: string;
   status?: string;
   ranges?: Partial<Record<FixedMetric, { min?: string; max?: string }>>;
 };
@@ -65,18 +66,34 @@ export function fixedPayGroups(rows: FixedPayRow[], view: FixedView) {
   return [...groups].map(([id, items]) => {
     const first = items[0], totals = fixedPayTotals(items);
     const status = totals.pending ? 'Needs input' : totals.shipments ? 'Ready' : 'No shipments';
-    const searchLabel = view === 'station' ? first.code + ' ' + first.stationName : first.name + ' ' + first.dropx_id;
-    return { id, items, searchLabel, label: view === 'station' ? first.code : first.name, station: first.code, status, ...totals };
+    const searchLabel = view === 'station' ? `${first.code} ${first.stationName} ${first.region}`
+      : `${first.name} ${first.dropx_id} ${items.flatMap(row => row.provider_ids).join(' ')}`;
+    return { id, items, searchLabel, label: view === 'station' ? first.code : first.name, station: first.code, cluster: first.cluster, status, ...totals };
   });
 }
 export type FixedGroup = ReturnType<typeof fixedPayGroups>[number];
 
+// Break out the selected station using the same rows and distinct DA/day
+// counts as the report. One DA may have worked under several rate cards.
+export function fixedPayByType(rows: FixedPayRow[]) {
+  const byType = new Map<string, FixedPayRow[]>();
+  for (const row of rows) {
+    const items = byType.get(row.payType);
+    if (items) items.push(row);
+    else byType.set(row.payType, [row]);
+  }
+  return [...byType].map(([type, items]) => ({ type, items, ...fixedPayTotals(items) }))
+    .sort((a,b) => b.cost - a.cost || a.type.localeCompare(b.type));
+}
+
 export function filterFixedGroups(groups: FixedGroup[], filters: FixedColumns) {
+  const cluster = filters.cluster?.trim().toLowerCase();
   const text = filters.label?.trim().toLowerCase(), station = filters.station?.trim().toLowerCase();
   const ranges = Object.entries(filters.ranges ?? {}) as [FixedMetric, {min?:string;max?:string}][];
   return groups.filter(g => {
     if (text && !g.searchLabel.toLowerCase().includes(text)) return false;
-    if (station && !g.station.toLowerCase().includes(station)) return false;
+    if (station && !`${g.station} ${g.items[0].stationName}`.toLowerCase().includes(station)) return false;
+    if (cluster && !g.cluster.toLowerCase().includes(cluster)) return false;
     if (filters.status && filters.status !== g.status) return false;
     return ranges.every(([key, {min, max}]) => {
       if (!min && !max) return true;

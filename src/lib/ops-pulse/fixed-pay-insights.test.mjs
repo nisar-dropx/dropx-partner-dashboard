@@ -102,3 +102,30 @@ test('Excel round-trip preserves filtered totals, literal IDs, issue dates and p
  assert.equal(read('Production')[0]['Minimum deducted'],10);
  assert.ok(book.Sheets.Stations['!autofilter']);
 });
+
+test('the expanded pay types preserve costs and count a DA only once in the station total',()=>{
+ const data=fixedPayRows([row('1','A',{pay_type:'MG',variable:15,fuel:5}),row('1','A',{salary:75}),
+   row('2','A',{salary:0,pending_fixed_dates:['2026-11-01']})],locs);
+ const [station]=fixedPayGroups(data,'station');
+ const types=m.exports.fixedPayByType(station.items);
+ assert.deepEqual(types.map(t=>[t.type,t.cost,t.associates,t.pending]),[['MG',120,1,0],['FIXED',75,2,1]]);
+ assert.equal(types.reduce((n,t)=>n+t.cost,0),station.cost);
+ assert.equal(station.associates,2);
+ assert.equal(station.workDays,2);
+ assert.equal(station.cps,null);
+ assert.equal(types[0].cps,12);
+ assert.equal(types[1].cps,null);
+ assert.deepEqual(m.exports.fixedPayByType([]),[]);
+});
+
+test('column filters combine location, cluster, shipment, component and provider ID criteria',()=>{
+ const data=fixedPayRows([row('1','A',{provider_ids:['001234'],fuel:2,customer_returns:2}),
+   row('1','A',{pay_type:'MG',provider_ids:['001235'],deliveries:0}),row('2','B')],locs);
+ const stations=fixedPayGroups(data,'station'), people=fixedPayGroups(data,'associate');
+ const cols={cluster:'manager a',ranges:{shipments:{min:'12',max:'12'},fuel:{min:'2'},variable:{max:'0'}}};
+ assert.deepEqual(filterFixedGroups(stations,cols).map(g=>g.label),['A']);
+ assert.deepEqual(filterFixedGroups(people,{station:'ALPHA',label:'001235'}).map(g=>g.label),['1']);
+ assert.deepEqual(filterFixedGroups(people,{station:'B',label:'001235'}),[]);
+ assert.deepEqual(sortFixedGroups(stations,{key:'cluster',descending:true}).map(g=>g.label),['B','A']);
+ assert.deepEqual(fixedPayFacet(data,clear(),'','region','station',cols),['KL']);
+});
