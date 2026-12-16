@@ -77,6 +77,23 @@ data={stations:[{id:'a',company_id:'co',station_code:'ERSE',station_name:'Statio
    assert.equal(multi.month,month);
    assert.equal((await loadRecoveryView(auth,'nl',{station:'ERSE',month})).cases.length,2);
  }
+ const {originBreakdown,originLink,recoveryOrigin,selectedOrigins,toggleOrigin}=load('src/lib/ops-pulse/nl-recovery-origin');
+ const {lossFacts}=load('src/lib/ops-pulse/loss-station-summary');
+ const monthFacts=lossFacts(carried.overviewRows,[],['Recoverable']);
+ assert.deepEqual(monthFacts.map(recoveryOrigin).sort(),carried.cases.map(recoveryOrigin).sort());
+ assert.deepEqual(originBreakdown(monthFacts).map(g=>[g.origin,g.count,g.paise]),[['current',1,50000],['2026-09',1,2700000]]);
+ assert.deepEqual(originBreakdown([{month:'2026-11',recoverable:true,amount:0.1},{month:'2026-11',recoverable:true,amount:0.2},{month:'2026-11',recoverable:false,amount:90}]),[{origin:'current',count:2,paise:30,total:3}]);
+ const origins=['current','2026-09','2026-08'];
+ const earlier=toggleOrigin(origins,[],'current');assert.deepEqual(earlier,['2026-09','2026-08']);
+ assert.deepEqual(toggleOrigin(origins,earlier,'current'),[]);
+ const url=new URL(originLink('/nl?month=2026-11&station=ERSE',earlier),'https://example.test');
+ assert.deepEqual(selectedOrigins(url.searchParams.get('origin')),earlier);assert.equal(url.searchParams.get('station'),'ERSE');
+ for(const origin of ['current','2026-09']){
+   const worklist=await loadRecoveryView(auth,'nl',{station:'ERSE',month:'2026-10',origin});
+   assert.deepEqual(worklist.cases.map(r=>r.month),[origin==='current'?'2026-10':origin]);
+   assert.equal(worklist.overviewRows.length,1);
+ }
+ assert.equal((await loadRecoveryView(auth,'nl',{month:'2026-10',station:'ERSE',origin:'2025-10'})).cases.length,0);
  const empty=await loadNlLive(auth,{station:'ERSE',month:'2025-01'},'final');
  assert.equal(empty.cases.length,0);assert.equal(empty.month,'2025-01');assert.ok(empty.months.includes('2025-01'));
  const outside=await loadNlLive(auth,{station:'UNAUTHORIZED',month:'all'},'final');

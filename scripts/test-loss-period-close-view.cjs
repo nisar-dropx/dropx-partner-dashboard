@@ -20,6 +20,7 @@ function report(component, view) {
  const names=['LossStationTable','LossWorkbook','LossMultiFilter','NlLiveCases','NlLossCases','NlRecoveryDownloadButton','OpsLossCases','NlLossRefresh','LossHeader','NlViewSwitch'];
  const fake=new Proxy({}, {get:(_,key)=>key==='__esModule'?true:names.includes(key)?()=>null:undefined});
  const mocks=new Proxy({
+   './nl-recovery-results':{NlRecoveryResults:({back})=>React.createElement('a',{href:back},'All station totals')},
    './loss-period-close':{LossPeriodClose},'./nl-loss.module.css':styles,
    'next/link':{__esModule:true,default:({children,...props})=>React.createElement('a',props,children)},
    './nl-loss-report':{LossHeader:()=>null,NlViewSwitch:()=>null,LOSSES_PATH:'/team-ops/losses'},
@@ -70,4 +71,34 @@ test('compact month tag distinguishes prior loss without a long visible date',()
  const current=renderToStaticMarkup(React.createElement(LossMonthTag,{month:'2026-11',latestMonth:'2026-11'}));
  assert.doesNotMatch(current,/earlierLossMonth/);assert.match(current,/>Nov ’26</);
  assert.equal(renderToStaticMarkup(React.createElement(LossMonthTag,{month:'invalid'})),'');
+});
+
+test('one compact origin control filters both the station rows and TIDs, including downloads',()=>{
+ const origin=compile('src/lib/ops-pulse/nl-recovery-origin.ts',{});
+ let chosen=[];
+ const out={};
+ const code=ts.transpileModule(fs.readFileSync('src/components/nl-recovery-results.tsx','utf8'),{
+  compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX,esModuleInterop:true}
+ }).outputText;
+ const mocks={
+  react:{useState:value=>[chosen,set=>{chosen=set;}]},
+  './nl-loss.module.css':{__esModule:true,default:styles},'next/link':{__esModule:true,default:'a'},
+  './loss-station-table':{LossStationTable:'table'},'./loss-workbook':{LossWorkbook:'workbook'},
+  './nl-recovery-download-modal':{NlRecoveryDownloadButton:'download'},'./nl-live-cases':{NlLiveCases:'cases'},
+  '@/lib/ops-pulse/loss-list-controls':{lossFilterValues:v=>[v]},'@/lib/ops-pulse/nl-recovery-origin':origin,
+ };
+ new Function('require','exports',code)(id=>mocks[id]||require(id),out);
+ const facts=[{month:'2026-10',amount:5,recoverable:true},{month:'2026-09',amount:15,recoveryMonth:'2026-10',recoverable:true}];
+ const cases=facts.map(f=>({...f,recoveryMonth:null,redispute:{recovery_cycle_month:f.recoveryMonth}}));
+ const nodes=e=>!e?.props?[]:[e,...[e.props.children,e.props.headerControls].flat(Infinity).flatMap(nodes)];
+ const ui=(station='TEST')=>nodes(out.NlRecoveryResults({v:{cases,station,month:'2026-10',showRedisputeBreakdown:true},facts,href:'/nl?month=2026-10',back:'/nl?month=2026-10',hasWorkbook:true}));
+ const pick=(type,station)=>ui(station).find(e=>e.type===type).props;
+ assert.deepEqual(ui().filter(e=>e.type==='input').map(e=>e.props.checked),[true,true]);
+ pick('input').onChange();
+ assert.deepEqual(pick('table').facts,[facts[1]]);
+ assert.match(pick('table').href,/origin=2026-09/);
+ assert.match(pick('workbook').query,/origin=2026-09/);
+ assert.deepEqual(pick('cases').cases,[cases[1]]);
+ assert.deepEqual(pick('download','').cases,[cases[1]]);
+ pick('button').onClick();assert.equal(pick('cases').cases.length,2);
 });

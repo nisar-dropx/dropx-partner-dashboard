@@ -9,7 +9,7 @@ import { isRecoverable, type NlCase } from "./nl-loss-policy";
 import type { LedgerLine } from "./nl-recovery-ledger-view";
 
 export type LossFact = {
-  key: string; station: string; report: "nl" | "slp"; period: string; month: string;
+  key: string; station: string; recoveryMonth?: string | null; report: "nl" | "slp"; period: string; month: string;
   stage: "initial" | "final"; amount: number; updated: boolean; recoverable: boolean;
   redispute: boolean; redisputeStationPending: boolean; stationUpdated: boolean;
   waitingStation: boolean; waitingAmazon: boolean; recovered: number; waived: number; draft: number;
@@ -60,6 +60,7 @@ export function lossFacts(rows: SourceCase[], lines: LedgerLine[], accepted: str
     const paid = Math.max(0, collection?.paid || 0, receipt);
     const waived = Math.max(0, collection?.waived || 0);
     unique.set(keyOf(row), {
+      recoveryMonth: report==="nl"?row.redispute?.recovery_cycle_month:null,
       key: keyOf(row), station: row.station_code, report, period: report === "nl" ? row.month : row.details.period || row.month, month: row.month,
       stage: final ? "final" : "initial", amount: amount / 100, updated, recoverable: final && recoverable && !stopped,
       redispute,

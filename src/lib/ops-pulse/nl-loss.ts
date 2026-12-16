@@ -1,3 +1,4 @@
+import {recoveryOrigin, selectedOrigins} from "./nl-recovery-origin";
 import {selectedLossPeriods, lossPeriodFacets} from "./loss-period-filters";
 import { loadLossPeriodClosures } from "./loss-period-close";
 import {
@@ -28,6 +29,7 @@ import {
 } from "./nl-loss-policy";
 import { lossFilterValues, lossFilterValue, lossFilterMatches, sortLossRows } from "./loss-list-controls";
 export type NlFilters = {
+  origin?: string;
   sort?: string;
   periodFallback?: string;
   month?: string;
@@ -268,8 +270,10 @@ export async function loadRecoveryView(
   const inPeriod = (r: MetaRow) => month === ALL_PERIODS || lossFilterMatches(month || "", periodOf(r));
   const recoverable = (r: { source_status: string | null }) =>
     slp || isRecoverable(r.source_status, accepted);
+  const origins=kind==='nl'&&mayViewRedisputeBreakdown(auth)?selectedOrigins(filters.origin):[];
+  const inOrigin=(r:MetaRow)=>!origins.length||origins.includes(recoveryOrigin({month:r.month,recoveryMonth:periodOf(r)}));
   const monthRows = all.filter(
-    (r) => inPeriod(r) && r.source_present && recoverable(r),
+    (r) => inPeriod(r) && inOrigin(r) && r.source_present && recoverable(r),
   );
   const reason = lossFilterValue(lossFilterValues(filters.reason));
   const matchingStations = stations.filter(
@@ -347,7 +351,7 @@ export async function loadRecoveryView(
     cases = (rows.data ?? [])
       .filter(
         (r) =>
-          recoverable(r) && (slp || hasFinalLossOutcome(true, r.source_status, r.details?.case_status, r.details?.extra?.current_sla_stage)) &&
+          inOrigin({...r,period:r.details?.period||null}) && recoverable(r) && (slp || hasFinalLossOutcome(true, r.source_status, r.details?.case_status, r.details?.extra?.current_sla_stage)) &&
           (!slp || inStage(r.details ?? {})) &&
           (month === ALL_PERIODS ||
             lossFilterMatches(month || "", periodOf({...r,period:r.details?.period||null}))) &&

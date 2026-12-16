@@ -1308,3 +1308,11 @@
 .workspace .outcomeTable td:nth-child(6) {min-width:220px}
 .workspace .outcomeTable td:first-child {min-width:40px}
 @media(max-width:680px){.uploadSummary .primary{margin-left:0;width:100%}}
+
+.originBar{display:flex;align-items:center;gap:5px;flex-wrap:wrap;font-size:11px;color:#52647b;font-variant-numeric:tabular-nums}
+.workspace .originBar :is(button,label){display:inline-flex;align-items:center;gap:6px;padding:4px 8px;border-radius:6px;line-height:1.25;min-height:28px;background:white;color:#51617a;font-size:11px;font-weight:500;border:1px solid #d8e1ed;cursor:pointer;white-space:nowrap}
+.workspace .originBar button[aria-pressed=true]{background:#183555;border-color:#183555;color:white}
+.workspace .originBar label[data-selected=true]{color:#193857;background:#f2f7fc;border-color:#bed0e3}
+.workspace .originBar input[type=checkbox]{width:13px;height:13px;min-height:0;margin:0;accent-color:#214d73;cursor:pointer}
+.originBar b{padding-left:6px;border-left:1px solid #c8d4e2}
+@media(max-width:680px){.workspace .originBar :is(button,label){min-height:36px}.originBar>span{width:100%}}

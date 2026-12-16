@@ -1,14 +1,13 @@
 import { LossStationTable } from "./loss-station-table";
 import { LossPeriodClose } from "./loss-period-close";
 import type { LossFact } from "@/lib/ops-pulse/loss-station-summary";
-import { LossWorkbook } from "./loss-workbook";
+import { NlRecoveryResults } from "./nl-recovery-results";
 import { LossMultiFilter } from "./loss-list-controls";
 import { lossFilterValues } from "@/lib/ops-pulse/loss-list-controls";
 import Link from "next/link";
 import type { LossTab } from "@/components/ops-loss-report";
 import { LossHeader, LOSSES_PATH, NlViewSwitch } from "./nl-loss-report";
 import { NlLiveCases } from "./nl-live-cases";
-import { NlRecoveryDownloadButton } from "./nl-recovery-download-modal";
 import { monthLabel } from "@/lib/ops-pulse/nl-loss-policy";
 import {
   STAGE_COPY,
@@ -19,12 +18,6 @@ import type { NlLiveView } from "@/lib/ops-pulse/nl-live";
 import { formatOpsDate, formatOpsDateTime } from "@/lib/ops-pulse/date-format";
 import styles from "./nl-loss.module.css";
 
-const money = (n: number) =>
-  new Intl.NumberFormat("en-IN", {
-    style: "currency",
-    currency: "INR",
-    maximumFractionDigits: 0,
-  }).format(n);
 const day = (date: string) => formatOpsDate(date);
 const time = (s: string | null) => (s ? formatOpsDateTime(s) : "Not checked");
 const left = (days: number) =>
@@ -168,7 +161,7 @@ export function NlLiveReport({
           ) : null}
           <form className={styles.filters} action={base}>
             <input type="hidden" name="view" value={viewKey} />
-            {isFinal ? <LossMultiFilter key={`month:${v.month}`} name="month" label="Loss month" value={v.month === "all" ? "" : v.month} options={v.months.map(value=>({value,label:monthLabel(value)}))} allLabel="All months" emptyValue="all" alwaysSearch /> : v.months.length > 1 ? (
+            {isFinal ? <LossMultiFilter key={`month:${v.month}`} name="month" label="Recovery month" value={v.month === "all" ? "" : v.month} options={v.months.map(value=>({value,label:monthLabel(value)}))} allLabel="All months" emptyValue="all" alwaysSearch /> : v.months.length > 1 ? (
               <label>
                 Loss month
                 <select name="month" defaultValue={v.month} key={v.month}>
@@ -191,31 +184,14 @@ export function NlLiveReport({
           {isFinal ? <LossPeriodClose key={`${v.month}:${v.station}:${v.cluster}`} report="nl"
             period={v.month !== "all" && lossFilterValues(v.month).length === 1 ? v.month : null} label={v.month !== "all" && lossFilterValues(v.month).length === 1 ? monthLabel(v.month) : "Selected months"} stations={v.closureStations}
             closures={v.closures} canClose={v.canApprove}/> : null}
-          {isFinal && v.totals.length ? <details className={styles.compactDetails}><summary>Bulk recovery update</summary><LossWorkbook kind="nl" query={new URLSearchParams({ kind: "nl", month: v.month, station: v.station || "", cluster: v.cluster || "", reason: v.reason || "" }).toString()} canUpload={v.canDispute} scope={v.station ? `stations ${v.station}` : "your stations"} /></details> : null}
           {!ledgerReady && isFinal ? <p className={styles.notice}>Payroll collections are unavailable; recovery amounts are incomplete.</p> : null}
-          {isFinal && !v.station && v.cases.length ? (
-            <section className={styles.panel}>
-              <div className={styles.panelHead}>
-                <div>
-                  <h2>Download recovery cases</h2>
-                  <p>
-                    {v.cases.length} cases across your filtered stations ·{" "}
-                    {money(v.cases.reduce((sum, c) => sum + Number(c.amount || 0), 0))}
-                  </p>
-                </div>
-                <div className={styles.toolbar}>
-                  <NlRecoveryDownloadButton
-                    cases={v.cases}
-                    month={v.month}
-                    outcomes={v.outcomes}
-                    filePrefix="nl-recovery"
-                    label="Download CSV"
-                  />
-                </div>
-              </div>
-            </section>
-          ) : null}
-          <LossStationTable facts={facts} title={isFinal ? "Station recovery updates" : "Station dispute overview"} initial={!isFinal} href={href({})} showRedisputeBreakdown={isFinal && v.showRedisputeBreakdown}/>
+          {isFinal?<NlRecoveryResults key={[v.month,v.station,v.reason,v.cluster,v.origin,v.phase].join(":")}
+            v={{month:v.month,station:v.station,cluster:v.cluster,reason:v.reason,phase:v.phase,latestMonth:v.latestMonth,
+               cases:v.cases,window:v.window,canDispute:v.canDispute,canDesk:v.canDesk,canApprove:v.canApprove,
+               settings:v.settings,outcomes:v.outcomes,canRecovered:v.canRecovered,origin:v.origin,showRedisputeBreakdown:v.showRedisputeBreakdown}}
+            facts={facts} ledgerReady={ledgerReady} href={href({})} back={href({station:"",phase:""})} hasWorkbook={!!v.totals.length}
+          />:<>
+          <LossStationTable facts={facts} title="Station dispute overview" initial href={href({})}/>
           {v.station ? (
             <>
               <div className={styles.context}>
@@ -226,7 +202,7 @@ export function NlLiveReport({
               </div>
               <NlLiveCases
                 key={[viewKey, v.month, v.station, v.reason].join(":")}
-                stageView={isFinal ? "final" : "initial"}
+                stageView="initial"
                 month={v.month}
                 latestMonth={v.latestMonth}
                 cases={v.cases}
@@ -242,6 +218,7 @@ export function NlLiveReport({
               />
             </>
           ) : null}
+          </>}
           <p className={styles.footer}>
             Cases refresh from Cloak every hour. Confirmed outcomes appear in Final; pending decisions stay in Initial.
           </p>

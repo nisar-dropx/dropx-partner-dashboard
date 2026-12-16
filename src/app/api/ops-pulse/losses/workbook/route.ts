@@ -73,6 +73,7 @@ export async function GET(request: Request) {
       kind,
       {
         month: param("month"),
+        origin: param("origin"),
         period: param("period"),
         cluster: param("cluster"),
         station: param("station"),
