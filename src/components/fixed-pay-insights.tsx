@@ -340,8 +340,8 @@ export function FixedPayInsights({rows,from,to,today,sourceDate,canExport}:{rows
     <section className="fixed-filters" aria-label="Fixed pay filters">
       {fixedPayDimensions.map(d=><Picker key={d} dimension={d} options={choices[d]} selected={filters[d]}
         onChange={values=>{pageOne();setFilters({...filters,[d]:values});}}/>)}
-      <label className="fp-search"><Search size={14} aria-hidden/><input type="search" aria-label="Find associate or ID" placeholder="Associate, ID or station…" value={search} onChange={e=>{pageOne();setSearch(e.target.value);}}/></label>
       <button onClick={()=>{setFilters(empty());setSearch('');stations.change({});associates.change({});setRevision(v=>v+1);}}>Reset</button>
+      <label className="fp-search"><Search size={14} aria-hidden/><input type="search" aria-label="Find associate or ID" placeholder="Associate, ID or station…" value={search} onChange={e=>{pageOne();setSearch(e.target.value);}}/></label>
     </section>
     <section className="fixed-kpis" aria-label="Overall fixed pay totals">
       {[
@@ -359,7 +359,7 @@ export function FixedPayInsights({rows,from,to,today,sourceDate,canExport}:{rows
         <button aria-pressed={view==='station'} onClick={()=>setView('station')}>Stations</button>
         <button aria-pressed={view==='associate'} onClick={()=>setView('associate')}>Associates</button>
       </div>
-      <small aria-live="polite">{groups.length} results · {count(total.workDays)} DA-days{total.noVolume>0 && <> · {total.noVolume} DA{total.noVolume===1?'':'s'} with cost but no shipments</>}</small>
+      <small aria-live="polite">{groups.length} result{groups.length===1?'':'s'} · {count(total.workDays)} DA-days{total.noVolume>0 && <> · {total.noVolume} DA{total.noVolume===1?'':'s'} with cost but no shipments</>}</small>
       <TableControls table={table}/>
       {canExport && <div className="fp-actions">
         <button className="fp-excel" aria-label="Export filtered Excel" disabled={!filtered.length || exporting || pending} onClick={exportExcel}>
