@@ -179,6 +179,11 @@ export function isHrPeopleDesignation(designation: DesignationLabel | null | und
     || code === "HR_MANAGER"
     || code === "HR_EXECUTIVE"
     || code === "PEOPLE_HEAD"
+    || code === "PEOPLE_HRM"
+    || code === "PEOPLE_HRE"
+    || code === "OPERATIONS_HRM"
+    || code === "WORKFORCE_HRM"
+    || code === "RECRUIT_HRM"
     || name.includes("hr head")
     || name.includes("hr manager")
     || name.includes("hr executive")
@@ -186,4 +191,9 @@ export function isHrPeopleDesignation(designation: DesignationLabel | null | und
     || name.includes("human resource")
     || name.includes("people ops")
     || name.includes("people operations");
+}
+
+export function isSharedHrLeaveStepName(stepName: string | null | undefined) {
+  const name = String(stepName ?? "").trim().toLowerCase();
+  return name === "hr approval" || name === "hr final approval";
 }

@@ -1,6 +1,6 @@
 import "server-only";
 
-import { isHrHeadDesignation } from "@/lib/approval-designation-labels";
+import { isHrPeopleDesignation } from "@/lib/approval-designation-labels";
 import { resolveConnectApproverUserId } from "@/lib/connect-approver-identity";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { loadActiveApprovalCovers } from "./approval-covers";
@@ -125,7 +125,7 @@ function finishApprover(
 /**
  * SSA / PTSSA requests use the station's CLM, then AOM, then Head of Operations,
  * then the requester's own reporting line. Self-approval is never assigned. When
- * every operational seat fails, fall back to the company HR Head.
+ * every operational seat fails, fall back to any company HR seat (shared pool).
  */
 export async function resolveSsaApprovalManager(input: {
   companyId: string;
@@ -277,16 +277,16 @@ export async function resolveSsaApprovalManager(input: {
     if (resolved) return resolved;
   }
 
-  // 5) Final safety net — company HR Head. Never self-approve.
-  const hr = await resolveCompanyHrHeadApprover(input.companyId, day, requesterPersonId, covers);
+  // 5) Final safety net — any company HR seat (shared inbox). Never self-approve.
+  const hr = await resolveCompanyHrApprover(input.companyId, day, requesterPersonId, covers);
   if (hr) return hr;
 
   throw new SsaApprovalRoutingError(
-    "No Cluster Manager, Area Operations Manager, Head of Operations or HR Head with an active approval login is available for this station. Ask People to complete the approval route."
+    "No Cluster Manager, Area Operations Manager, Head of Operations or HR with an active approval login is available for this station. Ask People to complete the approval route."
   );
 }
 
-async function resolveCompanyHrHeadApprover(
+async function resolveCompanyHrApprover(
   companyId: string,
   day: string,
   requesterPersonId: string,
@@ -297,7 +297,7 @@ async function resolveCompanyHrHeadApprover(
     .eq("company_id", companyId).eq("is_active", true);
   if (designations.error) throw new Error(designations.error.message);
   const hrDesignationIds = (designations.data ?? [])
-    .filter((row) => isHrHeadDesignation({ name: String(row.name ?? ""), code: row.code }))
+    .filter((row) => isHrPeopleDesignation({ name: String(row.name ?? ""), code: row.code }))
     .map((row) => row.id);
   if (!hrDesignationIds.length) return null;
 
@@ -329,7 +329,7 @@ async function resolveCompanyHrHeadApprover(
       assignmentId: row.id,
       personId: engagement.data.person_id,
       name: person.data.display_name,
-      role: String(designation?.name || row.position_title || designation?.code || "HR Head").trim(),
+      role: String(designation?.name || row.position_title || designation?.code || "HR").trim(),
       designationCode: designation?.code ?? null,
       supportCount: 1,
       minDepth: 0
@@ -339,11 +339,13 @@ async function resolveCompanyHrHeadApprover(
   candidates.sort((left, right) => left.name.localeCompare(right.name) || left.personId.localeCompare(right.personId));
   const usable = await firstUsableApprover(companyId, candidates, requesterPersonId, covers);
   if (!usable) return null;
+  // One login is stored on the step for notifications/RPC; every HR still sees
+  // the same pending item via the shared HR leave pool in the approvals inbox.
   return finishApprover(usable, {
-    approvalCode: usable.manager.designationCode || "HRM",
+    approvalCode: usable.manager.designationCode || "HR",
     stepName: "HR approval",
     isFallback: true,
-    fallbackReason: "No station Cluster Manager, AOM or Head of Operations was available; routed to HR"
+    fallbackReason: "No station Cluster Manager, AOM or Head of Operations was available; routed to HR (shared pool)"
   });
 }
 

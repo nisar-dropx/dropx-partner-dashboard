@@ -12,10 +12,48 @@ import { approvalJourneySummary, loadApprovalJourneySteps } from "../../../../sr
 import { listConnectPayAdvanceApprovals, listConnectPayAdvanceOversight, decideConnectPayAdvanceApproval } from "../../../../src/lib/connect-pay-advance-approval-data";
 import { listConnectPaymentApprovals } from "../../../../src/lib/connect-payment-approvals";
 import { connectApprovalLocationFromJoin } from "../../../../src/lib/connect-approval-location";
+import { isHrPeopleDesignation, isSharedHrLeaveStepName } from "../../../../src/lib/approval-designation-labels";
 
 function db() { if (!supabaseAdmin) throw new Error("Database configuration is unavailable."); return supabaseAdmin; }
 function clean(value: unknown) { return String(value ?? "").trim(); }
 function relation<T>(value: T | T[] | null | undefined): T | null { return Array.isArray(value) ? value[0] ?? null : value ?? null; }
+
+function accountIsHrPeople(account: ConnectAccount) {
+  return isHrPeopleDesignation({ name: account.role ?? "", code: account.designationCode });
+}
+
+async function claimSharedHrLeaveStep(input: {
+  companyId: string;
+  requestId: string;
+  actorUserId: string;
+  isHrPeople: boolean;
+}) {
+  if (!input.isHrPeople) return;
+  const pending = await db().from("hr_leave_approval_steps")
+    .select("id,step_name,approver_user_id")
+    .eq("company_id", input.companyId)
+    .eq("request_id", input.requestId)
+    .eq("status", "pending")
+    .order("step_order")
+    .limit(1)
+    .maybeSingle();
+  if (pending.error || !pending.data) return;
+  if (!isSharedHrLeaveStepName(pending.data.step_name)) return;
+  if (pending.data.approver_user_id === input.actorUserId) return;
+  const now = new Date().toISOString();
+  let claimed = await db().from("hr_leave_approval_steps").update({
+    approver_user_id: input.actorUserId,
+    fallback_reason: "Claimed from shared HR leave pool",
+    updated_at: now
+  }).eq("id", pending.data.id).eq("status", "pending");
+  if (claimed.error && /fallback_reason/i.test(claimed.error.message)) {
+    claimed = await db().from("hr_leave_approval_steps").update({
+      approver_user_id: input.actorUserId,
+      updated_at: now
+    }).eq("id", pending.data.id).eq("status", "pending");
+  }
+  if (claimed.error) throw new Error(claimed.error.message);
+}
 
 async function selectedAccount(request: Request, body?: Record<string, unknown>) {
   const url = new URL(request.url);
@@ -37,14 +75,30 @@ async function requireActorUserId(account: ConnectAccount, actionLabel: string) 
 async function listLeaveApprovals(account: ConnectAccount) {
   const approverUserIds = await resolveConnectActorUserIds(account);
   if (!approverUserIds.length) return [];
-  const stepResult = await db().from("hr_leave_approval_steps")
-    .select("id,request_id,step_order,step_name,status")
-    .eq("company_id", account.companyId)
-    .in("approver_user_id", approverUserIds)
-    .eq("status", "pending")
-    .order("created_at");
-  if (stepResult.error) throw new Error(stepResult.error.message);
-  const steps = stepResult.data ?? [];
+  const seeSharedHrPool = accountIsHrPeople(account);
+  const [assignedResult, sharedResult] = await Promise.all([
+    db().from("hr_leave_approval_steps")
+      .select("id,request_id,step_order,step_name,status")
+      .eq("company_id", account.companyId)
+      .in("approver_user_id", approverUserIds)
+      .eq("status", "pending")
+      .order("created_at"),
+    seeSharedHrPool
+      ? db().from("hr_leave_approval_steps")
+        .select("id,request_id,step_order,step_name,status")
+        .eq("company_id", account.companyId)
+        .eq("status", "pending")
+        .in("step_name", ["HR approval", "HR final approval"])
+        .order("created_at")
+      : Promise.resolve({ data: [] as Array<{ id: string; request_id: string; step_order: number; step_name: string; status: string }>, error: null })
+  ]);
+  if (assignedResult.error) throw new Error(assignedResult.error.message);
+  if (sharedResult.error) throw new Error(sharedResult.error.message);
+  const stepsById = new Map<string, { id: string; request_id: string; step_order: number; step_name: string; status: string }>();
+  for (const step of [...(assignedResult.data ?? []), ...(sharedResult.data ?? [])]) {
+    if (!stepsById.has(step.id)) stepsById.set(step.id, step);
+  }
+  const steps = [...stepsById.values()];
   if (!steps.length) return [];
   const requestResult = await db().from("hr_leave_requests")
     .select("id,employee_id,contractor_id,start_date,end_date,days,reason,status,requested_at,hr_leave_types(name,code),employees(full_name,employee_code,stations(station_code,station_name)),contractors(full_name,dropx_id,stations(station_code,station_name))")
@@ -53,7 +107,7 @@ async function listLeaveApprovals(account: ConnectAccount) {
     .in("id", steps.map((step) => step.request_id));
   if (requestResult.error) throw new Error(requestResult.error.message);
   const stepByRequest = new Map(steps.map((step) => [step.request_id, step]));
-  // Steps are assigned explicitly — do not hide them behind reportee-scope filters.
+  // Assigned steps stay explicit; HR seats also share every pending HR approval step.
   const rows = (requestResult.data ?? []).flatMap((request) => {
     const step = stepByRequest.get(request.id);
     if (!step) return [];
@@ -284,6 +338,12 @@ export async function PATCH(request: Request) {
     const note = clean(body.note);
     if (!/^[0-9a-f-]{36}$/i.test(requestId)) throw new Error("Leave request is invalid.");
     if (decision !== "approved" && decision !== "rejected") throw new Error("Choose Approve or Reject.");
+    await claimSharedHrLeaveStep({
+      companyId: account.companyId,
+      requestId,
+      actorUserId: approverUserId,
+      isHrPeople: accountIsHrPeople(account)
+    });
     const result = await db().rpc("hr_decide_leave_step", {
       p_company_id: account.companyId,
       p_request_id: requestId,

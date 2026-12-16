@@ -77,7 +77,7 @@ for(const file of ['src/lib/approval-workflow-routing.ts','apps/connect/src/lib/
     const f=fixture({ssa:false});const result=await f.load(file).resolveConfiguredApprovalWorkflow({...f.input,workflowCode:'leave_request'});
     assert.deepEqual(result.steps.map(s=>s.approver_person_id),['tl','cm']);assert.equal(result.managerPolicy,undefined);
   });
-  test(`${file}: no manager falls back to HR Head, never TL or Finance`,async()=>{
+  test(`${file}: no manager falls back to HR, never TL or Finance`,async()=>{
     const f=fixture({cm:false});f.state.tables.hr_engagements.find(e=>e.person_id==='aom').status='inactive';
     const result=await f.load(file).resolveConfiguredApprovalWorkflow({...f.input,workflowCode:'leave_request',allowMissingApprovers:true});
     assert.deepEqual(result.steps.map(s=>s.approver_person_id),['hr']);
@@ -114,7 +114,7 @@ test('attendance keeps its HR final stage and does not refill a TL/second manage
   const result=await f.load('src/lib/attendance-regularization-workflow.ts').resolveAttendanceRegularizationApprovers('company','employee','worker',day);
   assert.deepEqual(result.steps.map(s=>s.approver_person_id),['cm']);assert.equal(result.requiresHrFinal,true);
 });
-test('attendance falls back to HR Head when station CLM/AOM seats are unavailable',async()=>{
+test('attendance falls back to HR when station CLM/AOM seats are unavailable',async()=>{
   const f=fixture({cm:false});f.route.workflow_code='attendance_regularization';f.state.tables.hr_engagements.find(e=>e.person_id==='aom').status='inactive';
   const result=await f.load('src/lib/attendance-regularization-workflow.ts').resolveAttendanceRegularizationApprovers('company','employee','worker',day);
   assert.deepEqual(result.steps.map(s=>s.approver_person_id),['hr']);
@@ -154,11 +154,26 @@ test('self-approval is never assigned — skips self CM to AOM, then HR',async()
   assert.notEqual(result.personId,'worker');
 });
 
-test('HR fallback is blocked when the only HR Head would be self-approval',async()=>{
+test('HR fallback is blocked when the only HR seat would be self-approval',async()=>{
   const f=fixture({cm:false});
   f.state.tables.hr_engagements.find(e=>e.person_id==='aom').status='inactive';
   f.state.tables.hr_engagements.find(e=>e.person_id==='hr').person_id='worker';
-  await assert.rejects(f.manager(),/HR Head with an active approval login/);
+  await assert.rejects(f.manager(),/HR with an active approval login/);
+});
+
+test('HR fallback accepts any HR people seat, not only HR Head',async()=>{
+  const f=fixture({cm:false});
+  f.state.tables.hr_engagements.find(e=>e.person_id==='aom').status='inactive';
+  f.state.tables.designations.push({id:'HRE',code:'HRE',name:'HR Executive',company_id:'company',is_active:true});
+  f.state.tables.hr_people.push({id:'hre',company_id:'company',display_name:'hre',status:'active'});
+  f.state.tables.hr_engagements.push({id:'e-hre',person_id:'hre',company_id:'company',worker_type:'employee',employee_id:'hre',status:'active',start_date:'2020-01-01',end_date:null});
+  f.state.tables.hr_work_assignments.push({id:'a-hre',company_id:'company',engagement_id:'e-hre',designation_id:'HRE',location_id:'office',position_title:'hre',is_primary:true,effective_from:'2020-01-01',effective_to:null});
+  f.state.logins.set('hre','hre-login');
+  f.state.tables.hr_engagements.find(e=>e.person_id==='hr').status='inactive';
+  const result=await f.manager();
+  assert.equal(result.personId,'hre');
+  assert.equal(result.stepName,'HR approval');
+  assert.match(String(result.fallbackReason??''),/shared pool/i);
 });
 
 function addOtherClusterManager(f){

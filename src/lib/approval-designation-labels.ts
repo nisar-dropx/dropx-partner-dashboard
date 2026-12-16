@@ -159,3 +159,35 @@ export function isManagingPartnerDesignation(designation: DesignationLabel | nul
     || code === "MANAGING_PARTNER"
     || name.includes("managing partner");
 }
+
+/** Any HR / People ops designation — Head, Manager, or Executive. Shared leave HR pool. */
+export function isHrPeopleDesignation(designation: DesignationLabel | null | undefined) {
+  if (!designation) return false;
+  if (isManagingPartnerDesignation(designation)) return false;
+  const code = (designation.code ?? "").toUpperCase().replace(/[\s-]+/g, "_");
+  const name = designation.name.toLowerCase().replaceAll("-", " ");
+  return code === "HR"
+    || code === "HRM"
+    || code === "HRE"
+    || code === "HR_HEAD"
+    || code === "HR_MANAGER"
+    || code === "HR_EXECUTIVE"
+    || code === "PEOPLE_HEAD"
+    || code === "PEOPLE_HRM"
+    || code === "PEOPLE_HRE"
+    || code === "OPERATIONS_HRM"
+    || code === "WORKFORCE_HRM"
+    || code === "RECRUIT_HRM"
+    || name.includes("hr head")
+    || name.includes("hr manager")
+    || name.includes("hr executive")
+    || name === "hr"
+    || name.includes("human resource")
+    || name.includes("people ops")
+    || name.includes("people operations");
+}
+
+export function isSharedHrLeaveStepName(stepName: string | null | undefined) {
+  const name = String(stepName ?? "").trim().toLowerCase();
+  return name === "hr approval" || name === "hr final approval";
+}
