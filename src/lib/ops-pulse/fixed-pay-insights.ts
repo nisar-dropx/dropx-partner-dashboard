@@ -68,7 +68,8 @@ export function fixedPayGroups(rows: FixedPayRow[], view: FixedView) {
     const status = totals.pending ? 'Needs input' : totals.shipments ? 'Ready' : 'No shipments';
     const searchLabel = view === 'station' ? `${first.code} ${first.stationName} ${first.region}`
       : `${first.name} ${first.dropx_id} ${items.flatMap(row => row.provider_ids).join(' ')}`;
-    return { id, items, searchLabel, label: view === 'station' ? first.code : first.name, station: first.code, cluster: first.cluster, status, ...totals };
+    const managerName = first.cluster.split(', ').map(item => item.split(' · ').pop()).join(', ');
+    return { id, items, searchLabel, managerName, label: view === 'station' ? first.code : first.name, station: first.code, cluster: first.cluster, status, ...totals };
   });
 }
 export type FixedGroup = ReturnType<typeof fixedPayGroups>[number];
@@ -106,8 +107,14 @@ export function filterFixedGroups(groups: FixedGroup[], filters: FixedColumns) {
 }
 
 export function sortFixedGroups(groups: FixedGroup[], {key, descending}: FixedSort) {
+  function value(group: FixedGroup) {
+    if (key === 'cluster') return group.managerName;
+    // Keep the three displayed statuses distinct, then order by pending DA count.
+    if (key === 'pending') return group.pending || (group.shipments ? -1 : 0);
+    return group[key];
+  }
   return [...groups].sort((a,b) => {
-    const x = a[key], y = b[key];
+    const x = value(a), y = value(b);
     if (x === null || y === null) return Number(x === null) - Number(y === null) || a.id.localeCompare(b.id);
     const delta = typeof x === 'string' ? x.localeCompare(String(y), 'en', {numeric:true}) : x - Number(y);
     return (descending ? -delta : delta) || a.label.localeCompare(b.label) || a.id.localeCompare(b.id);

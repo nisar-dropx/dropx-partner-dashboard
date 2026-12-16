@@ -129,3 +129,18 @@ test('column filters combine location, cluster, shipment, component and provider
  assert.deepEqual(sortFixedGroups(stations,{key:'cluster',descending:true}).map(g=>g.label),['B','A']);
  assert.deepEqual(fixedPayFacet(data,clear(),'','region','station',cols),['KL']);
 });
+
+test('column ordering uses displayed managers and keeps ready, no shipment and pending rows distinct',()=>{
+ const locations=[{code:'A',name:'Alpha',region:'KL',cluster:'Head Operations · Zara'},
+   {code:'B',name:'Beta',region:'AP',cluster:'Meera'}, {code:'C',name:'Gamma',region:'KL',cluster:'Anil'}];
+ const rows=fixedPayRows([row('3','A',{deliveries:0}),row('1','B'),row('2','C',{pending_fixed_dates:['2026-11-01']})],locations);
+ for (const view of ['station','associate']) {
+   const groups=fixedPayGroups(rows,view);
+   for (const descending of [true,false]) {
+     const order=key=>sortFixedGroups(groups,{key,descending}).map(g=>g.station);
+     assert.deepEqual(order('cluster'),descending?['A','B','C']:['C','B','A']);
+     assert.deepEqual(order('pending'),descending?['C','A','B']:['B','A','C']);
+     assert.deepEqual(order('station'),descending?['C','B','A']:['A','B','C']);
+   }
+ }
+});

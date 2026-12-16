@@ -1,6 +1,6 @@
 'use client';
 import { Fragment, useMemo, useState, useTransition, useRef, useEffect } from 'react';
-import { ArrowDown, ArrowUp, ChevronDown, ChevronRight, Columns3, Download, Filter, RotateCw, Search, X } from 'lucide-react';
+import { ArrowDown, ArrowUp, ArrowUpDown, ChevronDown, ChevronRight, Columns3, Download, Filter, RotateCw, Search, X } from 'lucide-react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { fixedPayDimensions, fixedPayTotals, filterFixedPay, type FixedPayDimension, type FixedPayFilters, type FixedPayRow } from '@/lib/ops-pulse/fixed-pay-insights';
 import { fixedPayByType, fixedPayGroups, filterFixedGroups, sortFixedGroups, fixedPayFacet, fixedPayReasons, type FixedGroup, type FixedView, type FixedColumns, type FixedColumn, type FixedSort } from '@/lib/ops-pulse/fixed-pay-insights';
@@ -163,12 +163,19 @@ function ColumnHeader({column,table}:{column:Header;table:TableState}) {
       window.removeEventListener('scroll',position,true);
     };
   },[open]);
-  const Arrow=sort.descending?ArrowDown:ArrowUp;
+  const Arrow=sorted?(sort.descending?ArrowDown:ArrowUp):ArrowUpDown;
+  const text=['label','station','cluster'].includes(key);
+  const nextDescending=sorted?!sort.descending:!text;
+  function order(descending:boolean) {
+    setSort({key,descending});
+    setPage(0);
+    if (open) close();
+  }
   return <th scope="col" data-col={key} aria-sort={sorted?(sort.descending?'descending':'ascending'):'none'}>
     <div className="fp-heading">
-      <button type="button" className="fp-sort" title={'Sort by '+label}
-        onClick={()=>{setSort({key,descending:sorted?!sort.descending:!['label','station','cluster'].includes(key)});setPage(0);}}>
-        {label}{sorted && <Arrow size={13} aria-hidden/>}
+      <button type="button" className="fp-sort" title={'Sort '+label+(nextDescending?' descending':' ascending')}
+        onClick={()=>order(nextDescending)}>
+        {label}<Arrow size={13} strokeWidth={sorted?2.7:2} aria-hidden/>
       </button>
       <button type="button" ref={trigger} className="fp-funnel" aria-expanded={open} aria-haspopup="dialog"
         aria-label={'Filter '+label} title={'Filter '+label+(value?' · '+value:'')} data-active={Boolean(value)}
@@ -176,6 +183,14 @@ function ColumnHeader({column,table}:{column:Header;table:TableState}) {
       {open && <form ref={panel} role="dialog" aria-label={label+' filter'} className="fp-column-menu"
         onKeyDown={event=>{if(event.key==='Escape'){event.preventDefault();close();}}}
         onSubmit={event=>{event.preventDefault();close();}}>
+        <div className="fp-directions" role="group" aria-label={'Sort '+label}>
+          <button type="button" aria-pressed={sorted && !sort.descending} onClick={()=>order(false)}>
+            <ArrowUp size={13} aria-hidden/>{text?'A to Z':key==='pending'?'Ready first':'Low to high'}
+          </button>
+          <button type="button" aria-pressed={sorted && sort.descending} onClick={()=>order(true)}>
+            <ArrowDown size={13} aria-hidden/>{text?'Z to A':key==='pending'?'Pending first':'High to low'}
+          </button>
+        </div>
         <strong>Filter {label}</strong>
         <ColumnInput table={table} column={column}/>
         <div className="fp-actions"><button type="button" onClick={()=>{change(withoutColumn(columns,key));close();}}>Clear</button>
@@ -242,7 +257,7 @@ function PayTable({table}:{table:TableState}) {
         <Arrow size={15} aria-hidden/><strong>{g.label}</strong><small>{detail}</small></button>;
     }
     if (key==='station') return <span title={first.stationName}>{g.station}</span>;
-    if (key==='cluster') return <span title={g.cluster} className="fp-cluster">{g.cluster.split(', ').map(item=>item.split(' · ').pop()).join(', ')}</span>;
+    if (key==='cluster') return <span title={g.cluster} className="fp-cluster">{g.managerName}</span>;
     if (key==='pending') return g.pending ?
       <button className="fp-alert" aria-expanded={open} onClick={()=>toggle(g.id)}>
         {view==='station'?g.pending+(table.narrow?'':g.pending>1?' DAs':' DA')+' pending':'Needs input'} <ChevronDown size={12} aria-hidden/>
