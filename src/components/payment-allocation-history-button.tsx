@@ -60,6 +60,7 @@ export function PaymentAllocationHistoryButton({
   subjectLabel,
   buttonLabel = "History",
   loadMappingAudit = false,
+  nilAudit,
   canClearMappingPeriod = false,
   onClearMappingPeriod
 }: {
@@ -67,6 +68,7 @@ export function PaymentAllocationHistoryButton({
   subjectLabel: string;
   buttonLabel?: string;
   loadMappingAudit?: boolean;
+  nilAudit?: { actor: string; at: string };
   canClearMappingPeriod?: boolean;
   onClearMappingPeriod?: (entry: PaymentAllocationHistoryEntry, unlockedMonth?: string) => Promise<{ ok: boolean; message: string }>;
 }) {
@@ -143,7 +145,7 @@ export function PaymentAllocationHistoryButton({
       }
       if (event.key !== "Tab") return;
       const focusable = Array.from(modalRef.current?.querySelectorAll<HTMLElement>(
-        'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+        'summary, button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
       ) ?? []);
       if (!focusable.length) return;
       const first = focusable[0];
@@ -178,10 +180,15 @@ export function PaymentAllocationHistoryButton({
             <button className="button secondary compact" disabled={Boolean(clearingEntryId)} onClick={closeModal} ref={closeRef} type="button">Close</button>
           </div>
           <div className="payment-history-body">
+            {nilAudit && <details className="mapping-audit-list">
+              <summary>Nill Map history</summary>
+              <div>Marked by {nilAudit.actor} · <time dateTime={nilAudit.at}>{mappingAuditDateTime(nilAudit.at)}</time></div>
+            </details>}
             {auditLoading ? <p role="status">Loading update history…</p> : null}
             {auditError ? <p role="alert">{auditError} <button type="button" className="button secondary compact" onClick={() => setAuditRetry(value => value+1)}>Retry history</button></p> : null}
             {entries.length ? <div className="payment-history-list">
               {entries.map((entry) => {
+                const changes = loadMappingAudit ? audit[entry.id] : entry.savedChanges;
                 const displayStatus = paymentAllocationDisplayStatus(entry, today);
                 const locationLabel = entry.locationLabel?.trim() || "selected location";
                 const removal = removalDates(entry, clearTargetId === entry.id ? unlockedMonth : "");
@@ -213,7 +220,13 @@ export function PaymentAllocationHistoryButton({
                     {entry.productionThreshold.minimum_units.toLocaleString("en-IN")} units across{" "}
                     {entry.productionThreshold.component_codes.map((code) => entry.rates.find((rate) => rate.code === code)?.label ?? code).join(" + ")}
                   </p> : null}
-                  {loadMappingAudit && !auditLoading && !auditError ? <div className="mapping-audit-list"><strong>Updated by · date and time</strong>{audit[entry.id]?.length ? audit[entry.id].map(event => <div key={event.id}><b>{event.action}</b> · {event.actor} · <time dateTime={event.at}>{mappingAuditDateTime(event.at)}</time></div>) : <span className="subtle">No updater information was recorded for this entry.</span>}</div> : null}
+                  {(loadMappingAudit || entry.savedChanges) && !auditLoading && !auditError ?
+                    <details className="mapping-audit-list">
+                      <summary>Updated by · date and time{changes?.length ? " (" + changes.length + ")" : ""}</summary>
+                      {changes?.length ? changes.map(event => <div key={event.id}>
+                        <b>{event.action}</b> · {event.actor} · <time dateTime={event.at}>{mappingAuditDateTime(event.at)}</time>
+                      </div>) : <span className="subtle">No updater information was recorded for this entry.</span>}
+                    </details> : null}
                   {entry.reason ? <p className="payment-history-reason"><b>Reason:</b> {entry.reason}</p> : null}
                   {(canClearMappingPeriod || clearTargetId === entry.id || clearingEntryId === entry.id) && onClearMappingPeriod && removableSavedPeriod ? <div className="payment-history-clear">
                     {clearTargetId === entry.id ? <div aria-label={`Confirm removing ${locationLabel} mapping from ${readableDate(entry.effectiveFrom)} to ${readableDate(entry.effectiveTo)}`} className="payment-history-clear-confirmation" role="group">

@@ -1,4 +1,5 @@
 "use client";
+import { WorkedIdCaseHistory } from "./worked-id-case-history";
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { workedIdRequest } from '@/lib/worked-id-request';
@@ -56,7 +57,12 @@ export function WorkedIdProviderActivity({providerId,name,stationId,month:initia
         <td>{r.date.slice(8)} {new Date(r.date+'T00:00:00Z').toLocaleString('en-IN',{month:'short',timeZone:'UTC'})}</td>
         <td>{r.deliveries ?? '—'}{r.deliveries===null && <small>No report</small>}{r.stationBreakdown?.map((s:any)=><small key={s.station}>{s.station} · {s.deliveries}</small>)}</td><td>{r.returns ?? '—'} / {r.mfn ?? '—'}</td>
         <td>{!r.attendance?.length?'No mapped associate':r.attendance.map((a:any)=><div key={a.workerId}>{r.attendance.length>1&&<small>{a.dropxId} · {a.name}</small>}{a.count?<details><summary className={styles.present}>{a.count} {a.count===1?'punch':'punches'}{a.events.length>0&&<small>{time(a.events[0].time)}{a.events.length>1?' / '+time(a.events[a.events.length-1].time):''}</small>}</summary>{a.events.map((p:any,i:number)=><small key={i}>{time(p.time)} · {p.station}</small>)}{a.elsewhere>0&&<small>{a.elsewhere} recorded at another location</small>}</details>:<span className={styles.warning}>No punch recorded</span>}</div>)}</td>
-        <td>{r.conflict && <strong className={styles.warning}>Mapping conflict</strong>}{r.plans.length?r.plans.map((p:any)=><small key={p.id}><strong>{p.dropxId || 'Unmapped'}</strong> · {p.name}</small>):'No mapping'}</td>
+        <td>{r.conflict && <strong className={styles.warning}>Mapping conflict</strong>}{r.plans.length?r.plans.map((p:any)=><small key={p.id}><strong>{p.dropxId || 'Unmapped'}</strong> · {p.name}</small>):'No mapping'}
+          {r.attendance?.map((a:any)=><div key={a.workerId}>
+            {r.attendance.length>1 && <small>{a.dropxId}</small>}
+            <WorkedIdCaseHistory rows={[{workerId:a.workerId,stationId,date:r.date}]} />
+          </div>)}
+        </td>
         <td>{r.plans.length?r.plans.map((p:any)=><details key={p.id}><summary>{p.method}</summary><small>{p.client}</small>{p.rates.map((c:any)=><small key={c.code}>{c.label}: {c.value===null?'Not configured':Number.isFinite(Number(c.value))?'₹'+Number(c.value).toLocaleString('en-IN'):String(c.value)} / {(c.schedule || 'unit').replace('per_','').replaceAll('_',' ')}</small>)}{p.threshold && <small>Production thresholds apply</small>}</details>):'—'}</td>
       </tr>)}</tbody></table></div>}
     </section></div>,document.body)}

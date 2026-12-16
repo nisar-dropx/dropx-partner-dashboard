@@ -10,6 +10,7 @@ export type PaymentAllocationHistoryEntry = {
   id: string;
   /** Concurrency token for destructive actions against this exact saved row. */
   updatedAt?: string;
+  savedChanges?: import("./provider-mapping-audit").MappingAuditEvent[];
   paymentMethodId: string;
   paymentMethodName: string;
   effectiveFrom: string;

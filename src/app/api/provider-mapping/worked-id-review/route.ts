@@ -1,3 +1,4 @@
+import { loadWorkedIdCaseHistory } from "@/lib/worked-id-case-history";
 import { getAuthorization, hasPermission } from "@/lib/authorization";
 import { currentProviderMappingPageCode } from "@/lib/provider-mapping-access";
 import { supabaseAdmin } from "@/lib/supabase-admin";
@@ -60,6 +61,13 @@ export async function GET(req: Request) {
           !a.locationScopeIds.includes(station))
       )
         throw Error("Location access denied.");
+    }
+    if (p.get("mode") === "history") {
+      if (!supabaseAdmin || stationIds.length !== 1) throw Error("Select one review case.");
+      return Response.json(await loadWorkedIdCaseHistory(
+        supabaseAdmin, a.companyId!, a.hasAllLocationAccess || a.isMasterOwner || a.roleCode === "OWNER" ? null : a.locationScopeIds,
+        stationIds[0], p.get("worker") || "", period, p,
+      ), { headers });
     }
     if (p.get("provider")) {
       if (stationIds.length !== 1) throw Error("Select one station for provider activity.");

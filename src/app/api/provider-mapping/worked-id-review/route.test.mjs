@@ -13,6 +13,7 @@ function route({allowed=true,failure=false,db=null,readOnly=false,refresh,scopeI
   '@/lib/worked-id-read':{workedIdReadBatches:async(ids,size,fn)=>[await fn(ids)]},
   '@/lib/supabase-pagination':{readAllRows:async q=>await q},
   '@/lib/worked-id-provider-activity':{loadWorkedIdProviderActivity:async(...args)=>{calls.push(args);if(failure)throw Error('Provider activity could not be loaded. Please retry.');return {rows:[]};}},
+  '@/lib/worked-id-case-history':{loadWorkedIdCaseHistory:async(...args)=>{calls.push(args);return {rows:[]};}},
   '@/lib/worked-id-review-data':{loadWorkedIdReview:async(...args)=>{calls.push(args);return {rows:[]};}},
   '@/lib/supabase-admin':{supabaseAdmin:db},
   '@/lib/workforce-payout-publication-refresh':{refreshWorkforcePayoutPublicationJobs:async args=>{calls.push({refresh:args});if(refresh instanceof Error)throw refresh;return refresh||{queueStatusChecked:true,failed:0,remainingUnfinished:0,warnings:[]};}},
@@ -161,4 +162,17 @@ test('station checks use the transactional recheck for only the selected date',a
  assert.equal((await route({db}).POST(request)).status,200);
  assert.equal(calls[0].name,'save_worked_id_station_batch');
  assert.equal(calls[0].args.p_entries.length,1);
+});
+
+test('case history validates the station and reuses read scope without calculating pay', async()=>{
+ const query={provider:'',worker:station,mode:'history',dates:'2026-11-20'};
+ const denied=route({allowed:false,db:{}});
+ assert.equal((await denied.GET(get(query))).status,400);
+ assert.equal(denied.calls.length,0);
+ const r=route({readOnly:true,db:{}});
+ const response=await r.GET(get(query));
+ assert.equal(response.status,200);
+ assert.equal(response.headers.get("cache-control"),"private, no-store");
+ assert.equal(r.calls.length,1);
+ assert.deepEqual(r.calls[0].slice(1,5),["company",[station],station,station]);
 });

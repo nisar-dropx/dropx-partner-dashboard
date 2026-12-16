@@ -1,4 +1,5 @@
 "use client";
+import { WorkedIdCaseHistory } from "./worked-id-case-history";
 import { ChevronRight } from "lucide-react";
 import styles from "./daily-id-usage-table.module.css";
 import { useEffect, useMemo, useState } from "react";
@@ -157,6 +158,7 @@ export function DailyIdUsageTable({
           </summary>
           {expanded.has(key) && (
             <>
+              {by === "associate" && <WorkedIdCaseHistory rows={g.rows} />}
               <div className={styles.groupActions}>
                 {by === "associate" && (
                   <button
@@ -286,6 +288,7 @@ export function DailyIdUsageTable({
                               {workedIdChecks(r).join(" · ") || dailyUsageStatus(r)}
                             </span>
                           </div>
+                          <WorkedIdCaseHistory rows={[r]} />
                           {r.lockReason && (
                             <details>
                               <summary>Why read-only?</summary>

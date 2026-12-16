@@ -47,6 +47,7 @@ export type ProviderFirstWorkerView = {
 export type ProviderFirstMappingRowView = {
   nilMapped?: boolean;
   nilRemark?: string;
+  nilAudit?: { actor: string; at: string };
   nilFrom?: string;
   nilTo?: string;
   identityLinked?: boolean;

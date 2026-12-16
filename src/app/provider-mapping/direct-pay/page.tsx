@@ -1,3 +1,4 @@
+import { directPayChanges, mappingRecordActors } from "@/lib/mapping-record-actors";
 import Link from "next/link";
 import { cookies } from "next/headers";
 import { AppShell } from "@/components/app-shell";
@@ -56,6 +57,9 @@ type AllocationRow = {
   effective_to: string | null;
   status: string;
   change_reason: string | null;
+  created_at: string;
+  created_by: string | null;
+  updated_by: string | null;
   updated_at: string;
 };
 type PaymentMethodRow = {
@@ -185,14 +189,14 @@ export default async function DirectPaymentAllocationsPage({
   if (!loadError && people.length) {
     const allocationResult = audience === "helpers"
       ? await readAllRows(supabaseAdmin.from("helper_payment_allocations")
-        .select("id, helper_id, station_id, payment_method_id, payment_values, payment_components, effective_from, effective_to, status, change_reason, updated_at")
+        .select("id, helper_id, station_id, payment_method_id, payment_values, payment_components, effective_from, effective_to, status, change_reason, updated_at, created_at, created_by, updated_by")
         .eq("company_id", companyId)
         .neq("status", "cancelled")
         .order("effective_from", { ascending: false })
         .order("created_at", { ascending: false })
         .order("id"))
       : await readAllRows(supabaseAdmin.from("workforce_payment_allocations")
-        .select("id, workforce_id, station_id, payment_method_id, payment_values, payment_components, effective_from, effective_to, status, change_reason, updated_at")
+        .select("id, workforce_id, station_id, payment_method_id, payment_values, payment_components, effective_from, effective_to, status, change_reason, updated_at, created_at, created_by, updated_by")
         .eq("company_id", companyId)
         .neq("status", "cancelled")
         .order("effective_from", { ascending: false })
@@ -207,6 +211,7 @@ export default async function DirectPaymentAllocationsPage({
       && (allLocations || Boolean(allocation.station_id && allowedLocations.has(String(allocation.station_id)))));
   }
 
+  const actor = await mappingRecordActors(supabaseAdmin, companyId, allocations.flatMap(a => [a.created_by, a.updated_by]));
   const allMethods = paymentMethods((methodResult.data ?? []) as PaymentMethodRow[]);
   const activeMethodIds = new Set(((methodResult.data ?? []) as PaymentMethodRow[]).filter((method) => method.is_active).map((method) => method.id));
   const eligibleMethods = allMethods.filter((method) => activeMethodIds.has(method.id) && directPaymentMethodEligible(method.components));
@@ -265,6 +270,7 @@ export default async function DirectPaymentAllocationsPage({
           : (method?.components ?? []).map((component) => ({ code: component.code, label: component.label, sortOrder: component.sortOrder }));
         return {
           id: allocation.id,
+          savedChanges: directPayChanges(allocation, actor),
           paymentMethodId: allocation.payment_method_id,
           paymentMethodName: method ? `${method.code} - ${method.name}` : "Payment method unavailable",
           effectiveFrom: allocation.effective_from,

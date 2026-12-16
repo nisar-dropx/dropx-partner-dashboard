@@ -1,3 +1,4 @@
+import { mappingRecordActors } from "@/lib/mapping-record-actors";
 import workspace from "@/components/id-mapping-workspace.module.css";
 import { providerMappingEntryFilters } from "@/lib/provider-mapping-navigation";
 import { DailyIdUsageSection } from "@/components/daily-id-usage-section";
@@ -53,7 +54,7 @@ export default async function ProviderIdMappingPage({searchParams}: {searchParam
 
   if (!supabaseAdmin) return <AppShell active="ID Mapping" pageCode={pageCode}><PageHead eyebrow="Source-of-truth bridge" title="ID & pay mapping" /><section className="panel message-panel error"><div className="panel-body"><strong>Action required</strong><p className="subtle">Supabase service role key is not configured.</p></div></section></AppShell>;
 
-  const nilQuery = supabaseAdmin.from("provider_member_nil_maps").select("provider_id,station_id,provider_member_id,remark,effective_from,effective_to").eq("company_id", companyId).order("station_id").order("provider_member_id");
+  const nilQuery = supabaseAdmin.from("provider_member_nil_maps").select("provider_id,station_id,provider_member_id,remark,effective_from,effective_to,marked_by,marked_at").eq("company_id", companyId).order("station_id").order("provider_member_id");
   const [stationsResult, workersResult, providerResult, mappingsResult, methodsResult, designationsResult, nilMapsResult] = await Promise.all([
     // Payouts and mapping history remain valid after a station is deactivated.
     // Load every authorized company station so those stored mappings do not
@@ -67,6 +68,7 @@ export default async function ProviderIdMappingPage({searchParams}: {searchParam
     readAllRows(allLocations ? nilQuery : nilQuery.in("station_id", authorization.locationScopeIds))
   ]);
   const loadError = stationsResult.error || workersResult.error || providerResult.error || mappingsResult.error || methodsResult.error || designationsResult.error || nilMapsResult.error;
+  const nilActor = await mappingRecordActors(supabaseAdmin, companyId, (nilMapsResult.data ?? []).map(r => r.marked_by));
   const nilMaps = new Map((nilMapsResult.data ?? []).map(row => [`${row.provider_id}|${providerMemberKey(row.station_id, row.provider_member_id)}`, row]));
   const allStations = stationsResult.data ?? [];
   // Keep every station for historical labels, but current mapping choices and
@@ -278,7 +280,7 @@ export default async function ProviderIdMappingPage({searchParams}: {searchParam
       ? historyByWorkforce.get(link.workforce_id) ?? []
       : uniquePaymentAllocationHistory([...exactMemberHistory, ...identityHistory]);
     const thresholdSnapshot = parseProductionThresholdSnapshot(link?.production_threshold_config);
-    return { nilRemark: nil?.remark ?? "", nilFrom: nil?.effective_from ?? "", nilTo: nil?.effective_to ?? "", nilMapped: !worker && !link && nilActive, identityLinked: !link && Boolean(worker), relatedStationIds: relatedStationIdsByStation.get(member.stationId) ?? [member.stationId], outboundMonths: member.outboundMonths, providerMemberId: member.id, providerMemberName: member.name, stationId: member.stationId, stationLabel: member.stationLabel, providerId: member.providerId, workforceId: worker?.id ?? "", dropxId: String(worker?.dropx_id ?? ""), dropxName: String(worker?.full_name ?? ""), mappingId: link?.id ?? "", paymentMethodId: link?.payment_method_id ?? "", paymentValues: Object.fromEntries(Object.entries(link?.payment_values ?? {}).map(([key, value]) => [key, String(value)])), productionThresholdConfig: thresholdSnapshot ? { period: thresholdSnapshot.period, component_codes: thresholdSnapshot.component_codes } : null, productionThresholdMinimumUnits: thresholdSnapshot ? String(thresholdSnapshot.minimum_units) : "", effectiveFrom: link?.effective_from ?? String(worker?.date_of_join ?? ""), effectiveTo: link?.effective_to ?? "", history: sortPaymentAllocationHistory(history) };
+    return { nilAudit: nil?.marked_at ? {actor:nilActor(nil.marked_by),at:nil.marked_at} : undefined, nilRemark: nil?.remark ?? "", nilFrom: nil?.effective_from ?? "", nilTo: nil?.effective_to ?? "", nilMapped: !worker && !link && nilActive, identityLinked: !link && Boolean(worker), relatedStationIds: relatedStationIdsByStation.get(member.stationId) ?? [member.stationId], outboundMonths: member.outboundMonths, providerMemberId: member.id, providerMemberName: member.name, stationId: member.stationId, stationLabel: member.stationLabel, providerId: member.providerId, workforceId: worker?.id ?? "", dropxId: String(worker?.dropx_id ?? ""), dropxName: String(worker?.full_name ?? ""), mappingId: link?.id ?? "", paymentMethodId: link?.payment_method_id ?? "", paymentValues: Object.fromEntries(Object.entries(link?.payment_values ?? {}).map(([key, value]) => [key, String(value)])), productionThresholdConfig: thresholdSnapshot ? { period: thresholdSnapshot.period, component_codes: thresholdSnapshot.component_codes } : null, productionThresholdMinimumUnits: thresholdSnapshot ? String(thresholdSnapshot.minimum_units) : "", effectiveFrom: link?.effective_from ?? String(worker?.date_of_join ?? ""), effectiveTo: link?.effective_to ?? "", history: sortPaymentAllocationHistory(history) };
   });
   // Lookup is independent of outbound/month/status filters, but never of authorization.
   const lookupEntries: ProviderMappingLookupEntry[] = mappingHistory.map(mapping => {

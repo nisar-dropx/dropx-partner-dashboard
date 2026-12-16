@@ -1,3 +1,4 @@
+import { WorkedIdCaseHistory } from "./worked-id-case-history";
 import styles from "./worked-id-review.module.css";
 
 export function WorkedIdBulkPeriods({
@@ -53,6 +54,7 @@ export function WorkedIdBulkPeriods({
                 <small className={styles.sub}>{p.status}</small>
               </td>
               <td>
+                <WorkedIdCaseHistory rows={[p]} month={month} periodId={p.id} />
                 <details className={styles.payDetails}>
                   <summary>View details</summary>
                   <p>

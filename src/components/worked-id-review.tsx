@@ -1,4 +1,5 @@
 "use client";
+import { WorkedIdCaseHistory } from "./worked-id-case-history";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { facetRows } from "@/lib/dependent-filters";
 import { WorkedIdStationChange } from "./worked-id-station-change";
@@ -1045,6 +1046,7 @@ export function WorkedIdReview({
                           {!visibilityOnly && g.rows.some((r: any) => r.updatedAt) && <small className={styles.sub}>
                             {updatedLabel([...g.rows].sort((a: any, b: any) => String(b.updatedAt || "").localeCompare(String(a.updatedAt || "")))[0])}
                           </small>}
+                          <WorkedIdCaseHistory rows={g.rows} />
                           {!visibilityOnly && g.rows.some((r: any) => !pending(r) && r.payoutStatus) && <small className={styles.sub}>
                             {[...new Set(g.rows.filter((r: any) => !pending(r)).map((r: any) => r.payoutStatus?.label).filter(Boolean))].join(" · ")}
                           </small>}
@@ -1089,6 +1091,7 @@ export function WorkedIdReview({
                           {!pending(r) ? status(r) : crossView ? workedIdChecks(r).join(" · ") : deliveryReview ? r.punches === 0 ? "Deliveries · no punch" : "Below 15 deliveries" : reasons[category(r)]}
                           {pending(r) && <small className={styles.sub}>{visibilityOnly ? "Visibility only" : status(r)}</small>}
                           {!visibilityOnly && r.updatedAt && <small className={styles.sub}>{updatedLabel(r)}</small>}
+                          <WorkedIdCaseHistory rows={day} />
                           {!visibilityOnly && !pending(r) && r.payoutStatus && <small className={styles.sub}>{r.payoutStatus.label}</small>}
                         </td>
                         <td>
@@ -1151,6 +1154,7 @@ export function WorkedIdReview({
               </button>
             </header>
             <div className={styles.dialogBody}>
+              {reviewDays.length > 1 && <WorkedIdCaseHistory rows={drafts.map(d=>d.row)} />}
               {!evidenceReady && (
                 <p role="status">
                   {error
@@ -1394,6 +1398,7 @@ export function WorkedIdReview({
                         {r.hasStationDeliveryData ? r.ownDeliveries+" own-ID deliveries" : "report missing"} · {status(r)}</span>}
                     </summary>
                     <div className={styles.dayBody}>
+                      <WorkedIdCaseHistory rows={[r]} />
                       {r.lockReason && (
                         <p role="alert">
                           {r.lockReason} · {workedIdAdhocProcessed(r)
