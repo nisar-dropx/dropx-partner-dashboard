@@ -143,7 +143,7 @@ async function resolveChainFallbackSteps(input: {
   const ssaManager = await resolveSsaApprovalManager(input);
   if (ssaManager) return [{
     step_name: ssaManager.stepName, approver_user_id: ssaManager.userId,
-    approver_person_id: ssaManager.personId, resolved_via: ssaManager.isAomFallback ? "fallback" : "configured_designation",
+    approver_person_id: ssaManager.personId, resolved_via: ssaManager.isFallback ? "fallback" : "configured_designation",
     original_approver_person_id: null, fallback_reason: ssaManager.fallbackReason
   }];
   const workerColumn = input.workerType === "employee" ? "employee_id" : "contractor_id";

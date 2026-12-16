@@ -257,3 +257,63 @@ test('One policy does not change the shared reimbursement or other request resol
   f.route.workflow_code='leave_request';
   assert.deepEqual((await f.load('apps/connect/src/lib/approval-workflow-routing.ts').resolveConfiguredApprovalWorkflow({...f.input,workflowCode:'leave_request'})).steps.map(s=>s.approver_person_id),['tl']);
 });
+
+function directOperationsStation(code = 'HLM') {
+  const f = fixture({ cm: false });
+  // Reuse the senior manager's assignment, changing only its People designation.
+  const role = f.state.tables.designations.find(row => row.code === 'AOM');
+  Object.assign(role, { code, name: code });
+  return f;
+}
+
+test('SSA comp-off follows the station TL to its mapped Last Mile head, once', async () => {
+  const f = directOperationsStation();
+  const worker = f.state.tables.hr_engagements.find(row => row.person_id === 'worker');
+  Object.assign(worker, { worker_type: 'contractor', contractor_id: 'worker', employee_id: null });
+  const result = await f.load('src/lib/approval-workflow-routing.ts').resolveConfiguredApprovalWorkflow({
+    ...f.input, workerType: 'contractor', workflowCode: 'leave_request'
+  });
+  assert.deepEqual(result.steps.map(s => [s.approver_person_id, s.step_name, s.resolved_via]),
+    [['aom', 'Head of Operations approval', 'fallback']]);
+});
+
+test('attendance keeps HR final after the operations head', async () => {
+  const f = directOperationsStation();
+  Object.assign(f.route, { workflow_code: 'attendance_regularization', level_2_required: false, hr_final_required: true });
+  const result = await f.load('src/lib/attendance-regularization-workflow.ts')
+    .resolveAttendanceRegularizationApprovers('company', 'employee', 'worker', day);
+  assert.deepEqual(result.steps.map(s => s.step_name), ['Head of Operations approval']);
+  assert.equal(result.requiresHrFinal, true);
+});
+
+test('no unrelated authority, missing login, or self approval can replace a manager', async () => {
+  for (const code of ['NH', 'OWNER', 'BH', 'MANAGING_PARTNER']) {
+    await assert.rejects(directOperationsStation(code).manager(), /Map a Cluster Manager/);
+  }
+  const f = directOperationsStation();
+  f.state.logins.delete('aom');
+  await assert.rejects(f.manager(), /approval login/);
+  const self = directOperationsStation();
+  self.state.tables.hr_engagements.find(row => row.person_id === 'aom').person_id = 'worker';
+  await assert.rejects(self.manager(), /Map a Cluster Manager/);
+});
+
+test('One uses the same operational head for leave as the dashboard', async () => {
+  const f = directOperationsStation();
+  const result = await f.load('apps/connect/src/lib/approval-workflow-routing.ts')
+    .resolveConfiguredApprovalWorkflow({ ...f.input, workflowCode: 'leave_request' });
+  assert.deepEqual(result.steps.map(s => s.step_name), ['Head of Operations approval']);
+});
+
+test('workforce advance uses the station head only with no CLM or AOM and honors exclusions', async () => {
+  const f = directOperationsStation();
+  const resolve = f.load('src/lib/payment-advance-approval.ts').resolvePayAdvanceManagerApprover;
+  const input = { companyId: 'company', profileType: 'workforce', accountId: 'worker', locationId: 'station' };
+  assert.equal((await resolve(input)).stepName, 'Head of Operations approval');
+  await assert.rejects(resolve({ ...input, excludePersonIds: new Set(['aom']) }), /No reporting manager/);
+  await assert.rejects(resolve({ ...input, locationId: 'other' }), /No reporting manager/);
+  const regular = fixture();
+  const standard = regular.load('src/lib/payment-advance-approval.ts').resolvePayAdvanceManagerApprover;
+  assert.equal((await standard(input)).personId, 'cm');
+  assert.equal((await standard({ ...input, profileType: 'employee' })).personId, 'tl');
+});

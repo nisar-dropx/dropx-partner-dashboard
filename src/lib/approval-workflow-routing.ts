@@ -337,7 +337,7 @@ export async function resolveConfiguredApprovalWorkflow(input: {
       steps.push({
         step_name: ssaManager.stepName, approver_user_id: ssaManager.userId,
         approver_person_id: ssaManager.personId, approver_name: ssaManager.name,
-        route_id: route.id, resolved_via: ssaManager.isAomFallback ? "fallback" : "configured_designation",
+        route_id: route.id, resolved_via: ssaManager.isFallback ? "fallback" : "configured_designation",
         original_approver_person_id: null, fallback_reason: ssaManager.fallbackReason
       });
       excludedPeople.add(ssaManager.personId);

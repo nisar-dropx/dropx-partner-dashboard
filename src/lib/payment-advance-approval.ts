@@ -1,4 +1,5 @@
 import { resolveConnectApproverUserId } from "@/lib/connect-approver-identity";
+import { stationOperationsHeads } from "./people-operational-hierarchy-core";
 import { loadPeopleOperationalHierarchy } from "@/lib/people-operational-hierarchy";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 
@@ -163,21 +164,25 @@ async function stationManagerApprover(
   if (clusterManagers.length > 1 && clusterManagers[0].supportCount === clusterManagers[1].supportCount) {
     throw new Error("More than one Cluster Manager is mapped equally to this station. Correct Managed locations in People before submitting the advance.");
   }
-  const manager = clusterManagers[0] ?? areaManagers[0];
+  const heads = stationOperationsHeads(station);
+  if (heads.length > 1) {
+    throw new Error("Multiple Heads of Operations are mapped to this station. Ask People to confirm the advance approver.");
+  }
+  const manager = clusterManagers[0] ?? areaManagers[0] ?? heads.find(head => !excludePersonIds.has(head.personId));
   if (!manager) {
-    throw new Error("No reporting manager, Cluster Manager, or Area Operations Manager is available for this advance. Fix the People reporting line or Managed locations.");
+    throw new Error("No reporting manager, Cluster Manager, Area Operations Manager or mapped Head of Operations is available for this advance. Fix the People reporting line or Managed locations.");
   }
   const userId = await resolveConnectApproverUserId(companyId, manager.personId);
   if (!userId) throw new Error(`${manager.name} does not have an active DropX One approval login.`);
   return {
     personId: manager.personId,
     userId,
-    stepName: clusterManagers.length ? "Cluster Manager approval" : "Area Operations Manager approval",
+    stepName: heads.length ? "Head of Operations approval" : clusterManagers.length ? "Cluster Manager approval" : "Area Operations Manager approval",
     resolvedVia: "station_manager"
   };
 }
 
-/** Prefer the requester's solid-line manager; fall back to station CM/AOM only when needed. */
+/** Prefer the requester's solid-line manager; fall back to station CLM, AOM or Head of Operations only when needed. */
 export async function resolvePayAdvanceManagerApprover(input: {
   companyId: string;
   profileType: AdvanceProfileType;

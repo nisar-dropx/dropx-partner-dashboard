@@ -54,6 +54,18 @@ function hasRoleToken(role: string, token: string) {
   return (` ${role} `).includes(` ${token} `);
 }
 
+// Only an active operations-head designation in this station's People chain
+// can replace a missing CLM/AOM. City, National and business heads are distinct.
+function isOperationsHead(code: string | null) {
+  return ["HLM", "HOO", "HOPS", "HEAD_OPS", "HEAD_OF_OPS"].includes((code ?? "").trim().toUpperCase());
+}
+
+export function stationOperationsHeads(station?: LocationOperationalHierarchy) {
+  if (!station || station.clusterManagers.length || station.areaOperationsManagers.length) return [];
+  const heads = station.reportingAuthorities.filter(person => isOperationsHead(person.designationCode));
+  return [...new Map(heads.map(head => [head.personId, head])).values()];
+}
+
 export function peopleOperationalRoleFamily(assignment: PeopleHierarchyAssignment): RoleFamily {
   const role = normalizedRole(assignment);
   const code = String(assignment.designationCode ?? "").trim().toUpperCase();
@@ -77,8 +89,8 @@ export function peopleOperationalRoleFamily(assignment: PeopleHierarchyAssignmen
     hasRoleToken(role, "CITY MANAGER")
   ) return "higher_authority";
   if (
+    isOperationsHead(code) ||
     ["RM", "RH", "ZH", "BH", "NH", "OWNER", "MANAGING_PARTNER"].includes(code) ||
-    ["HOO", "HOPS", "HEAD_OPS", "HEAD_OF_OPS"].includes(code) ||
     hasRoleToken(role, "REGIONAL MANAGER") ||
     hasRoleToken(role, "REGIONAL HEAD") ||
     hasRoleToken(role, "ZONAL HEAD") ||

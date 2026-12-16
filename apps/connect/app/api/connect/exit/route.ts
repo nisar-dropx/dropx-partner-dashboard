@@ -161,7 +161,7 @@ async function reportingManagerChain(context: WorkerContext, levels: number): Pr
         name: ssaManager.name,
         positionTitle: ssaManager.stepName,
         designation: {
-          code: ssaManager.isAomFallback ? "AOM" : "CM",
+          code: ssaManager.approvalCode,
           name: ssaManager.stepName,
         },
         stationApprovalManager: true,

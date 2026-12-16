@@ -1,5 +1,6 @@
 import "server-only";
 
+import { stationOperationsHeads } from "./people-operational-hierarchy-core";
 import { resolveConnectApproverUserId } from "@/lib/connect-approver-identity";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { loadActiveApprovalCovers } from "./approval-covers";
@@ -12,7 +13,7 @@ export class SsaApprovalRoutingError extends Error {
   }
 }
 
-/** SSA requests belong to the station's CM, or its AOM when no CM is mapped.
+/** SSA requests use the station's CLM, then AOM, then its mapped operations head.
  * This changes request ownership, never the person's organisational reporting line.
  * A mapped manager without a login is a configuration error, not permission to
  * fall back to a TL or an unrelated manager.
@@ -49,7 +50,12 @@ export async function resolveSsaApprovalManager(input: {
   if (result.error) throw new SsaApprovalRoutingError(result.error);
   const hierarchy = result.byLocation.get(stationId);
   const clusterManagers = hierarchy?.clusterManagers ?? [];
-  const candidates = clusterManagers.length ? clusterManagers : hierarchy?.areaOperationsManagers ?? [];
+  const areaManagers = hierarchy?.areaOperationsManagers ?? [];
+  const heads = stationOperationsHeads(hierarchy);
+  if (heads.length > 1) {
+    throw new SsaApprovalRoutingError("Multiple Heads of Operations are mapped to this station. Ask People to confirm the approver.");
+  }
+  const candidates = clusterManagers.length ? clusterManagers : areaManagers.length ? areaManagers : heads;
   const unique = [...new Map(candidates.map((candidate) => [candidate.personId, candidate])).values()];
   let manager = unique[0];
   if (unique.length > 1) {
@@ -64,7 +70,7 @@ export async function resolveSsaApprovalManager(input: {
     }
   }
   if (!manager || manager.personId === engagement.data.person_id) {
-    throw new SsaApprovalRoutingError("Map a Cluster Manager or Area Operations Manager to this station before submitting the request.");
+    throw new SsaApprovalRoutingError("Map a Cluster Manager or Area Operations Manager, or confirm the station’s Head of Operations in People before submitting.");
   }
   const covers = await loadActiveApprovalCovers(input.companyId);
   const cover = covers.get(manager.personId);
@@ -72,17 +78,19 @@ export async function resolveSsaApprovalManager(input: {
     ? { personId: cover.personId, name: cover.name, assignmentId: manager.assignmentId, supportCount: manager.supportCount }
     : manager;
   if (acting.personId === engagement.data.person_id) {
-    throw new SsaApprovalRoutingError("Map a Cluster Manager or Area Operations Manager to this station before submitting the request.");
+    throw new SsaApprovalRoutingError("Map a Cluster Manager or Area Operations Manager, or confirm the station’s Head of Operations in People before submitting.");
   }
   const userId = await resolveConnectApproverUserId(input.companyId, acting.personId);
   if (!userId) throw new SsaApprovalRoutingError(`${acting.name} does not have an active One/People approval login. Ask People to complete the manager's access.`);
   return {
     ...acting,
     userId,
-    isAomFallback: clusterManagers.length === 0,
-    stepName: clusterManagers.length ? "Cluster Manager approval" : "Area Operations Manager approval",
+    isFallback: clusterManagers.length === 0,
+    approvalCode: heads.length ? manager.designationCode! : clusterManagers.length ? "CLM" : "AOM",
+    stepName: heads.length ? "Head of Operations approval" : clusterManagers.length ? "Cluster Manager approval" : "Area Operations Manager approval",
     fallbackReason: cover
       ? `Acting cover for ${manager.name}`
+      : heads.length ? "Station reports to Head of Operations without a Cluster Manager or AOM"
       : clusterManagers.length ? null : "No Cluster Manager mapped to this station"
   };
 }
