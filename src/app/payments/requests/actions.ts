@@ -7,6 +7,8 @@ import { adhocDaIdentityFields } from "@/lib/adhoc-da-identity";
 import { prepareAdhocRequest, validateAdhocResubmission } from "@/lib/adhoc-vehicle-server";
 
 import { randomInt } from "crypto";
+import { waitUntil } from "@vercel/functions";
+import { findRepeatedExpense } from "@/lib/expense-submission";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { requirePagePermission } from "@/lib/authorization";
@@ -304,9 +306,19 @@ function configuredRoleIds(roleIds: string[] | null | undefined, legacyRoleId: s
   return legacyRoleId ? [legacyRoleId] : [];
 }
 
-export async function createExpenseRequest(formData: FormData) {
+export async function createExpenseRequest(submissionId: string, formData: FormData) {
+  const result = await saveExpenseRequest(submissionId, formData);
+  // Next redirects throw. Keep them outside the save catch, including on mail failure.
+  expenseRequestsRedirect(result);
+}
+
+async function saveExpenseRequest(submissionId: string, formData: FormData): Promise<Record<string, string>> {
   const authorization = await requirePagePermission("expense_requests", "add");
   const companyId = requireCompanyId(authorization);
+  if (typeof submissionId !== "string" || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(submissionId)) {
+    return { expenseError: "Please refresh the expense form before submitting." };
+  }
+  let savedNumber: string | undefined;
   try {
     if (!supabaseAdmin) throw new Error("Supabase service role key is not configured");
     const admin = supabaseAdmin;
@@ -343,7 +355,7 @@ export async function createExpenseRequest(formData: FormData) {
     if (!paymentProcessRoleIds.length) throw new Error("Payment process role is not configured for this payment head.");
     const fuelFields = await prepareVehiclePayment(companyId, headResult.data.code, locationResult.data.station_code, formData, false);
     const adhocRequest = await prepareAdhocRequest(companyId, headResult.data.code, locationResult.data.station_code, formData, headResult.data.payment_head_questions);
-    const stagedRequest = Boolean(adhocRequest.fields.adhoc_reason_key || fuelFields.details?.adhoc_driver);
+    const specialRequest = Boolean(adhocRequest.fields.adhoc_reason_key || fuelFields.details?.adhoc_driver);
     const approvalSteps = adhocRequest.steps ?? await loadApprovalSteps(companyId, paymentHeadId);
 
     const expenseQuestions = questionsForStage(headResult.data.payment_head_questions, "expense");
@@ -357,6 +369,21 @@ export async function createExpenseRequest(formData: FormData) {
       }
     }
 
+    const questionIds = [...new Set(formData.getAll("question_ids").map(String))];
+    if (fileQuestions.some(q => submittedQuestionFiles(formData, q.id).length && !questionIds.includes(q.id))) {
+      throw new Error("The receipt field changed. Refresh the form and attach the bill again.");
+    }
+    const proofs = fileQuestions.flatMap(question => submittedQuestionFiles(formData, question.id)
+      .map(file => ({ questionId: question.id, file })));
+    // A fresh page can retry a saved bill with a new form ID. Only reuse a
+    // matching pending, simple expense after checking the actual receipt bytes.
+    if (!specialRequest && !fuelFields.details && expenseQuestions.length === 1 && proofs.length === 1 && remarks) {
+      const previous = await findRepeatedExpense(admin, {
+        companyId, locationId, paymentHeadId, userId: authorization.userId,
+        amount: Number(amountText), remarks, ...proofs[0]
+      });
+      if (previous) return { expenseNotice: `Request ${previous} is already pending with this receipt. No duplicate created.` };
+    }
     const requestNo = await nextPaymentRequestNo(companyId);
     const workDate = new Date().toISOString().slice(0, 10);
 
@@ -404,6 +431,7 @@ export async function createExpenseRequest(formData: FormData) {
       .insert(withCompany({
         ...adhocRequest.fields,
         ...fuelFields,
+        id: submissionId,
         request_no: requestNo,
         location_id: locationResult.data.id,
         location_code: locationResult.data.station_code,
@@ -424,8 +452,9 @@ export async function createExpenseRequest(formData: FormData) {
         contact_no: null,
         email: null,
         remarks,
-        status: stagedRequest ? "draft" : "pending",
-        approval_status: stagedRequest ? "DRAFT" : approvalStatus,
+        // Release to approval only once the audit entry and evidence are durable.
+        status: "draft",
+        approval_status: "DRAFT",
         current_step_order: currentStepOrder,
         total_steps: totalSteps,
         current_approver_user_id: approver.userId,
@@ -438,7 +467,15 @@ export async function createExpenseRequest(formData: FormData) {
       }, companyId))
       .select("id")
       .single();
+    if (requestError?.code === "23505") {
+      // The original POST may still be uploading. A replay must not send a second notification.
+      const { data: existing } = await admin.from("payment_requests").select("request_no,status")
+        .eq("company_id", companyId).eq("requested_by", authorization.userId).eq("location_id", locationId)
+        .eq("payment_head_id", paymentHeadId).eq("id", submissionId).maybeSingle();
+      if (existing) return { expenseNotice: `Request ${existing.request_no} already exists (${existing.status}). Check its status before retrying.` };
+    }
     if (requestError) throw new Error(requestError.message);
+    savedNumber = requestNo;
 
     await insertPaymentApprovalLog(withCompany({
       payment_request_id: request.id,
@@ -450,7 +487,6 @@ export async function createExpenseRequest(formData: FormData) {
       comments: remarks || "Expense request created."
     }, companyId), companyId);
 
-    const questionIds = formData.getAll("question_ids").map((value) => String(value));
     if (questionIds.length) {
       const questionById = new Map(expenseQuestions.map((question) => [question.id, question]));
       const answers = [];
@@ -482,33 +518,29 @@ export async function createExpenseRequest(formData: FormData) {
       if (answersError) throw new Error(answersError.message);
     }
 
-    if (stagedRequest) {
-      const ready = await admin.from("payment_requests").update({status:"pending",approval_status:approvalStatus}).eq("company_id",companyId).eq("id",request.id).eq("status","draft").select("id").single();
-      if(ready.error) throw new Error(ready.error.message);
-    }
-    revalidatePath("/payments/expense-request");
-    revalidatePath("/payments/requests");
-    revalidatePath("/payments/approvals");
-    revalidatePath("/payments/report");
-    const emailResult = await sendPaymentNotification({
-      actorUserId: authorization.userId,
-      companyId,
-      eventType: "payment_request",
-      remarks,
-      requestId: request.id
-    });
-    if (!emailResult.sent) {
-      expenseRequestsRedirect({
-        expenseNotice: paymentEmailNotice("Expense request submitted for approval.", emailResult.reason)
-      });
-    }
+    const ready = await admin.from("payment_requests").update({ status: "pending", approval_status: approvalStatus })
+      .eq("company_id", companyId).eq("id", request.id).eq("status", "draft").select("id").single();
+    if (ready.error) throw new Error(ready.error.message);
   } catch (error) {
-    expenseRequestsRedirect({
-      expenseError: paymentRequestErrorMessage(error)
-    });
+    if (savedNumber) {
+      console.error("Expense submission could not be confirmed", savedNumber, error);
+      return { expenseWarning: `Request ${savedNumber} was recorded but submission could not be confirmed. Check its status before retrying. ${paymentRequestErrorMessage(error)}` };
+    }
+    return { expenseError: paymentRequestErrorMessage(error) };
   }
 
-  expenseRequestsRedirect({ expenseNotice: "Expense request submitted for approval." });
+  // SMTP and station thread locking must never hold up the receipt or cause a retry.
+  waitUntil(sendPaymentNotification({
+    actorUserId: authorization.userId, companyId, eventType: "payment_request",
+    remarks: clean(formData.get("remarks")), requestId: submissionId
+  }).then(result => {
+    if (!result.sent) console.warn("Expense notification skipped", savedNumber, result.reason);
+  }).catch(error => console.error("Expense notification failed", savedNumber, error)));
+  revalidatePath("/payments/expense-request");
+  revalidatePath("/payments/requests");
+  revalidatePath("/payments/approvals");
+  revalidatePath("/payments/report");
+  return { expenseNotice: `Request ${savedNumber} submitted for approval.` };
 }
 
 export async function createPaymentRequest(formData: FormData) {

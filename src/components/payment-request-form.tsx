@@ -15,6 +15,7 @@ import { normalizeDeliveryIdentityPolicy, type DeliveryIdentityPolicy } from "@/
 import { AutoGrowTextarea } from "@/components/auto-grow-textarea";
 import { PaymentContactPicker } from "@/components/payment-contact-picker";
 import { SearchableSelect, type SearchableSelectOption } from "@/components/searchable-select";
+import { ExpenseSubmissionProgress } from "./expense-submission-progress";
 import { SubmitButton } from "@/components/submit-button";
 import { paymentFileAccept, paymentFileGroupLabels } from "@/lib/payment-file-types";
 import type { UserPaymentContact } from "@/lib/payment-contacts";
@@ -51,6 +52,7 @@ type PaymentRequestFormProps = {
   locationOptions: SearchableSelectOption[];
   savedContacts?: UserPaymentContact[];
   showBankDetails?: boolean;
+  expenseSubmissionId?: string;
   submitLabel?: string;
 };
 
@@ -126,6 +128,7 @@ export function PaymentRequestForm({
   locationOptions,
   savedContacts = [],
   showBankDetails = true,
+  expenseSubmissionId,
   submitLabel = "Submit request"
 }: PaymentRequestFormProps) {
   const [volumeReason, setVolumeReason] = useState("");
@@ -439,7 +442,9 @@ export function PaymentRequestForm({
       </div>
 
       <div className="form-actions">
+        {expenseSubmissionId ? <ExpenseSubmissionProgress id={expenseSubmissionId} /> : null}
         <SubmitButton
+          pendingText={expenseSubmissionId ? "Submitting expense…" : undefined}
           disabled={!heads.length || !locationOptions.length || blockedByExpenseApproval}
           disabledText={blockedByExpenseApproval ? "Required Expense Approval" : !heads.length ? "Add payment head first" : "Add location first"}
         >

@@ -1,3 +1,4 @@
+import { randomUUID } from "crypto";
 import { PaymentTracker } from "@/components/payment-tracker";
 
 import { ReportTable } from "@/components/report-table";
@@ -337,8 +338,9 @@ export const maxDuration = 60;
 export default async function ExpenseRequestPage({
   searchParams
 }: {
-  searchParams?: { bank?: string; expenseError?: string; expenseNotice?: string; resubmit?: string };
+  searchParams?: { bank?: string; expenseError?: string; expenseNotice?: string; expenseWarning?: string; resubmit?: string };
 }) {
+  const submissionId = randomUUID();
   const authorization = await requirePagePermission("expense_requests", "access");
   const companyId = requireCompanyId(authorization);
   const pagePermission = authorization.permissions.expense_requests;
@@ -400,11 +402,11 @@ export default async function ExpenseRequestPage({
         </section>
       ) : null}
 
-      {searchParams?.expenseError || searchParams?.expenseNotice ? (
-        <section className={`panel message-panel ${searchParams.expenseError ? "error" : "success"}`}>
+      {searchParams?.expenseError || searchParams?.expenseWarning || searchParams?.expenseNotice ? (
+        <section className={`panel message-panel ${searchParams.expenseError || searchParams.expenseWarning ? "error" : "success"}`}>
           <div className="panel-body">
-            <strong>{searchParams.expenseError ? "Expense request not saved" : "Expense request saved"}</strong>
-            <p className="subtle" style={{ marginTop: 6 }}>{searchParams.expenseError ?? searchParams.expenseNotice}</p>
+            <strong>{searchParams.expenseWarning ? "Check expense request" : searchParams.expenseError ? "Expense request not saved" : "Expense request saved"}</strong>
+            <p className="subtle" style={{ marginTop: 6 }}>{searchParams.expenseError ?? searchParams.expenseWarning ?? searchParams.expenseNotice}</p>
           </div>
         </section>
       ) : null}
@@ -418,7 +420,9 @@ export default async function ExpenseRequestPage({
             </div>
           </div>
           <PaymentRequestForm
-            action={createExpenseRequest}
+            key={submissionId}
+            expenseSubmissionId={submissionId}
+            action={createExpenseRequest.bind(null, submissionId)}
             amountLabel="Estimated Amount"
             headOptions={headOptions}
             heads={heads.map((head) => ({ ...head, payment_head_questions: questionsForStage(head.payment_head_questions, "expense") }))}

@@ -86,6 +86,6 @@ export function matchesCurrentPaymentAssignee(
 }
 
 export function isPendingPaymentApproval(status: string | null, approvalStatus: string | null) {
-  const terminal = new Set(["OWNER_APPROVED", "FINAL_APPROVED", "RE_APPROVED", "PROCESSED", "PROCESSING", "RETURNED", "REJECTED", "CANCELLED"]);
+  const terminal = new Set(["DRAFT", "OWNER_APPROVED", "FINAL_APPROVED", "RE_APPROVED", "PROCESSED", "PROCESSING", "RETURNED", "REJECTED", "CANCELLED"]);
   return String(status).toUpperCase() !== "APPROVED" && !terminal.has(String(status).toUpperCase()) && !terminal.has(String(approvalStatus).toUpperCase());
 }
