@@ -14,6 +14,7 @@ export type CpsDaDay = {
   card_from: string; rates: CpsRate[]; source: string;
   production_details?: CpsProductionDetail[];
   pending_fixed_pay?: boolean;
+  pending_reasons?: string[];
 };
 export type CpsDaPeriod = {
   from: string; to: string; card_from: string; rates: CpsRate[]; source: string;
@@ -21,9 +22,10 @@ export type CpsDaPeriod = {
   salary: number; variable: number; fuel: number; van: number;
   production_details?: CpsProductionDetail[];
 };
-export type CpsDaDetail = Omit<CpsDaDay, "date" | "worked" | "work_basis" | "card_from" | "rates" | "source" | "pending_fixed_pay" | "production_details"> & {
+export type CpsDaDetail = Omit<CpsDaDay, "date" | "worked" | "work_basis" | "card_from" | "rates" | "source" | "pending_fixed_pay" | "pending_reasons" | "production_details"> & {
   work_dates: string[]; cost_dates: string[]; work_bases: string[]; periods: CpsDaPeriod[];
   pending_fixed_dates?: string[];
+  pending_by_date?: Record<string, string[]>;
 };
 const amounts = ["deliveries", "customer_returns", "seller_pickups", "seller_returns", "salary", "variable", "fuel", "van"] as const;
 // One identity may have multiple provider IDs. Days are distinct and salary is
@@ -40,7 +42,11 @@ export function summarizeDaDetails(days: CpsDaDay[]): CpsDaDetail[] {
       groups.set(k,g);
     }
     for (const field of amounts) g[field] += d[field];
-    if (d.pending_fixed_pay) g.pending_fixed_dates = [...new Set([...(g.pending_fixed_dates ?? []), d.date])];
+    if (d.pending_fixed_pay) {
+      g.pending_fixed_dates = [...new Set([...(g.pending_fixed_dates ?? []), d.date])];
+      const reasons = g.pending_by_date ??= {};
+      reasons[d.date] = [...new Set([...(reasons[d.date] ?? []), ...(d.pending_reasons ?? [])])];
+    }
     for (const id of d.provider_ids) if (id && !g.provider_ids.includes(id)) g.provider_ids.push(id);
     if (d.worked && !g.work_dates.includes(d.date)) g.work_dates.push(d.date);
     if (!g.cost_dates.includes(d.date)) g.cost_dates.push(d.date);

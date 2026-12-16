@@ -33,3 +33,72 @@ test('facets include choices beyond the first display page',()=>{
  const r=fixedPayRows(Array.from({length:120},(_,i)=>row(String(i),i===119?'B':'A')),locs);
  assert.deepEqual(fixedPayChoices(r,clear(),'','code'),['A','B']);
 });
+
+const {fixedPayGroups,filterFixedGroups,sortFixedGroups,fixedPayFacet,fixedPayReasons}=m.exports;
+test('station and associate view retain weighted totals, numeric ranges and missing CPS last',()=>{
+ const data=fixedPayRows([row('1','A',{salary:400}),row('2','A',{salary:200,customer_returns:5}),
+   row('3','B',{pending_fixed_dates:['2026-11-01']})],locs);
+ const stations=fixedPayGroups(data,'station'), people=fixedPayGroups(data,'associate');
+ assert.equal(stations.length,2);
+ assert.equal(people.length,3);
+ assert.equal(stations[0].associates,2);
+ assert.equal(stations[0].cps,24);
+ assert.equal(stations[0].cost,600);
+ const cols={ranges:{cost:{min:'500',max:'600'}}};
+ assert.deepEqual(filterFixedGroups(stations,cols).map(g=>g.label),['A']);
+ assert.deepEqual(filterFixedGroups(people,cols),[]);
+ assert.deepEqual(fixedPayFacet(data,clear(),'','region','station',cols),['KL']);
+ assert.deepEqual(filterFixedGroups(people,{status:'Needs input'}).map(g=>g.label),['3']);
+ assert.deepEqual(filterFixedGroups(people,{station:'A',label:'2'}).map(g=>g.label),['2']);
+ for(const descending of [true,false]) {
+   const sorted=sortFixedGroups(people,{key:'cps',descending});
+   assert.equal(sorted.at(-1).label,'3');
+   assert.equal(sorted[0].label,descending?'1':'2');
+ }
+});
+test('reasons retain dates without double counting repeated evidence',()=>{
+ const day='2026-11-01';
+ const r=row('1','A',{pending_fixed_dates:[day],pending_by_date:{[day]:['Hours missing','Fuel pending']}});
+ assert.deepEqual(fixedPayReasons([r,r]),[{reason:'Hours missing',dates:[day]},{reason:'Fuel pending',dates:[day]}]);
+ assert.match(fixedPayReasons([{...r,pending_by_date:undefined}])[0].reason,/unavailable/);
+});
+
+test('Excel round-trip preserves filtered totals, literal IDs, issue dates and production evidence', async()=>{
+ const XLSX = await import('xlsx');
+ function compile(file, dependencies) {
+   const mod={exports:{}};
+   const {outputText}=ts.transpileModule(readFileSync(new URL(file,import.meta.url),'utf8'),{
+     compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,esModuleInterop:true},
+   });
+   new Function('exports','module','require',outputText)(mod.exports,mod,key=>dependencies[key]);
+   return mod.exports;
+ }
+ const style = compile('../styled-report-workbook.ts',{jszip:(await import('jszip')).default});
+ const {fixedPayWorkbook} = compile('./fixed-pay-workbook.ts',{
+   xlsx:XLSX,'../styled-report-workbook':style,'./fixed-pay-insights':m.exports,
+ });
+ const date='2026-11-01';
+ const selected = fixedPayRows([
+   row('001','A',{provider_ids:['001234567890123456'],work_bases:['attendance'],customer_returns:2,
+     periods:[{from:date,to:date,card_from:date,source:'Card',salary:100,variable:0,fuel:0,van:10,deliveries:10,customer_returns:2,
+       rates:[{label:'Fixed',basis:'daily',rate:100}],
+       production_details:[{label:'Delivery',reported_units:10,threshold_units:10,payable_units:0,rate:5,amount:0}]}]}),
+   row('002','A',{work_bases:[],pending_fixed_dates:[date],pending_by_date:{[date]:['Missing hours']}}),
+   row('999','B'),
+ ],locs);
+ const bytes=await fixedPayWorkbook(filterFixedPay(selected,{...clear(),code:['A']},''),date,date,date);
+ const book=XLSX.read(bytes,{type:'array'});
+ assert.deepEqual(book.SheetNames,['Overall','Stations','Associates','Needs input','Pay periods','Rate cards','Production']);
+ const read=name=>XLSX.utils.sheet_to_json(book.Sheets[name]);
+ assert.equal(read('Overall')[0].DAs,2);
+ assert.equal(read('Stations')[0]['DA cost (₹)'],200);
+ assert.equal(read('Stations')[0]['CPS (₹)'],undefined);
+ assert.equal(read('Associates')[0]['DropX ID'],'001');
+ assert.equal(read('Associates')[0]['Provider IDs'],'001234567890123456');
+ assert.equal(read('Associates')[0]['CPS (₹)'],8.33);
+ assert.equal(read('Needs input')[0]['Reason and next step'],'Missing hours');
+ assert.equal(read('Needs input')[0].Date,date);
+ assert.equal(read('Rate cards')[0]['Rate (₹)'],100);
+ assert.equal(read('Production')[0]['Minimum deducted'],10);
+ assert.ok(book.Sheets.Stations['!autofilter']);
+});

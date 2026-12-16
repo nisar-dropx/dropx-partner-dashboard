@@ -140,10 +140,12 @@ export function calculateRateCard(
   cumulativeAttendanceUnitsBefore = 0,
   attendanceSource: 'biometric' | 'shipment_data' = 'biometric',
   productionAllocations?: ReadonlyMap<string, WorkforceProductionThresholdAllocation>,
-  attendanceInput?: {basis:'days'|'hours';quantity:number}
+  attendanceInput?: {basis:'days'|'hours';quantity:number},
+  reasons?: string[]
 ) {
   const cost={salary:0,variable:0,fuel:0,van:0,missing:false,production_details:[] as import("./cps-details").CpsProductionDetail[]};
-  if (r.payment_method_id && !components.length && !r.route_km_only) cost.missing=true;
+  const missing = (reason: string) => { cost.missing = true; reasons?.push(reason); };
+  if (r.payment_method_id && !components.length && !r.route_km_only) missing('No pay components. Check the rate card.');
   const values = Object.fromEntries(Object.entries(r.payment_values ?? {}).map(([k,v])=>[key(k),v]));
   for(const c of components) {
     const code=key(c.component_code), label=key(`${code} ${c.label}`);
@@ -151,21 +153,21 @@ export function calculateRateCard(
     if(c.cps_cost_source==='pnl_only') continue;
     if(c.cps_cost_source==='fleet' && c.component_type!=='production' && c.calculation_type!=='count_x_rate') continue;
     const raw=values[code];
-    if(raw==null || String(raw).trim()==='' || !Number.isFinite(Number(raw)) || Number(raw)<0) { cost.missing=true; continue; }
+    if(raw==null || String(raw).trim()==='' || !Number.isFinite(Number(raw)) || Number(raw)<0) { missing(`Invalid or missing rate for ${c.label || code}. Check the rate card.`); continue; }
     const rate=Number(raw), isProduction=c.component_type==='production' || c.calculation_type==='count_x_rate';
     const source=c.provider_calculation_sources?.[String(shipment.client ?? 'Amazon').toLowerCase()] || c.calculation_source || code;
     const count=productionAllocations?.get(code)?.reportedUnits ?? production(shipment,source) ?? (c.is_custom_production ? 0 : null);
-    if(isProduction && count==null) {cost.missing=true;continue;}
+    if(isProduction && count==null) {missing(`No quantity source for ${c.label || code}. Check the production mapping.`);continue;}
     const thresholdAllocation=isProduction ? productionAllocations?.get(code) : undefined;
-    if(isProduction && productionAllocations && !thresholdAllocation) {cost.missing=true;continue;}
-    if(thresholdAllocation?.thresholdConfigurationMissing) cost.missing=true;
+    if(isProduction && productionAllocations && !thresholdAllocation) {missing(`No allocation for ${c.label || code}. Check the production minimum.`);continue;}
+    if(thresholdAllocation?.thresholdConfigurationMissing) missing('Set the combined production minimum.');
     if(!isProduction && !includeFixed) continue;
     const monthly= /month/i.test(String(c.pay_schedule)) || c.calculation_type==='fixed_monthly';
     const hourly=/hour/i.test(String(c.pay_schedule));
     const daily=/day/i.test(String(c.pay_schedule));
     const attendanceBased=!isProduction && c.calculation_source==='attendance_eligibility';
-    if(attendanceBased && !monthly && !hourly && !daily) {cost.missing=true;continue;}
-    if(attendanceBased && hourly && attendanceSource==='shipment_data' && num(attendance?.work_minutes)<=0 && attendanceInput?.basis!=='hours') {cost.missing=true;continue;}
+    if(attendanceBased && !monthly && !hourly && !daily) {missing(`Missing pay schedule for ${c.label || code}. Check the rate card.`);continue;}
+    if(attendanceBased && hourly && attendanceSource==='shipment_data' && num(attendance?.work_minutes)<=0 && attendanceInput?.basis!=='hours') {missing(`Hours missing for ${c.label || code}. Verify worked hours.`);continue;}
     const attendanceUnit=attendanceBased ? directPayAttendanceUnit(attendance) : 1;
     const workedHours=attendanceUnit>0 ? Math.max(0,num(attendance?.work_minutes))/60 : 0;
     const attendanceAmount=monthly
@@ -192,7 +194,7 @@ export function calculateRateCard(
     cost.fuel=num(shipment.total_delivery)*num(r.fuel_rate);
     if(includeFixed) cost.salary=Math.max(0,(/month/i.test(r.guarantee_schedule ?? '') ? monthlyAccrual(num(r.guarantee_amount),date) : num(r.guarantee_amount))-cost.variable);
     if(r.exclude_seller_costs) cost.variable-=sellerPay;
-    if(!configured(r)) cost.missing=true;
+    if(!configured(r)) missing('Check the payment setup for this date.');
   }
   return cost;
 }
@@ -315,6 +317,11 @@ export function rebuildCps(base: CpsSnapshot, facts: CpsFacts): CpsSnapshot & { 
     // just like Dashboard; flag a partial view instead of inventing workdays.
     return {period,complete,valid,input:{basis:period.attendance_basis,quantity:complete&&date===period.effective_to?period.quantity:0}};
   };
+  function rangeReason(range: NonNullable<ReturnType<typeof rangeInput>>) {
+    const dates = `${range.period.effective_from} – ${range.period.effective_to}`;
+    return range.valid ? `Partial attendance period. Select the full range ${dates}.`
+      : `Attendance period ${dates} has no single matching pay setup. Check mappings and effective dates.`;
+  }
   const cumulativeAttendanceUnitsBefore=new Map<string,number>();
   for(const periods of inputMaps.attendancePeriodsByWorkforceStation.values()) for(const period of periods) {
     if(period.attendance_basis!=='days') continue;
@@ -522,13 +529,14 @@ export function rebuildCps(base: CpsSnapshot, facts: CpsFacts): CpsSnapshot & { 
     for(const field of ['amazon_delivery','swa_delivery','total_delivery','total_activity','c_return','mfn','mfn_return']) aggregate[field]=g.rows.reduce((n,r)=>n+num(r[field]),0);
     const workerDateKey=`${g.worker.id}|${g.date}`;
     const range=card?rangeInput(g.worker.id,card.station_id,g.date):undefined;
+    const rateIssues: string[] = [];
     const costs=card ? calculateRateCard(
       card,cs,aggregate,g.date,true,
       attendanceByWorkerDate.get(workerDateKey) as DirectPayAttendance|undefined,
       facts.payment_policy_history,
       cumulativeAttendanceUnitsBefore.get(workerDateKey)??0,
       hasWorkforcePayoutAttendanceOverride(inputMaps,g.worker.id,g.date)?'biometric':workforceAttendanceCaptureSettingForDate(facts.attendance_capture_history,g.date).capture_method,
-      thresholdAllocationsByGroup.get(`${card.id}|${g.worker.id}|${g.date}`),range?.input
+      thresholdAllocationsByGroup.get(`${card.id}|${g.worker.id}|${g.date}`),range?.input,rateIssues
     ) : {salary:0,variable:0,fuel:0,van:0,missing:true};
     const thresholdConfigurationMissing=card
       ? [...(thresholdAllocationsByGroup.get(`${card.id}|${g.worker.id}|${g.date}`)?.values()??[])]
@@ -595,13 +603,20 @@ export function rebuildCps(base: CpsSnapshot, facts: CpsFacts): CpsSnapshot & { 
       const review=worked?shipmentAttendanceReview(shipmentDeliveries.get(workerDateKey)??0,workforceAttendanceCaptureSettingForDate(facts.attendance_capture_history,g.date)):null;
       if(review)gap(`Low deliveries · below ${review.threshold}`,row.station_code,g.date,row.provider_employee_id,g.worker.full_name,g.worker.dropx_id,num(row.total_delivery),0,'Workforce attendance');
       if(pendingFixed) gap('Fixed pay attendance missing',row.station_code,g.date,row.provider_employee_id,g.worker.full_name,g.worker.dropx_id,num(row.total_delivery),row.da_total_pay,'Workforce attendance');
+      const reasons = [
+        ...(pendingFixed ? ['Shipment activity without attendance. Verify the punch in Worked ID review.'] : []),
+        ...(range && !range.complete ? [rangeReason(range)] : []),
+        ...rateIssues,
+        ...missingInputs.map(c => `Missing ${c.label || c.component_code}. Check the operations upload.`),
+        ...(routeFuel?.status === 'pending' ? [`Fuel distance pending · ${routePendingLabel(routeFuel.reason)}`] : []),
+      ];
       detailDays.push({worker_id:g.worker.id,dropx_id:g.worker.dropx_id,name:g.worker.full_name,
         station_code:row.station_code,date:g.date,pay_type:employeeCostDays.has(`${g.worker.source_profile_id}|${g.date}`) ? 'People DA CTC' : card!.pay_type || 'Fixed / MG',provider_ids:[row.provider_employee_id],
         cohort:hasFixedDaPay(card!,cs)||employeeCostDays.has(`${g.worker.source_profile_id}|${g.date}`)?'guarantee':'variable',
         worked,work_basis:attendanceWorked?'attendance':worked?'shipment activity':'no work evidence',
         deliveries:num(row.total_delivery),customer_returns:num(row.c_return),seller_pickups:0,seller_returns:0,
         salary:row.mg_pay,variable:row.variable_pay,fuel:row.fuel_pay,van:row.van_pay,
-        production_details:variable.production_details,pending_fixed_pay:pendingFixed || Boolean(range&&!range.complete) || Boolean(issue) || missingInputs.length>0 || routeFuel?.status==='pending',
+        production_details:variable.production_details,pending_fixed_pay:reasons.length > 0, pending_reasons:reasons,
         source:'Workforce rate card',card_from:card!.effective_from,rates:[...detailRates(rowCard,cs,String(row.client??'Amazon')),...(routeFuel?[{label:'Fuel kilometres',rate:routeFuel.rate,basis:'per km'}]:[])]});
       add(row.station_code,g.date,'DA','Salary / minimum guarantee',row.mg_pay,'Workforce rate card');
       add(row.station_code,g.date,'DA','Variable delivery pay',row.variable_pay,'Workforce rate card');
@@ -706,7 +721,8 @@ export function rebuildCps(base: CpsSnapshot, facts: CpsFacts): CpsSnapshot & { 
       detailDays.push({worker_id:w.id,dropx_id:w.dropx_id,name:w.full_name,station_code:station,date,pay_type:salaryCoveredByPeople ? 'People DA CTC' : latest.pay_type || latest.payment_method_name || 'Direct fixed pay',provider_ids:[],
         cohort:'guarantee',worked:result.present,work_basis:result.present?'attendance':'no work evidence',
         deliveries:0,customer_returns:0,seller_pickups:0,seller_returns:0,salary,variable:0,fuel,van,
-        pending_fixed_pay:Boolean(directRange&&!directRange.complete),source:'Direct workforce allocation',card_from:latest.effective_from,rates:detailRates(paymentCard(latest,directComponents,w.id,date),directComponents,'Direct')});
+        pending_fixed_pay:Boolean(directRange&&!directRange.complete),
+        pending_reasons:directRange&&!directRange.complete ? [rangeReason(directRange)] : [],source:'Direct workforce allocation',card_from:latest.effective_from,rates:detailRates(paymentCard(latest,directComponents,w.id,date),directComponents,'Direct')});
       const personKey=`${w.id}|${station}`,person=people.get(personKey)??{id:w.id,dropx_id:w.dropx_id,name:w.full_name,station_code:station,salary:0,variable:0,fuel:0,van:0,deliveries:0,customer_returns:0,paid_days:0,zero_delivery_days:0};
       person.salary+=salary;person.fuel+=fuel;person.van+=van;if(result.total>0){person.paid_days++;person.zero_delivery_days++;}people.set(personKey,person);
     }

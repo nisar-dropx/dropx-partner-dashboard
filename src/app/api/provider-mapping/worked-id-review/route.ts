@@ -105,7 +105,7 @@ export async function GET(req: Request) {
         { ...a, hasAllLocationAccess: false, locationScopeIds: stationIds },
         period.from,
         period.to,
-        { workforceIds: [worker], includeLossRecoveries: false },
+        { workforceIds: [worker], includeLossRecoveries: false, includeReviewShipments: true },
       );
       if (calculated.error) throw Error(calculated.error);
       return Response.json(

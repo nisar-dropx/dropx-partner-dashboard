@@ -114,6 +114,7 @@ export type WorkforcePayoutRow = {
       production: Array<{ code: string; count: number | null; rate: number }>;
     };
     deliveryReview?: { deliveries: number; threshold: number };
+    cpsShipments?: number;
     routeFuel?: DailyRouteFuel;
     methodAmounts: Array<{ id: string; label: string; amount: number }>;
     baseAmount: number;

@@ -42,3 +42,78 @@ export function fixedPayTotals(rows: FixedPayRow[]) {
     cps: !pending && shipments > 0 ? cost / shipments : null,
     noVolume: [...workers.values()].filter(w => w.cost > 0 && w.shipments === 0).length };
 }
+
+export type FixedView = 'station' | 'associate';
+export type FixedMetric = keyof ReturnType<typeof fixedPayTotals>;
+export type FixedColumn = 'label' | 'station' | FixedMetric;
+export type FixedSort = { key: FixedColumn; descending: boolean };
+export type FixedColumns = {
+  label?: string;
+  station?: string;
+  status?: string;
+  ranges?: Partial<Record<FixedMetric, { min?: string; max?: string }>>;
+};
+
+export function fixedPayGroups(rows: FixedPayRow[], view: FixedView) {
+  const groups = new Map<string, FixedPayRow[]>();
+  for (const row of rows) {
+    const id = view === 'station' ? row.code : `${row.worker_id}|${row.code}`;
+    const items = groups.get(id);
+    if (items) items.push(row);
+    else groups.set(id, [row]);
+  }
+  return [...groups].map(([id, items]) => {
+    const first = items[0], totals = fixedPayTotals(items);
+    const status = totals.pending ? 'Needs input' : totals.shipments ? 'Ready' : 'No shipments';
+    const searchLabel = view === 'station' ? first.code + ' ' + first.stationName : first.name + ' ' + first.dropx_id;
+    return { id, items, searchLabel, label: view === 'station' ? first.code : first.name, station: first.code, status, ...totals };
+  });
+}
+export type FixedGroup = ReturnType<typeof fixedPayGroups>[number];
+
+export function filterFixedGroups(groups: FixedGroup[], filters: FixedColumns) {
+  const text = filters.label?.trim().toLowerCase(), station = filters.station?.trim().toLowerCase();
+  const ranges = Object.entries(filters.ranges ?? {}) as [FixedMetric, {min?:string;max?:string}][];
+  return groups.filter(g => {
+    if (text && !g.searchLabel.toLowerCase().includes(text)) return false;
+    if (station && !g.station.toLowerCase().includes(station)) return false;
+    if (filters.status && filters.status !== g.status) return false;
+    return ranges.every(([key, {min, max}]) => {
+      if (!min && !max) return true;
+      const raw = g[key];
+      if (raw === null) return false;
+      const value = Math.round(raw * 100) / 100;
+      return (!min || value >= Number(min)) && (!max || value <= Number(max));
+    });
+  });
+}
+
+export function sortFixedGroups(groups: FixedGroup[], {key, descending}: FixedSort) {
+  return [...groups].sort((a,b) => {
+    const x = a[key], y = b[key];
+    if (x === null || y === null) return Number(x === null) - Number(y === null) || a.id.localeCompare(b.id);
+    const delta = typeof x === 'string' ? x.localeCompare(String(y), 'en', {numeric:true}) : x - Number(y);
+    return (descending ? -delta : delta) || a.label.localeCompare(b.label) || a.id.localeCompare(b.id);
+  });
+}
+
+// Apply column ranges to the same station or associate totals shown on screen.
+// Facets ignore their own selections, including when the user filters a total.
+export function fixedPayFacet(rows: FixedPayRow[], filters: FixedPayFilters, search: string,
+  dimension: FixedPayDimension, view: FixedView, columns: FixedColumns) {
+  const candidates = filterFixedPay(rows, filters, search, dimension);
+  const visible = filterFixedGroups(fixedPayGroups(candidates, view), columns);
+  return [...new Set([...filters[dimension], ...visible.flatMap(g => g.items.map(r => r[dimension]))])].sort();
+}
+
+export function fixedPayReasons(rows: FixedPayRow[]) {
+  const reasons = new Map<string, Set<string>>();
+  for (const row of rows) for (const date of row.pending_fixed_dates ?? []) {
+    const issues = row.pending_by_date?.[date];
+    for (const reason of issues?.length ? issues : ['Reason unavailable. Refresh and check the payment setup.']) {
+      if (!reasons.has(reason)) reasons.set(reason, new Set());
+      reasons.get(reason)!.add(date);
+    }
+  }
+  return [...reasons].map(([reason, dates]) => ({reason, dates:[...dates].sort()}));
+}

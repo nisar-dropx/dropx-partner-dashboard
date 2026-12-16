@@ -17,6 +17,7 @@ import {
 } from "@/lib/worked-id-review";
 import styles from "./worked-id-review.module.css";
 import { workedIdRequest } from "@/lib/worked-id-request";
+import { workedIdDayCost } from "@/lib/worked-id-day-cost";
 import { WorkedIdProviderActivity } from "./worked-id-provider-activity";
 import { WorkedIdPerformer } from "./worked-id-performer";
 import { WorkedIdImport } from "./worked-id-import";
@@ -1206,10 +1207,12 @@ export function WorkedIdReview({
                   calculated = dayPay.flatMap((p: any) =>
                     p.days.filter((x: any) => x.date === r.date),
                   ),
-                  payAvailable =
-                    dayPay.length &&
-                    dayPay.every((p: any) => p.available) &&
-                    calculated.length;
+                  bulk = r.bulkPeriods?.some((p: any) => p.effective_from !== p.effective_to),
+                  { earning, cps, shipments } = workedIdDayCost(
+                    calculated,
+                    dayPay.every((p: any) => p.available),
+                    !!bulk,
+                  );
                 return (
                   <details
                     key={r.key}
@@ -1293,16 +1296,11 @@ export function WorkedIdReview({
                                 p.effective_from !== p.effective_to &&
                                 r.date !== p.effective_to,
                             ) &&
-                            payAvailable &&
+                            earning !== null &&
                             calculated.every((x: any) => x.baseAmount === 0)
                               ? "Included in bulk period"
-                              : payAvailable
-                                ? money(
-                                    calculated.reduce(
-                                      (n: number, x: any) => n + x.baseAmount,
-                                      0,
-                                    ),
-                                  )
+                              : earning !== null
+                                ? money(earning)
                                 : payError
                                   ? "Unavailable"
                                   : pay === null
@@ -1313,6 +1311,15 @@ export function WorkedIdReview({
                             {r.bulkPeriods?.length
                               ? "Bulk attendance applies; see period details below"
                               : "For this date, before deductions"}
+                          </span>
+                        </div>
+                        <div>
+                          <small>CPS · Cost per shipment</small>
+                          <strong>{cps !== null ? money(cps) : pay === null && !payError ? "Loading…" : "—"}</strong>
+                          <span>
+                            {shipments !== null
+                              ? `${shipments} ${shipments === 1 ? "shipment" : "shipments"} · Deliveries + C-returns`
+                              : bulk ? "Pay covers multiple dates" : "Requires daily pay and shipment data"}
                           </span>
                         </div>
                       </div>
