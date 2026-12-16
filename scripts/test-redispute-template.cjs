@@ -49,7 +49,7 @@ function load(file){file=path.resolve(file);if(!path.extname(file))file+='.ts';c
  const React=require('react'),component={exports:{}};let downloaded=[];
  const hookReact={...React,useMemo:f=>f(),useState:v=>[v,()=>{}]};
  const componentJs=ts.transpileModule(fs.readFileSync('src/components/loss-final-outcome-batch.tsx','utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX,esModuleInterop:true}}).outputText;
- new Function('require','module','exports',componentJs)(id=>id==='react'?hookReact:id==='@/lib/ops-pulse/loss-outcome-workbook'?{buildOutcomeWorkbook:async rows=>{downloaded=rows;return new Uint8Array();}}:id.endsWith('.css')?{default:{}}:id.startsWith('@/lib/')?load('src/lib/'+id.slice('@/lib/'.length)):id.startsWith('./')?{}:require(id),component,component.exports);
+ new Function('require','module','exports',componentJs)(id=>id==='react'?hookReact:id==='@/lib/ops-pulse/loss-outcome-workbook'?{buildOutcomeWorkbook:async rows=>{downloaded=rows;return new Uint8Array();}}:id.endsWith('.css')?{default:{}}:id.startsWith('@/lib/')?load('src/lib/'+id.slice('@/lib/'.length)):id.startsWith('./')?{LossFinalResponseFile:()=>null}:require(id),component,component.exports);
  global.document={createElement:()=>({click(){},remove(){}}),body:{appendChild(){}}};
  const windows=[{month:'2026-09',case_key:'SAME',enabled:true,workflow_status:'approved'},{month:'2026-10',case_key:'SAME',enabled:true,workflow_status:'approved'}];
  const sourceRows=windows.map((w,i)=>({...w,station_code:'PEUA',report:i?'slp':'nl',amount:i?2345.67:100,details:{tid:'000123',category:'Package Loss',sub_category:i?'Fluid received':'Missing'}}));
@@ -57,5 +57,46 @@ function load(file){file=path.resolve(file);if(!path.extname(file))file+='.ts';c
  async function download(selected){const tree=component.exports.LossFinalOutcomeBatch({selected,windows,rows:sourceRows,canExport:true,onSaved(){}});buttons(tree).find(b=>String(b.props.children).startsWith('Download outcomes')).props.onClick();await new Promise(setImmediate);await new Promise(setImmediate);return downloaded;}
  assert.deepEqual((await download([windows[1]])).map(r=>[r.month,r.reason,r.amount]),[['2026-10','Package Loss · Fluid received',2345.67]],'Selected download uses the correct original-month case');
  assert.deepEqual((await download([])).map(r=>[r.month,r.reason,r.amount]),[['2026-09','Package Loss · Missing',100],['2026-10','Package Loss · Fluid received',2345.67]],'All filtered outcomes retain each original month and value');
+ // Exercise corrections and partial submission against the real component with a stubbed endpoint.
+ const state=[],sent=[];let index=0;
+ hookReact.useState=initial=>{const n=index++;if(n>=state.length)state.push(initial);return [state[n],next=>{state[n]=typeof next==='function'?next(state[n]):next;}];};
+ const month='2026-09',ids=['0001','0002','0003','0004','0005','0006'];
+ const cases=ids.map((tid,i)=>({month,case_key:'CASE'+i,enabled:i!==4,workflow_status:i===2?'awaiting_station':i===4?'lost':'awaiting_review',version:3}));
+ const records=cases.map((w,i)=>({...w,station_code:'PEUA',amount:100,details:{tid:ids[i]}}));
+ const render=()=>{index=0;return component.exports.LossFinalOutcomeBatch({selected:[],windows:cases,rows:records,canExport:true,onSaved:()=>{}});};
+ const flatten=x=>!x?.props?[]:[x,...[x.props.children].flat(Infinity).flatMap(flatten)];
+ const nodes=()=>flatten(render());
+ const btn=value=>nodes().find(n=>n.type==='button'&&(n.props.children===value||n.props['aria-label']===value));
+ const fileInput=()=>nodes().find(n=>n.props['aria-label']==='Upload final outcomes');
+ const changes=(label,value)=>nodes().find(n=>n.type==='label'&&n.props.children[0]===label).props.children[1].props.onChange({target:{value}});
+ const flush=async()=>{for(let i=0;i<6;i++)await new Promise(setImmediate)};
+ const header=['Station','Loss month','Shipment ID','Current status','Final outcome','Amazon response date','Final response / reason'];
+ const input=(id,decision='Recoverable',station='PEUA')=>[station,month,id,'',decision,today,'Final response from Amazon'];
+ async function loadFile(lines){
+  const body=[header,...lines].map(r=>r.join(',')).join('\n');
+  fileInput().props.onChange({target:{files:[new File([body],'outcomes.csv')]}});await flush();
+ }
+ global.fetch=async(url,o)=>{
+  const data=JSON.parse(o.body);assert.equal(data.action,'bulk_outcome');sent.push(data.rows);
+  return {ok:true,json:async()=>({results:data.rows.map(r=>({...r,window:r,ok:true}))})};
+ };
+ await loadFile([input('0001'),input('0002','typo'),input('0003'),input('0004','Pending'),input('0005'),input('0006','Non-recoverable','WRONG')]);
+ assert.ok(btn('Submit 1 ready only'));assert.ok(btn('Show errors'));assert.ok(btn('Fix row 7'));assert.ok(!btn('Fix row 5'));
+ btn('Show errors').props.onClick();assert.ok(!btn('Edit row 2'));
+ btn('Fix row 3').props.onClick();assert.ok(btn('Submit 1 ready only').props.disabled);
+ changes('Final outcome','won');btn('Apply & recheck').props.onClick();
+ assert.ok(btn('Submit 2 ready only'));btn('Fix row 7').props.onClick();changes('Station','PEUA');btn('Apply & recheck').props.onClick();
+ btn('Submit 3 ready only').props.onClick();await flush();
+ assert.deepEqual(sent[0].map(r=>[r.case_key,r.action]),[['CASE0','lost'],['CASE1','won'],['CASE5','won']]);
+ assert.ok(btn('Fix row 4'));assert.ok(btn('Fix row 6'));assert.ok(btn('Submit 0 ready only').props.disabled);
+ await loadFile([input('0001'),input('CASE0')]);assert.ok(btn('Submit 0 ready only').props.disabled);
+ btn('Fix row 3').props.onClick();btn('Skip this row').props.onClick();
+ assert.equal(btn('Confirm final outcomes for 1 TIDs').props.disabled,false);
+ cases[0].version++;assert.ok(btn('Submit 0 ready only').props.disabled);
+ await loadFile([input('0001')]);global.fetch=async()=>{throw Error('Connection lost');};
+ btn('Confirm final outcomes for 1 TIDs').props.onClick();await flush();
+ assert.ok(btn('Submit 0 ready only').props.disabled);assert.ok(!btn('Fix row 2'));
+ assert.throws(()=>parseFinalOutcomeRows([header.map(v=>v==='Shipment ID'?'ID':v),input('1')]),/C1.*Shipment ID/);
+ console.log('PASS: row correction, typo, partial save, pending skip, missing evidence, closed, station mismatch, duplicate aliases, stale and uncertain rows');
  console.log('PASS: 251-row workbook, literal TIDs, dropdown and README, blank outcome skip, typo validation, partial batches, uncertain response stop, stage separation and cascading filters');
 })().catch(e=>{console.error(e);process.exit(1)});

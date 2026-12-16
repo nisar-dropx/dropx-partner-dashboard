@@ -23,7 +23,7 @@ export async function buildOutcomeWorkbook(rows:OutcomeTemplateRow[]) {
   ['4. Response / reason','Enter the response, or add one shared remark in the upload preview. A screenshot is optional.'],
   ['Leave unchanged','Leave Final outcome blank for pending cases. Blank rows are not updated.'],
   ['Station response','An independent reviewer can record a final outcome directly on submitted evidence. No separate approval is needed.'],
-  ['Review before saving','Upload, check the preview, then confirm. Invalid pasted values are rejected.'],
+  ['Review before saving','Upload, choose Show errors, then Fix row and Apply & recheck. Submit ready rows only if you want to leave flagged rows for later.'],
   ['Raising a TT','Use Download for TT in Redispute. This file is only for final outcomes.'],
   ['History','The original loss month, previous deductions and response history are retained.'],
  ]);
