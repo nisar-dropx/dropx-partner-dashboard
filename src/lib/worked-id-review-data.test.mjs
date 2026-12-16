@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import ts from 'typescript';
+import * as population from './workforce-payout-population.ts';
+import * as daily from './daily-id-usage.ts';
 import * as history from './worked-id-history.ts';
 import * as review from './worked-id-review.ts';
 import * as locks from './worked-id-locks.ts';
@@ -14,18 +16,18 @@ const worker={id:'w',source_profile_id:'legacy',full_name:'Sample associate',dro
 const mapping={id:'m',workforce_id:'w',station_id:'x',provider_member_id:'2001',effective_from:'2026-11-01',effective_to:null,payment_values:{MG_PER_DAY:800},providers:{code:'Amazon',name:'Amazon'},payment_methods:{name:'MG per day',payment_method_components:[{is_active:true,component_type:'amount',component_code:'MG_PER_DAY'}]}};
 const shipment=(id,station_code,total_delivery)=>({id,station_code,total_delivery,work_date:date,client:'Amazon',provider_employee_id:'2001',provider_employee_name:'Sample',amazon_delivery:total_delivery});
 const saved={id:'r',company_id:'c',workforce_id:'w',station_id:'x',payroll_station_id:'x',work_date:date,decision:'confirmed_work',reason:'Verified',version:1,updated_at:'2026-12-03T07:00:00Z',updated_by:'u',workforce_worked_id_shares:[]};
-function setup({reviews=[saved],shipments=[shipment('s','X',3)],punches=[],shares=[],failTable='',mappingOverride={}}={}){
+function setup({reviews=[saved],shipments=[shipment('s','X',3)],punches=[],shares=[],failTable='',mappingOverride={},additional=[]}={}){
  const reads=[];
- const tables={stations,workforce:[worker],workforce_worked_id_reviews:reviews,workforce_worked_id_shares:shares,
+ const tables={stations,workforce:[worker,{...worker,id:"other",source_profile_id:null}],workforce_worked_id_reviews:reviews,workforce_worked_id_shares:shares,
   profiles:[{id:'u',company_id:'c',full_name:'Reviewer'}],
   workforce_payout_publications:[{id:'pub',company_id:'c',publication_kind:'worksheet',workforce_id:'w',station_id:'x',period_start:'2026-11-01',period_end:'2026-11-30',source_calculated_at:'2026-12-03T08:00:00Z',published_at:'2026-12-03T08:01:00Z'}]};
  function query(name){let rows=[...(tables[name]||[])];const q={select(){return q},order(){return q},or(){return q},eq(k,v){if(k==='company_id')return q;rows=rows.filter(r=>k.includes('.')||r[k]===v);return q},in(k,v){rows=rows.filter(r=>v.includes(r[k]));return q},gte(k,v){rows=rows.filter(r=>k.includes('.')||r[k]>=v);return q},lte(k,v){rows=rows.filter(r=>k.includes('.')||r[k]<=v);return q},then(resolve){reads.push(name);return Promise.resolve({data:name===failTable?null:rows,error:name===failTable?{message:'Unavailable'}:null}).then(resolve)}};return q;}
- const db={from:query,rpc(name,args){if(name==='worked_id_read_snapshot')return Promise.resolve({data:{mappings:[{...mapping,...mappingOverride}],punches,shipments},error:null});if(name==='worked_id_outside_evidence')return Promise.resolve({data:{shipments:shipments.filter(s=>!args.p_stations.includes(s.station_code.toLowerCase())),punches:punches.filter(p=>!args.p_stations.includes(p.location_id))},error:null});return query(name)}};
+ const db={from:query,rpc(name,args){if(name==='worked_id_read_snapshot')return Promise.resolve({data:{mappings:[{...mapping,...mappingOverride},...additional],punches,shipments},error:null});if(name==='worked_id_outside_evidence')return Promise.resolve({data:{shipments:shipments.filter(s=>!args.p_stations.includes(s.station_code.toLowerCase())),punches:punches.filter(p=>!args.p_stations.includes(p.location_id))},error:null});return query(name)}};
  const mocks={'server-only':{},'./supabase-admin':{supabaseAdmin:db},'./supabase-pagination':{readAllRows:async q=>await q},'./worked-id-read':{readWorkedIdRows:async f=>await f(),workedIdReadBatches:async(items,size,f)=>items.length?[await f(items)]:[]},'./worked-id-review':review,'./worked-id-locks':locks,'./worked-id-history':history,'./worked-id-payout-status':payout,'./worked-id-delivery-gap':gap,
-  './people-operational-hierarchy':{loadPeopleOperationalHierarchy:async()=>({byLocation:new Map()})},'./ops-pulse/nl-loss-clusters':{nlPeopleClusters:()=>({byStation:new Map(stations.map(s=>[s.id,{cluster:'Cluster'}]))})},'./worked-id-training-routing':{workedIdTrainingRouting:async()=>()=>({names:[],userIds:[]})},'./ops-pulse/cod':{todayKolkata:()=> '2026-12-04'},'./workforce-payout-population':{normalizePayoutIdentity:s=>String(s||'').toUpperCase(),resolveShipmentPayoutMapping:(s,ms)=>({kind:'mapped',workforceId:worker.id,matches:ms})}};
+  './people-operational-hierarchy':{loadPeopleOperationalHierarchy:async()=>({byLocation:new Map()})},'./ops-pulse/nl-loss-clusters':{nlPeopleClusters:()=>({byStation:new Map(stations.map(s=>[s.id,{cluster:'Cluster'}]))})},'./worked-id-training-routing':{workedIdTrainingRouting:async()=>()=>({names:[],userIds:[]})},'./ops-pulse/cod':{todayKolkata:()=> '2026-12-04'},'./workforce-payout-population':population,'./daily-id-usage':daily};
  const mod={exports:{}};
  new Function('require','exports','module',ts.transpileModule(readFileSync(new URL('./worked-id-review-data.ts',import.meta.url),'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText)(key=>mocks[key]||{},mod.exports,mod);
- return {load:(scope='no-punch',scopeStations=['x'])=>mod.exports.loadWorkedIdReview('c',scopeStations,'2026-11-01','2026-11-30','u',undefined,false,scope==='no-punch',scope==='low'),reads};
+ return {load:(scope='no-punch',scopeStations=['x'],include=false)=>mod.exports.loadWorkedIdReview('c',scopeStations,'2026-11-01','2026-11-30','u',undefined,scope==='daily',scope==='no-punch',scope==='low',include),reads};
 }
 
 test('saved confirmation is final in all queues; no-punch checks real publication metadata',async()=>{
@@ -85,5 +87,24 @@ test('pickup-only work is visible with punch gaps; pickups do not change the bel
   const {rows}=await load(deliveries===0?'punch':'low');
   assert.equal(rows.length,deliveries<15?1:0);
   if(rows.length){assert.equal(rows[0].sourceCounts.c_return,31);assert.equal(rows[0].sourceCounts.mfn,47);assert.equal(rows[0].ownDeliveries,deliveries);}
+ }
+});
+
+test('import at Y with mapping only at X uses Y evidence and X terms without synthesizing activity at X',async()=>{
+ const fixture=setup({reviews:[],shipments:[shipment('s','Y',8)]});
+ for(const scope of ['daily','no-punch']){
+  const data=await fixture.load(scope,['y'],true);
+  const row=data.rows.find(r=>r.date===date&&r.stationId==='y');
+  assert.equal(row?.reportDeliveries,8);assert.equal(row.payrollStationCode,'X');
+  assert.equal(data.sources[0].stationId,'y');assert.equal(data.sources[0].ownerId,'w');
+ }
+ const mixed=await setup({reviews:[],shipments:[shipment('s','Y',8),shipment('t','X',4)]}).load('no-punch',['x','y'],true);
+ assert.deepEqual(mixed.sources.map(s=>s.counts.total_delivery).sort(),[4,8]);
+ assert.equal(mixed.rows.find(r=>r.stationId==='y')?.ownDeliveries,12);
+});
+test('an overlapping owner, expired term, client mismatch or similar ID cannot be automatically linked',async()=>{
+ for(const override of [{additional:[{...mapping,id:'m2',workforce_id:'other',station_id:'y'}]},{mappingOverride:{effective_to:'2026-11-09'}},{mappingOverride:{providers:{code:'Flipkart',name:'Flipkart'}}},{mappingOverride:{provider_member_id:'20-01'}}]){
+  const data=await setup({reviews:[],shipments:[shipment('s','Y',8)],...override}).load('no-punch',['x','y'],true);
+  assert.equal(data.sources[0].mappingIssue,true);assert.equal(data.sources[0].ownerId,'');
  }
 });

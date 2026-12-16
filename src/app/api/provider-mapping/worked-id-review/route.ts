@@ -226,7 +226,35 @@ export async function POST(req: Request) {
       for (const station of stations.data) await access(station.id, true, a);
     }
     let result;
-    if(p.mode==='assign_performer_batch'||importing){
+    if (p.mode === "reopen_split") {
+      const [first,second]=clean;
+      if(clean.length!==2 || first.date!==second.date || first.workerId===second.workerId ||
+        clean.some(e=>e.decision!=="reopened" || !Number.isInteger(e.version) || e.shares.length) ||
+        !p.source?.id || !p.reportStationId || p.confirmed!==true || typeof p.preview!=="boolean" ||
+        (p.preview && p.scope!=="daily")) throw Error("Confirm reopening both workers for one report and date.");
+      await access(p.reportStationId,true,a);
+      result=await supabaseAdmin.rpc("reopen_worked_id_split",{
+        p_company:a.companyId,p_actor:a.userId,p_date:first.date,p_station:p.reportStationId,
+        p_source:p.source.id,p_reason:first.reason,p_preview:p.preview,
+        p_workers:clean.map(({workerId,stationId,version})=>({workerId,stationId,version})),
+      });
+    }else if (p.mode === "split_performers") {
+      const [first,second]=clean;
+      if (clean.length !== 2 || first.date !== second.date || first.workerId === second.workerId ||
+          clean.some(e=>e.decision!=="worked" || !Number.isInteger(e.version) || e.shares.length) ||
+          !Number.isInteger(p.ownerVersion) || typeof p.ownerWorked!=="boolean" || !p.source?.id ||
+          p.confirmed !== true || !p.ownerId || !p.reportStationId || p.preview)
+        throw Error("Confirm two different workers for one report and date.");
+      await access(p.reportStationId,true,a);
+      // Both worker stations have passed edit checks. The RPC locks the
+      // actual import and requires this exact authorized report station.
+      result=await supabaseAdmin.rpc("split_worked_id_report",{
+        p_company:a.companyId,p_actor:a.userId,p_date:first.date,p_station:p.reportStationId,
+        p_owner:p.ownerId,p_version:p.ownerVersion,p_source:p.source,p_reason:first.reason,
+        p_workers:clean.map(({workerId,stationId,version})=>({workerId,stationId,version})),
+        p_owner_worked:p.ownerWorked,
+      });
+    }else if(p.mode==='assign_performer_batch'||importing){
       if(clean.some(e=>!Array.isArray(punchImport?e.shares:(e.sources||[]))))throw Error('Select the source IDs again before validating.');
       const evidenceSources=(e:any)=>punchImport?(e.shares||[]).map((s:any)=>({id:s.source_shipment_id})):(e.sources||[]);
       const sources=clean.flatMap(evidenceSources);

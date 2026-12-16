@@ -4,7 +4,7 @@ import {readAllRows} from './supabase-pagination';
 import {workedIdReadBatches} from './worked-id-read';
 import {loadWorkedIdReview} from './worked-id-review-data';
 import {providerMappingStationFamily} from './provider-first-mapping-view';
-import {workedIdCounts} from './worked-id-review';
+import {workedIdCounts, workedIdMetrics} from './worked-id-review';
 
 export async function loadWorkedIdPerformers(company:string,station:string,worker:string,date:string,viewer:string,allowed:string[]|null,requestedDates?:string[]) {
  const db=supabaseAdmin!;
@@ -28,14 +28,16 @@ export async function loadWorkedIdPerformers(company:string,station:string,worke
  const days=dates.map(date=>{
  const owner=data.rows.find(r=>r.workerId===worker && r.stationId===station && r.date===date);
  if(!owner)throw Error(`The dated ID mapping for ${date} is no longer available. Refresh the review.`);
- const candidates=data.rows.filter(r=>r.date===date && r.hasFixedPay && r.canAllocate && !r.lockReason && !r.reviewElsewhere)
+ const candidates=data.rows.filter(r=>r.date===date && r.hasFixedPay && (r.workerId===worker ? r.stationId===station : !r.payrollStationId) && r.canAllocate && !r.lockReason && !r.reviewElsewhere)
   .filter(r=>r.workerId===worker||!r.training||!['pending','approved'].includes(r.training.status))
   .map(r=>({workerId:r.workerId,stationId:r.stationId,stationCode:r.stationCode,name:r.name,dropxId:r.dropxId,version:r.version,
    punches:r.punches,deliveries:r.ownDeliveries,decision:r.decision,method:r.payMethod,providerIds:r.providerIds}));
  // daily rows intentionally support variable pay elsewhere; restrict this flow
  // to candidates with dated fixed terms, independently of the UI selection.
- return {sources:sources.filter(s=>s.work_date===date).map(s=>({id:s.id,providerId:s.provider_employee_id,name:s.provider_employee_name,counts:s.counts,remaining:Math.max(0,s.counts.total_delivery-s.allocated.total_delivery)})),
-  candidates,ownerId:worker,stationId:station,date};
+ return {sources:sources.filter(s=>s.work_date===date).map(s=>({id:s.id,providerId:s.provider_employee_id,name:s.provider_employee_name,client:s.client,counts:s.counts,
+   available:Object.fromEntries(workedIdMetrics.map(k=>[k,s.counts[k]-s.allocated[k]])),
+   remaining:Math.max(0,s.counts.total_delivery-s.allocated.total_delivery)})),
+  candidates,ownerId:worker,ownerVersion:owner.version,stationId:station,date};
  });
  return requestedDates?{days}:days[0];
 }

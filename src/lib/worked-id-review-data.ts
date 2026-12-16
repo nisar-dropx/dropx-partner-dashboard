@@ -161,19 +161,17 @@ export async function loadWorkedIdReview(
     byId.set(k, [...(byId.get(k) || []), m]);
   }
   const resolveUncached = (s: any) => {
-    const local = resolveShipmentPayoutMapping(
-      s,
-      byId.get(normalizePayoutIdentity(s.provider_employee_id)) || [],
-    );
-    if (local.kind !== "unmapped") return local;
-    // An ID mapped at X may have an actual report at Y for one work date.
-    // Use date-effective identity, never rewrite the other 29 days' mapping.
-    const matches=(byId.get(normalizePayoutIdentity(s.provider_employee_id))||[]).filter(m=>
-      m.effectiveFrom<=s.work_date && (!m.effectiveTo||m.effectiveTo>=s.work_date) &&
-      normalizePayoutIdentity(m.providerIdentity).includes(normalizePayoutIdentity(s.client)));
-    const ids=[...new Set(matches.map(m=>m.workforceId).filter(Boolean))];
-    return ids.length===1 ? {kind:"mapped" as const,workforceId:ids[0],matches}
-      : matches.length ? {kind:"conflict" as const,workforceId:"",matches} : local;
+    // Ownership is dated and client-specific, just like the database guard.
+    // A matching local row must not hide a second owner at a different station.
+    const matches = (byId.get(normalizePayoutIdentity(s.provider_employee_id)) || []).filter(m =>
+      String(m.providerMemberId).trim().toUpperCase() === String(s.provider_employee_id).trim().toUpperCase()
+      && m.providerIdentity.toUpperCase().includes(String(s.client).toUpperCase()));
+    if (!s.client || !normalizePayoutIdentity(s.provider_employee_id)) {
+      return {kind:"unmapped" as const,workforceId:"",matches:[]};
+    }
+    const resolution = resolveShipmentPayoutMapping(s,matches.map(m=>({...m,stationCode:""})));
+    const ids = new Set(resolution.matches.map(m=>m.id));
+    return {...resolution,matches:matches.filter(m=>ids.has(m.id))};
   };
   const resolved = new Map<any, ReturnType<typeof resolveUncached>>();
   const resolve = (s:any) => {
@@ -231,22 +229,7 @@ export async function loadWorkedIdReview(
   }[] = [];
   const conflictingEvidence: { workerId: string; date: string }[] = [];
   for (const s of evidence) {
-    let a = resolve(s);
-    if (a.kind === "unmapped") {
-      const matches = (
-        byId.get(normalizePayoutIdentity(s.provider_employee_id)) || []
-      ).filter(
-        (m) =>
-          m.effectiveFrom <= s.work_date &&
-          (!m.effectiveTo || m.effectiveTo >= s.work_date) &&
-          normalizePayoutIdentity(m.providerIdentity).includes(
-            normalizePayoutIdentity(s.client),
-          ),
-      );
-      const owners = [...new Set(matches.map((m) => m.workforceId))];
-      if (owners.length === 1)
-        a = { kind: "mapped", workforceId: owners[0], matches };
-    }
+    const a = resolve(s);
     if (a.kind === "mapped") {
       const key=workedIdKey(a.workforceId,s.work_date),counts=ownCounts.get(key)||workedIdCounts({});
       for(const metric of Object.keys(counts) as (keyof typeof counts)[]) counts[metric]+=Number(s[metric]||0);
@@ -272,6 +255,7 @@ export async function loadWorkedIdReview(
         });
     }
   }
+  const conflictingDays = new Set(conflictingEvidence.map(d=>workedIdKey(d.workerId,d.date)));
   const fixed = (m: any) =>
     hasWorkedIdFixedSalary(
       first(m.payment_methods)?.payment_method_components || [],
@@ -281,6 +265,14 @@ export async function loadWorkedIdReview(
   const reportDays = new Set(
     shipments.map((s) => `${s.station_code}|${s.work_date}`),
   );
+  const reportRows = new Map<string,any[]>();
+  for (const s of shipments) {
+    const owner=resolve(s);
+    if (owner.kind!=="mapped" || Number(s.total_delivery)<=0) continue;
+    const key=workedIdHistoryKey(s.station_code, owner.workforceId, s.work_date);
+    if (!reportRows.has(key)) reportRows.set(key,[]);
+    reportRows.get(key)!.push(s);
+  }
   const dayEvidence = [...punches];
   const savedDayKeys = new Set(reviews.map(r => workedIdHistoryKey(r.station_id, r.workforce_id, r.work_date)));
   if (!deliveriesWithoutPunch && !lowDelivery) dayEvidence.push(...missingWorkedIdHistoryDays(reviews, dayEvidence, wm));
@@ -503,10 +495,15 @@ export async function loadWorkedIdReview(
       r.punchTimes.push(p.punch_time);
     }
     r.hasFixedPay = r.hasFixedPay ?? r.hasPaySetup;
-    if (!r.hasPaySetup && r.ownDeliveries>0) {
-      const reportedIds=new Set(shipments.filter(s=>s.work_date===r.date&&s.station_code===r.stationCode&&Number(s.total_delivery)>0).map(s=>normalizePayoutIdentity(s.provider_employee_id)));
-      const dated=mappings.filter(m=>fixed(m)&&active(m,r.date)&&reportedIds.has(normalizePayoutIdentity(m.provider_member_id))&&wm.get(m.workforce_id||m.contractor_id||m.employee_id||m.field_executive_id)?.id===w.id);
-      const payStations=[...new Set(dated.map(m=>m.station_id))];
+    const reported = reportRows.get(workedIdHistoryKey(r.stationCode,w.id,r.date)) || [];
+    r.dayDeliveries = r.ownDeliveries;
+    r.reportDeliveries = reported.reduce((sum,s)=>sum+Number(s.total_delivery),0);
+    if ((deliveriesWithoutPunch || lowDelivery) && reported.length) {
+      r.providerIds = [...new Set(reported.map(s=>s.provider_employee_id))];
+    }
+    if (!r.hasPaySetup && reported.length) {
+      const ids = new Set(reported.flatMap(s=>resolve(s).matches.map(m=>m.id)));
+      const payStations=[...new Set(mappings.filter(m=>ids.has(m.id)&&fixed(m)).map(m=>m.station_id))];
       if(payStations.length===1){r.hasPaySetup=true;r.hasFixedPay=true;r.payrollStationId=payStations[0];r.payrollStationCode=stationCodes.get(payStations[0]);}
     }
     if (dailyUsage) r.hasPaySetup = r.payPlans.some((plan: any) => plan.components.length > 0) || r.hasFixedPay;
@@ -519,7 +516,10 @@ export async function loadWorkedIdReview(
     rows.set(k, r);
   }
   const [mappingLocks,lockResult] = await Promise.all([db.rpc("worked_id_mapping_locks", {
-    p_company: company, p_workers: [...new Set([...rows.values()].filter(r => dailyUsage || r.hasPaySetup || savedDayKeys.has(r.key)).map(r => r.workerId))], p_from: from, p_to: to,
+    p_company: company, p_workers: [...new Set([
+      ...[...rows.values()].filter(r => dailyUsage || r.hasPaySetup || savedDayKeys.has(r.key)).map(r => r.workerId),
+      ...(evidenceWorker || includeSources ? shipments.map(s=>resolve(s).workforceId).filter(Boolean) : []),
+    ])], p_from: from, p_to: to,
   }),readAllRows(db.rpc("daily_id_usage_locks",{p_company:company,p_from:from,p_to:to})
     .order("workforce_id").order("from_date").order("to_date").order("reason"))]);
   if (mappingLocks.error) throw Error("Mapping locks could not be checked. Please retry.");
@@ -531,17 +531,11 @@ export async function loadWorkedIdReview(
   }
   if (dailyUsage) {
     const { incoming, outgoing } = dailyUsageShares(shipments, reviews, wm);
-    const sourcesByDay = new Map<string, any[]>(),
-      namesByMember = new Map<string, string>();
+    const sourcesByDay = new Map<string, any[]>();
     for (const shipment of shipments) {
       const workerId = resolve(shipment).workforceId;
       const key = `${shipment.station_code}|${workerId}|${shipment.work_date}`;
       sourcesByDay.set(key, [...(sourcesByDay.get(key) || []), shipment]);
-      if (shipment.provider_employee_name)
-        namesByMember.set(
-          `${shipment.station_code}|${shipment.provider_employee_id}`,
-          shipment.provider_employee_name,
-        );
     }
     for (const r of rows.values()) {
       const ownSources =
@@ -572,30 +566,13 @@ export async function loadWorkedIdReview(
         " / ",
       );
       r.usages = [
-        ...r.payPlans
-          .filter((p: any) => p.providerId)
-          .map((p: any) => ({
-            providerId: p.providerId,
-            providerName:
-              namesByMember.get(`${r.stationCode}|${p.providerId}`) || "",
-            client:
-              ownSources.find((s) => s.provider_employee_id === p.providerId)
-                ?.client || p.client,
-            deliveries: ownSources
-              .filter((s) => s.provider_employee_id === p.providerId)
-              .reduce(
-                (sum, s) =>
-                  sum +
-                  Number(s.total_delivery || 0) -
-                  (outgoing.get(s.id) || []).reduce(
-                    (n, v) => n + v.deliveries,
-                    0,
-                  ),
-                0,
-              ),
-            ownerName: r.name,
-            ownerDropxId: r.dropxId,
-            borrowed: false,
+        // An imported ID can have no local pay plan. Show actual usage
+        // at the reporting station exactly once, including borrowed IDs.
+        ...ownSources.filter(s=>Number(s.total_delivery)>0 || Number(s.c_return)>0 || Number(s.mfn)>0 || Number(s.mfn_return)>0)
+          .map(s=>({
+            providerId:s.provider_employee_id,providerName:s.provider_employee_name || "",
+            client:s.client,ownerName:r.name,ownerDropxId:r.dropxId,borrowed:false,
+            deliveries:Number(s.total_delivery || 0) - (outgoing.get(s.id)||[]).reduce((n,v)=>n+v.deliveries,0),
           })),
         ...received.map((s) => ({ ...s, borrowed: true })),
       ];
@@ -610,6 +587,10 @@ export async function loadWorkedIdReview(
         r.lockReason =
           "Delivery allocation is available for DA, DCD, ODCD and Wish Master only.";
     }
+  }
+  for (const r of rows.values()) {
+    if (!r.lockReason && conflictingDays.has(workedIdKey(r.workerId,r.date)))
+      r.lockReason="More than one owner matches a reported ID on this date. Resolve the mapping before reviewing attendance.";
   }
   // Company-wide day decisions prevent a station transfer from creating a
   // second pending review. Read only candidate identities; outside-scope notes,
@@ -690,6 +671,21 @@ export async function loadWorkedIdReview(
       (s: any) => s.owner_worked === false && !s.owner_absence_confirmed,
     );
   }
+  // Only include a paired correction if both reviews are in the caller's
+  // station scope. Do not send the other worker's notes or private details.
+  const pairs = new Map<string, any[]>();
+  for (const review of reviews) {
+    const allocations = review.workforce_worked_id_shares || [];
+    const share = allocations[0];
+    if (review.decision !== "worked" || allocations.length !== 1 ||
+        share.owner_worked !== false || !share.owner_absence_confirmed) continue;
+    const key = share.source_shipment_id;
+    const worker = wm.get(review.workforce_id);
+    pairs.set(key,[...(pairs.get(key)||[]),{
+      workerId:review.workforce_id,stationId:review.station_id,version:review.version,
+      name:[worker?.full_name,worker?.dropx_id].filter(Boolean).join(" · "),
+    }]);
+  }
   const sources = (evidenceWorker || includeSources ? shipments : [])
     .filter((s) => Number(s.total_delivery) > 0)
     .map((s) => {
@@ -708,11 +704,12 @@ export async function loadWorkedIdReview(
         ...s,
         stationId: st.data.find((x) => x.station_code === s.station_code)?.id,
         counts: workedIdCounts(s),
+        pair: pairs.get(s.id)?.length===2 ? pairs.get(s.id) : undefined,
         allocated,
         ownerId: owner?.id || "",
         ownerName: owner?.full_name || "Mapping unresolved",
         ownerDropxId: owner?.dropx_id || "",
-        mappedStations: [...new Set(rr.matches.map(m=>m.stationCode))].join(" / "),
+        mappedStations: [...new Set(rr.matches.map(m=>m.stationCode).filter(Boolean))].join(" / "),
         ownerPunches: owner
           ? punches.filter(
               (p) =>
@@ -728,12 +725,11 @@ export async function loadWorkedIdReview(
           : 0,
         payMethod: [
           ...new Set(
-            sourceMappings.map(
+            sourceMappings.filter(m=>selectedStations.has(m?.station_id)).map(
               (m) => first(m?.payment_methods)?.name || "Not configured",
             ),
           ),
-        ].join(", "),
-        rates: sourceMappings.map((m) => m?.payment_values || {}),
+        ].join(", ") || (owner ? "Mapped at another station" : ""),
         mappingIssue: rr.kind !== "mapped",
         lockReason:
           (locksByWorker.get(owner?.id) || []).find(

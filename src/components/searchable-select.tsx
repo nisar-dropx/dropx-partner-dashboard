@@ -7,6 +7,7 @@ export type SearchableSelectOption = {
   value: string;
   label: string;
   helper?: string;
+  disabled?: boolean;
 };
 
 type SearchableSelectProps = {
@@ -56,7 +57,7 @@ export function SearchableSelect({ name, options, defaultValue, value: controlle
   }, [maxOptions, options, query, value]);
 
   function choose(option: SearchableSelectOption) {
-    if (disabledRef.current) return;
+    if (disabledRef.current || option.disabled) return;
     const changed = option.value !== valueRef.current;
     valueRef.current = option.value;
     queryRef.current = option.label;
@@ -81,7 +82,7 @@ export function SearchableSelect({ name, options, defaultValue, value: controlle
     const queryValue = inputRef.current?.value ?? queryRef.current;
     const term = queryValue.trim().toLowerCase();
     const currentOptions = optionsRef.current;
-    const match = currentOptions.find((option) => (
+    const match = currentOptions.find((option) => !option.disabled && (
       option.label.toLowerCase() === term || (option.helper ?? "").toLowerCase() === term
     ));
     if (match) {
@@ -212,6 +213,7 @@ export function SearchableSelect({ name, options, defaultValue, value: controlle
         <div className="searchable-menu">
           {filteredOptions.length ? filteredOptions.map((option, index) => (
             <button
+              disabled={option.disabled}
               className={`searchable-option ${option.value === value ? "selected" : ""}`}
               key={`${name}-${option.value || "blank"}-${option.label}-${index}`}
               onMouseDown={(event) => {

@@ -21,7 +21,7 @@ import { WorkedIdProviderActivity } from "./worked-id-provider-activity";
 import { WorkedIdPerformer } from "./worked-id-performer";
 import { WorkedIdImport } from "./worked-id-import";
 import { WorkedIdBulkPerformer } from "./worked-id-bulk-performer";
-import { workedIdSourceLabel, workedIdSourceKey, workedIdEmptySources } from '@/lib/worked-id-picker';
+import { workedIdSourceLabel, workedIdReportSources, workedIdBulkOptions, workedIdSourceBlock, workedIdSourceOption, workedIdSourceKey, workedIdEmptySources } from '@/lib/worked-id-picker';
 import { keepIncludedAttendance } from '@/lib/worked-id-attendance-adjustments';
 import { workedIdPending as pending, workedIdDailyNeedsReview } from '@/lib/worked-id-history';
 type Location = {
@@ -39,6 +39,8 @@ type Draft = {
   reason: string;
   shares: any[];
   buddySourceId: string;
+  reportStation?: string;
+  confirmPair?: boolean;
   attendanceChoices?: Record<string, string>;
 };
 const money = (n: number) =>
@@ -308,13 +310,19 @@ export function WorkedIdReview({
   function patch(index: number, value: Partial<Draft>) {
     setDrafts((a) => a.map((d, i) => (i === index ? { ...d, ...value } : d)));
   }
+  const byDay = useMemo(() => {
+    const days = new Map<string,any[]>();
+    for (const s of evidence) {
+      if (!days.has(s.work_date)) days.set(s.work_date, []);
+      days.get(s.work_date)!.push(s);
+    }
+    return days;
+  }, [evidence]);
   function daySources(r: any) {
-    return evidence.filter(
-      (s: any) =>
-        s.work_date === r.date &&
-        s.ownerId !== r.workerId &&
-        !s.mappingIssue,
-    );
+    return (byDay.get(r.date) || []).filter(s => s.ownerId !== r.workerId);
+  }
+  function reportSources(d: Draft) {
+    return workedIdReportSources(byDay.get(d.row.date) || [], d.row, d.reportStation);
   }
   function available(d: Draft, s: any) {
     const own = (d.row.shares || []).find(
@@ -330,6 +338,10 @@ export function WorkedIdReview({
   function makeShare(s: any) {
     return {
       source_shipment_id: s.id,
+      expected_owner: s.ownerId,
+      expected_report_station: s.stationId,
+      expected_provider: s.provider_employee_id,
+      expected_client: s.client,
       owner_worked: null,
       source_counts: s.counts,
       quantities: workedIdCounts({}),
@@ -367,7 +379,7 @@ export function WorkedIdReview({
           r.training && r.training.status !== "cancelled"
             ? `training_${r.training.status}`
             : pending(r)
-              ? deliveryReview ? "confirmed_work" : "worked"
+              ? (deliveryReview || (dailyUsage && r.reportDeliveries>0 && r.hasFixedPay)) ? "confirmed_work" : "worked"
               : r.reason?.startsWith("Other - Mark Present: ") ? "other_present" : r.decision,
         reason: (r.reason || "").replace(/^Other - Mark Present: /, ""),
         shares: (r.shares || []).map((x: any) => ({
@@ -481,42 +493,33 @@ export function WorkedIdReview({
     };
   }, [current?.workerId, saving]);
   const selected = drafts.filter((d) => d.enabled);
-  const commonOptions = [
-    ...new Map(
-      selected
-        .flatMap((d) => daySources(d.row))
-        .map((s: any) => [
-          sourceKey(s),
-          {
-            value: sourceKey(s),
-            label: workedIdSourceLabel(s),
-            helper: `${s.provider_employee_name || ''} · ${s.station_code}`,
-          },
-        ]),
-    ).values(),
-  ] as { value: string; label: string; helper: string }[];
+  function pairedSource(d:Draft) {
+    if(d.row.shares?.length!==1) return;
+    return daySources(d.row).find(s=>s.id===d.row.shares[0].source_shipment_id &&
+      s.pair?.some((p:any)=>p.workerId===d.row.workerId && p.version===d.row.version));
+  }
+  const correction=selected.find(d=>d.decision==="reopened" && pairedSource(d));
+  const pairSource=correction && pairedSource(correction);
+  const commonOptions = workedIdBulkOptions(selected.map(d => ({row:d.row,sources:reportSources(d)})));
   function applyId(key: string) {
+    if (!key) {setBulkSourceId("");return;}
+    if (!commonOptions.some(o => o.value === key && !o.disabled)) return;
     setBulkSourceId(key);
-    const next = drafts.map((d) => {
+    setDrafts(drafts.map(d => {
       if (!d.enabled) return d;
-      const source = daySources(d.row).find((s: any) => sourceKey(s) === key);
-      return {
-        ...d,
-        decision: "worked",
-        shares: source ? [makeShare(source)] : [],
-      };
-    });
-    setDrafts(next);
-    setError(
-      next.some((d) => d.enabled && !d.shares.length)
-        ? "That ID has no usable report on some selected dates. Choose an ID for those days below."
-        : "",
-    );
+      const source = reportSources(d).find(s => sourceKey(s) === key);
+      return {...d,decision:"worked",shares:[makeShare(source)]};
+    }));
+    setError("");
   }
   async function save() {
     setError("");
     if (!selected.length) {
       setError("Select at least one day.");
+      return;
+    }
+    if(correction && (!correction.confirmPair || selected.length!==1)){
+      setError("Select this date only and confirm reopening both reviews.");
       return;
     }
     for (const d of selected) {
@@ -557,7 +560,7 @@ export function WorkedIdReview({
             (x: any) => x.id === s.source_shipment_id,
           );
           const problem = source
-            ? workedIdShareError(
+            ? workedIdSourceBlock(source,d.row) || workedIdShareError(
                 available(d, source),
                 s.quantities,
                 s.owner_worked,
@@ -583,7 +586,14 @@ export function WorkedIdReview({
             scope: reviewScope,
             preview:
               dailyUsage && validatedSignature !== JSON.stringify(selected),
-            entries: selected.map((d) => ({
+            mode: correction ? "reopen_split" : undefined,
+            confirmed: correction?.confirmPair,
+            reportStationId: pairSource?.stationId,
+            source: pairSource && {id:pairSource.id},
+            entries: correction ? pairSource.pair.map((w:any)=>({
+              stationId:w.stationId,workerId:w.workerId,version:w.version,
+              date:correction.row.date,decision:"reopened",reason:correction.reason,
+            })) : selected.map((d) => ({
               stationId: d.row.stationId,
               workerId: d.row.workerId,
               date: d.row.date,
@@ -1104,6 +1114,8 @@ export function WorkedIdReview({
                         value={bulkSourceId}
                         placeholder="Find ID or mapped name"
                         options={commonOptions}
+                        maxOptions={commonOptions.length}
+                        emptyMessage="No available IDs across the selected reports. Check individual dates below."
                         onValueChange={applyId}
                         disabled={!canEdit || saving || !evidenceReady}
                       />
@@ -1184,8 +1196,11 @@ export function WorkedIdReview({
                 {(['confirmed_work','other_present','not_worked'] as const).filter(decision=>drafts.some(d=>d.enabled&&d.decision===decision&&d.row.bulkPeriods?.some((p:any)=>p.attendance_basis==='days'))).map(decision=><button key={decision} className="button secondary compact" disabled={!canEdit||saving||!evidenceReady} onClick={()=>{setError('');setDrafts(ds=>keepIncludedAttendance(ds,decision));}}>{decision!=='not_worked'?'Selected worked days already included':'Selected absent days already excluded'}</button>)}
               </section>}
               {drafts.map((d, i) => {
-                const r = d.row,
-                  dayPay = (pay || []).filter(
+                const r = d.row, pair=pairedSource(d)?.pair,
+                  reportOptions = d.decision === "worked" ? reportSources(d) : [],
+                  reportStations = new Map<string,string>([[r.stationId, r.stationCode]]);
+                if (d.decision === "worked") for (const s of daySources(r)) reportStations.set(s.stationId, s.station_code);
+                const dayPay = (pay || []).filter(
                     (p: any) => p.stationId === r.stationId,
                   ),
                   calculated = dayPay.flatMap((p: any) =>
@@ -1266,6 +1281,7 @@ export function WorkedIdReview({
                           </strong>
                           <span>
                             {r.providerIds.length ? r.providerIds.map((id: string) => <WorkedIdProviderActivity key={id} providerId={id} name={r.providerNames?.[id] || r.name} stationId={r.stationId} month={month} />) : "No own provider ID mapped"}
+                            {r.reportDeliveries>0 && r.reportDeliveries!==r.dayDeliveries && <small className={styles.sub}>{r.reportDeliveries} at {r.stationCode} · {r.dayDeliveries} across the day</small>}
                             {r.payrollStationCode&&<small className={styles.sub}>Reported at {r.stationCode} · own pay mapped at {r.payrollStationCode}</small>}
                           </span>
                         </div>
@@ -1462,7 +1478,7 @@ export function WorkedIdReview({
                           }
                         >
                           {!dailyUsage && !deliveryReview && <option value="other_present">Other - Mark Present</option>}
-                          {r.ownDeliveries > 0 && <option value="confirmed_work">Mapped associate worked — count attendance</option>}
+                          {r.hasFixedPay && r.ownDeliveries > 0 && <option value="confirmed_work">Worked by · mapped associate, another DA or two DAs</option>}
                           <option value="worked">
                             Worked using another ID
                           </option>
@@ -1483,9 +1499,12 @@ export function WorkedIdReview({
                           )}
                         </select>
                       </label>
-                      {r.ownDeliveries>0 && d.decision==='confirmed_work' && <WorkedIdPerformer row={r} month={month} onBusy={setSaving} onEditing={open=>workerEditor(r.key,open)} disabled={!canEdit||saving||!evidenceReady||!!r.lockReason||!!r.reviewElsewhere} onSaved={message=>{setNotice(message);close();void load();}}/>}
+                      {d.decision==="not_worked" && r.reportDeliveries>0 && r.reportDeliveries!==r.dayDeliveries && (
+                        <p className={styles.warning} role="alert">This marks the entire day absent. Only {r.reportDeliveries} of {r.dayDeliveries} deliveries were reported at {r.stationCode}. Verify work at the other locations first.</p>
+                      )}
+                      {r.hasFixedPay && r.reportDeliveries>0 && d.decision==='confirmed_work' && <WorkedIdPerformer row={r} month={month} onBusy={setSaving} onEditing={open=>workerEditor(r.key,open)} disabled={!canEdit||saving||!evidenceReady||!!r.lockReason||!!r.reviewElsewhere} onSaved={message=>{setNotice(message);close();void load();}}/>}
                       {d.decision === "other_present" && <p className={styles.scope}>Marks this date Present using this associate’s own payment terms. Remarks are required. Existing attendance is counted once.</p>}
-                      {d.decision === "confirmed_work" && <p className={styles.scope}>Confirm {r.name} performed delivery work on {r.date}. Counts one attendance day; existing attendance is not added again. Own payment rules still apply.</p>}
+                      {d.decision === "confirmed_work" && !workerEditors[r.key] && <p className={styles.scope}>Confirm {r.name} performed delivery work on {r.date}. Counts one attendance day; existing attendance is not added again. Own payment rules still apply.</p>}
                       {['not_worked','confirmed_work','other_present'].includes(d.decision) && (r.bulkPeriods || []).map((p:any) => <label key={p.id} className={styles.warning}>
                         Attendance total · {p.quantity} {p.attendance_basis} · uploaded {p.original_quantity ?? p.quantity} · {p.effective_from} – {p.effective_to}
                         {p.attendance_basis === 'days' ? <select aria-label={`${r.date} uploaded attendance adjustment`} value={attendanceChoice(d,p)} disabled={saving||!canEdit} onChange={e=>patch(i,{attendanceChoices:{...d.attendanceChoices,[p.id]:e.target.value}})}>
@@ -1495,30 +1514,27 @@ export function WorkedIdReview({
                       </label>)}
                       {d.decision === "worked" && (
                         <>
+                          {reportStations.size>1 && <label>Shipment report station
+                            <select value={d.reportStation || r.stationId} disabled={!canEdit || saving || !evidenceReady}
+                              onChange={e=>{patch(i,{reportStation:e.target.value});setBulkSourceId("");}}>
+                              {[...reportStations].sort(([a,x],[b,y])=>Number(b===r.stationId)-Number(a===r.stationId)||x.localeCompare(y))
+                                .map(([id,code])=><option key={id} value={id}>{code}{id===r.stationId?" · This station":""}</option>)}
+                            </select>
+                          </label>}
                           <label>
-                            Actual provider ID used
+                            Actual provider ID used · {reportStations.get(d.reportStation || r.stationId)} · {r.date}
                             <SearchableSelect
                               name={`worked-id-${i}`}
-                              value={d.shares.at(-1)?.source_shipment_id || ''}
+                              value={reportOptions.some(s=>s.id===d.shares.at(-1)?.source_shipment_id) ? d.shares.at(-1)?.source_shipment_id : ""}
                               allowClear={false}
                               placeholder="Search DropX ID, name or provider ID"
-                              emptyMessage={workedIdEmptySources(r, daySources(r))}
+                              emptyMessage={workedIdEmptySources(d.reportStation && d.reportStation!==r.stationId ? {...r,hasStationDeliveryData:true} : r, reportOptions)}
                               disabled={!canEdit || saving || !evidenceReady}
-                              options={daySources(r)
-                                .filter(
-                                  (s: any) =>
-                                    !s.lockReason,
-                                )
-                                .map((s: any) => ({
-                                  value: s.id,
-                                  label: workedIdSourceLabel(s),
-                                  helper: `${s.ownerName} · ${s.ownerDropxId} · ${s.counts.total_delivery} deliveries · ${s.counts.c_return} C-return · ${s.counts.mfn} MFN · Report ${s.station_code} · Mapped ${s.mappedStations || s.station_code} · ${s.payMethod}`,
-                                }))}
+                              options={reportOptions.map(s=>workedIdSourceOption(s,r))}
+                              maxOptions={reportOptions.length}
                               onValueChange={(id) => {
-                                const s = daySources(r).find(
-                                  (x: any) => x.id === id,
-                                );
-                                if (s && !d.shares.some(x => x.source_shipment_id === s.id))
+                                const s = reportOptions.find(x => x.id === id);
+                                if (s && !workedIdSourceBlock(s,r) && !d.shares.some(x => x.source_shipment_id === s.id))
                                   patch(i, {
                                     shares: [...d.shares, makeShare(s)],
                                   });
@@ -1539,7 +1555,7 @@ export function WorkedIdReview({
                               >
                                 <WorkedIdProviderActivity providerId={source.provider_employee_id} name={source.provider_employee_name || source.ownerName} stationId={source.stationId || r.stationId} month={month} />
                                 <p className="subtle">
-                                  {source.ownerDropxId} · {source.payMethod}
+                                  Report {source.station_code} · {source.ownerDropxId} · {source.payMethod}
                                 </p>
                                 <label>
                                   Did {source.ownerName} also work that day?
@@ -1680,7 +1696,7 @@ export function WorkedIdReview({
                               value={d.buddySourceId}
                               placeholder="Select buddy with delivery evidence"
                               options={daySources(r)
-                                .filter((s: any) => s.ownerPunches > 0)
+                                .filter((s: any) => !s.mappingIssue && s.ownerPunches > 0)
                                 .map((s: any) => ({
                                   value: s.id,
                                   label: workedIdSourceLabel(s),
@@ -1736,12 +1752,20 @@ export function WorkedIdReview({
                             patch(i, {
                               enabled: true,
                               decision: "reopened",
+                              confirmPair: false,
                               reason: "",
                             })
                           }
                         >
-                          Reopen review
+                          {pair ? "Reopen both DA reviews" : "Reopen review"}
                         </button>
+                      )}
+                      {d.decision === "reopened" && pair && (
+                        <label className={styles.check}>
+                          <input type="checkbox" checked={!!d.confirmPair} disabled={saving || !canEdit}
+                            onChange={e=>patch(i,{confirmPair:e.target.checked})}/>
+                          Release both shares for {pair.map((w:any)=>w.name).join(" and ")} on {r.date}. Review the full day again.
+                        </label>
                       )}
                       {d.decision === "reopened" && (
                         <p className={styles.warning}>
@@ -1775,7 +1799,7 @@ export function WorkedIdReview({
                   : dailyUsage &&
                       validatedSignature !== JSON.stringify(selected)
                     ? "Validate selected changes"
-                    : `Confirm ${selected.length} day${selected.length === 1 ? "" : "s"} & update payouts`}
+                    : correction ? "Reopen both reviews & update payouts" : `Confirm ${selected.length} day${selected.length === 1 ? "" : "s"} & update payouts`}
               </button>
             </footer>
           </section>

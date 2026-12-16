@@ -116,3 +116,25 @@ test('cross-location shares reject source locations outside reviewer access befo
  const denied=await route({db}).POST(req());assert.equal(denied.status,400);assert.match((await denied.json()).error,/Location access denied/);assert.equal(writes,0);
  assert.equal((await route({db,scopeIds:[station,other]}).POST(req())).status,200);assert.equal(writes,1);
 });
+
+test('two-DA saves and corrections recheck both workers and the source station, rejecting stale or unconfirmed requests',async()=>{
+ const other='22222222-2222-2222-2222-222222222222',report='33333333-3333-3333-3333-333333333333';
+ for(const mode of ['split_performers','reopen_split']){
+  const scopeIds=[station,other,report],writes=[];
+  const db={rpc:async(name,args)=>{writes.push({name,args});return {data:{affected_workforce_ids:['a','b','c']},error:null}}};
+  const entries=[station,other].map((stationId,i)=>({stationId,workerId:'w'+i,version:2,decision:mode==='reopen_split'?'reopened':'worked',reason:'Supervisor verified',date:'2026-12-02'}));
+  const post=(r,extra={})=>r.POST(new Request('https://ops.dropxlogistics.com/api/provider-mapping/worked-id-review',{method:'POST',headers:{origin:'https://ops.dropxlogistics.com'},body:JSON.stringify({mode,reportStationId:report,ownerId:'c',ownerVersion:0,ownerWorked:false,confirmed:true,source:{id:'s'},entries,preview:false,...extra})}));
+  for(const opts of [{scopeIds:[station,report]},{scopeIds:[station,other]},{scopeIds,readOnly:true}]){
+   const r=route({db,...opts});assert.equal((await post(r)).status,400);
+  }
+  const r=route({db,scopeIds});
+  for(const invalid of [{confirmed:false},{entries:[entries[0],entries[0]]},{entries:[entries[0],{...entries[1],date:'2026-12-03'}]},{preview:true}]){
+   assert.equal((await post(r,invalid)).status,400);
+  }
+  assert.equal(writes.length,0);
+  assert.equal((await post(r)).status,200);assert.equal(writes.length,1);
+  assert.equal(writes[0].name,mode==='reopen_split'?'reopen_worked_id_split':'split_worked_id_report');
+  assert.equal(writes[0].args.p_actor,'viewer');assert.equal(writes[0].args.p_company,'company');
+  assert.deepEqual(r.calls[0].refresh.workforceIds,['a','b','c']);
+ }
+});

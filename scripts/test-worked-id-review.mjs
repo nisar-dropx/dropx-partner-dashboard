@@ -321,4 +321,6 @@ const {testPunchImport}=await import('./test-worked-id-punch-import.mjs');
 await testPunchImport(db,{id,company,station,owner,actor,source});
 const {testCrossLocationPresent}=await import('./test-worked-id-cross-location-present.mjs');
 await testCrossLocationPresent(db,{id,company,station,owner,actor,source});
+const {testReportDay}=await import('./test-worked-id-report-day.mjs');
+await testReportDay(db,{id,company,station,owner,actor,source});
 await db.close();

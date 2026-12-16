@@ -59,3 +59,22 @@ test('identical provider IDs at different report stations stay separate choices'
  const draft={enabled:true,decision:'other_present',row:{bulkPeriods:[{id:'a',attendance_basis:'days'}]}};
  assert.equal(keepIncludedAttendance([draft],'other_present')[0].attendanceChoices.a,'0');
 });
+
+import {workedIdSourceOption,workedIdReportSources,workedIdBulkOptions} from './worked-id-picker.ts';
+test('only positive activity for this report station, date and other owner is selectable, including long lists',()=>{
+ const row={workerId:'w',date:'2026-12-02',stationId:'b'};
+ const report={stationId:'b',station_code:'B',client:'Amazon',id:'s',work_date:row.date,ownerId:'a',ownerName:'Workforce name',provider_employee_name:'Alias / DROP',provider_employee_id:'100',mappedStations:'A',counts:{total_delivery:4}};
+ const many=Array.from({length:60},(_,i)=>({...report,id:String(i),provider_employee_id:String(i)}));
+ const list=workedIdReportSources([...many,{...report,stationId:'a'},{...report,work_date:'2026-12-01'},{...report,ownerId:'w'},{...report,counts:{total_delivery:0}}],row);
+ assert.equal(list.length,60);
+ const option=workedIdSourceOption(report,row);
+ assert.match(option.label,/Workforce name/);assert.match(option.helper,/Alias.*Mapped A/);
+ for(const extra of [{lockReason:'Ad hoc processed'},{mappingIssue:true},{allocated:{total_delivery:4}}])
+   assert.ok(workedIdSourceOption({...report,...extra},row).disabled);
+ assert.ok(!workedIdSourceOption({...report,allocated:{total_delivery:4}},{...row,shares:[{source_shipment_id:'s',quantities:{total_delivery:2}}]}).disabled);
+ const bulk=(...groups)=>workedIdBulkOptions(groups.map(sources=>({row,sources})));
+ assert.equal(bulk([report],[{...report,id:'next'}])[0].disabled,false);
+ for(const alt of [[],[report,report],[{...report,ownerId:'other'}],[{...report,stationId:'c'}],[{...report,lockReason:'payment'}]])
+   assert.ok(bulk([report],alt).every(o=>o.disabled));
+ assert.match(bulk([{...report,lockReason:'paid'}])[0].helper,/paid/);
+});
