@@ -2,9 +2,14 @@ const ts=require('typescript'),fs=require('fs'),path=require('path'),assert=requ
 function load(file){file=path.resolve(file);if(!path.extname(file))file+='.ts';const m={exports:{}};new Function('require','module','exports',ts.transpileModule(fs.readFileSync(file,'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,esModuleInterop:true}}).outputText)(id=>id.startsWith('.')?load(path.join(path.dirname(file),id)):require(id),m,m.exports);return m.exports;}
 (async()=>{
  const {buildOutcomeWorkbook}=load('src/lib/ops-pulse/loss-outcome-workbook');
- const {parseFinalOutcomeRows}=load('src/lib/ops-pulse/loss-final-outcome');
+ const {parseFinalOutcomeRows,outcomeStateError}=load('src/lib/ops-pulse/loss-final-outcome');
  const {submitOutcomeBatches}=load('src/lib/ops-pulse/loss-outcome-batches');
  const {redisputeProgress,emptyQueueFilters,queueFacetOptions,matchesQueueFilters}=load('src/lib/ops-pulse/loss-redispute-queue');
+ for(const workflow_status of ['awaiting_review','approved','with_vendor']){
+   assert.equal(outcomeStateError({enabled:true,workflow_status}),'');
+   assert.ok(outcomeStateError({enabled:false,workflow_status}));
+ }
+ for(const workflow_status of ['returned','awaiting_station','cancelled','lost','won','legacy',''])assert.ok(outcomeStateError({enabled:true,workflow_status}));
  const entries=Array.from({length:251},(_,i)=>({station:i%2?'KOZA':'PEUA',month:'2026-09',tid:'000'+i,status:i%3?'Approved':'Awaiting review',reason:i%2?'Package Loss · Fluid received':'Ageing',amount:i===0?0:i===1?1234.56:i===2?null:100}));
  const bytes=await buildOutcomeWorkbook(entries),XLSX=require('xlsx'),book=XLSX.read(bytes,{type:'array'});
  assert.deepEqual(book.SheetNames,['Final outcomes','README']);
@@ -20,6 +25,12 @@ function load(file){file=path.resolve(file);if(!path.extname(file))file+='.ts';c
  const today=new Date().toLocaleDateString('en-CA',{timeZone:'Asia/Kolkata'});
  data[1][6]='Recoverable';data[1][7]=today;data[1][8]='Amazon rejected the redispute';
  data[251][6]='Non-recoverable';data[251][7]=today;data[251][8]='Amazon accepted the redispute';
+ for(const separator of [',','\t']){
+  const copied=[data[0],data[1],data[251]].map(r=>r.map(v=>String(v).includes(separator)?'"'+v+'"':v).join(separator)).join('\n');
+  const input=XLSX.read(copied,{type:'string',raw:true});
+  const rows=parseFinalOutcomeRows(XLSX.utils.sheet_to_json(input.Sheets[input.SheetNames[0]],{header:1,raw:false,defval:''}));
+  assert.deepEqual(rows.map(r=>[r.tid,r.month,r.outcome_on,r.action,r.error]),[['0000','2026-09',today,'lost',''],['000250','2026-09',today,'won','']]);
+ }
  let parsed=parseFinalOutcomeRows(data);assert.deepEqual(parseFinalOutcomeRows(data.map(r=>[...r.slice(0,4),...r.slice(6)])),parsed,'Existing seven-column files remain accepted');assert.deepEqual(parseFinalOutcomeRows(data.map(r=>[...r.slice(0,4),...r.slice(6),'September 2026 · NL',r[4]])),parsed,'Previous nine-column downloads remain accepted');data[1][5]='Edited reason';data[1][4]='999999';assert.deepEqual(parseFinalOutcomeRows(data),parsed,'Reference fields never update loss identity or amount');assert.equal(parsed.length,2);assert.equal(parsed[1].action,'won');assert.equal(parsed[0].station,'PEUA');assert.equal(parsed[0].error,'');
  data[2][6]='recoevrable';parsed=parseFinalOutcomeRows(data);assert.match(parsed[1].inputError,/Choose Recoverable/);assert.match(parsed[1].error,/Row 3/);
  const identities=entries.map(e=>({month:e.month,case_key:e.tid}));let calls=[],saved=[];

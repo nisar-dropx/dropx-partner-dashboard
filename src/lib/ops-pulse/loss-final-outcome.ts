@@ -33,3 +33,16 @@ export function parseFinalOutcomeRows(rows:unknown[][]) {
  if(!parsed.length)throw Error('No final outcomes entered. Choose an outcome for the shipments you want to update; leave the others blank.');
  return parsed;
 }
+
+/** Only a submitted response or a previously reviewed case can receive a final decision.
+ * The transition also checks identity, period, saved evidence and row version under lock. */
+export function outcomeStateError(w:{enabled:boolean;workflow_status?:string}) {
+ if(!w.enabled) return 'This redispute is closed or disabled.';
+ switch(w.workflow_status){
+  case 'awaiting_review':
+  case 'approved':
+  case 'with_vendor': return '';
+  case 'returned': return 'Wait for the corrected station response.';
+  default: return 'Wait for the station to submit its evidence.';
+ }
+}

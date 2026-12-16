@@ -11,8 +11,8 @@ function load(file){file=path.resolve(file);if(!path.extname(file))file+='.ts';c
 (async()=>{
  const api=load('src/app/api/ops-pulse/losses/case-response/attachment/route.ts');const url='https://ops.dropxlogistics.com/api/ops-pulse/losses/case-response/attachment';
  const post=async(type='image/png',origin='https://ops.dropxlogistics.com')=>{const f=new FormData();f.set('month','2026-09');f.set('case','T1');f.set('file',new File(['image'],'response.png',{type}));return api.POST(new Request(url,{method:'POST',headers:{origin},body:f}));};
- assert.equal((await post('text/html')).status,400);assert.equal((await post('image/png','https://evil.example')).status,400);manager=false;assert.equal((await post()).status,400);manager=true;status='awaiting_review';assert.equal((await post()).status,400);status='approved';assert.equal(uploads,0);
- assert.equal((await post()).status,200);assert.equal(uploads,1);
+ assert.equal((await post('text/html')).status,400);assert.equal((await post('image/png','https://evil.example')).status,400);manager=false;assert.equal((await post()).status,400);manager=true;status='awaiting_station';assert.equal((await post()).status,400);status='returned';assert.equal((await post()).status,400);status='awaiting_review';assert.equal(uploads,0);
+ assert.equal((await post()).status,200);assert.equal(uploads,1);status='approved';
  const get=key=>api.GET(new Request(url+'?'+new URLSearchParams({month:'2026-09',case:key,id:stored.id})));
  assert.equal((await get('T1')).status,200,'Uploader can preview before final decision');
  actor='station';manager=false;
@@ -20,5 +20,5 @@ function load(file){file=path.resolve(file);if(!path.extname(file))file+='.ts';c
  assert.equal((await get('T3')).status,403,'Another accessible but unlinked TID cannot expose the file');assert.equal((await get('outside')).status,403,'Station access enforced before file access');
  linked.clear();assert.equal((await get('T1')).status,403,'Unsubmitted uploads are private to uploader');allowed=false;assert.equal((await get('T1')).status,403);
  const history=fs.readFileSync('src/lib/ops-pulse/loss-pid-history.ts','utf8');assert.match(history,/responseAttachment/);assert.match(fs.readFileSync('src/components/loss-pid-timeline.tsx','utf8'),/Amazon final response/);
- console.log('PASS: shared upload once, manager-only write, approved-state gate, origin/type checks, scoped per-TID station history, uploader-only preview and unlinked file denial');
+ console.log('PASS: shared upload once, manager-only write, submitted evidence gate, origin/type checks, scoped per-TID station history, uploader-only preview and unlinked file denial');
 })().catch(e=>{console.error(e);process.exitCode=1;});

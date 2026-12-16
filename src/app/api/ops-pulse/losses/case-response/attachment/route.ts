@@ -13,7 +13,7 @@ export async function POST(request:Request){
   const ctx=await recoveryContext(month,key,true,true,true,true);
   if(!mayActivateRedispute(ctx.auth))throw Error('Only an authorised loss reviewer can attach a final response.');
   const window=await supabaseAdmin!.from('nl_case_response_windows').select('enabled,workflow_status').eq('company_id',ctx.scope.company).eq('month',month).eq('case_key',ctx.caseKey).maybeSingle();
-  if(window.error||!window.data?.enabled||!['approved','with_vendor'].includes(window.data.workflow_status))throw Error('Select an approved redispute first.');
+  if(window.error||!window.data?.enabled||!['awaiting_review','approved','with_vendor'].includes(window.data.workflow_status))throw Error('Select a redispute with a submitted station response.');
   const file=form.get('file');
   if(!(file instanceof File)||!file.size||file.size>4*1024*1024||!types.includes(file.type))throw Error('Use a JPG, PNG, WEBP or PDF up to 4 MB.');
   const id=randomUUID();

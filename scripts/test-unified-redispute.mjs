@@ -1,4 +1,4 @@
-process.on('uncaughtException',e=>{console.error(e.message,e.code,e.position,e.where);process.exit(1)});
+process.on('uncaughtException',e=>{console.error(e.stack,e.code,e.position,e.where);process.exit(1)});
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {PGlite} from '@electric-sql/pglite';
@@ -75,7 +75,7 @@ for(const fn of ['nl_redispute_recovery_target(uuid,text,text)','nl_redispute_pe
 
 // Operational NL period is independent of payroll, including unallocated cases.
 await db.exec("alter table nl_loss_month_cases add column station_code text default 'A';alter table nl_loss_month_cases add column details jsonb default '{}';create table nl_loss_period_closures(company_id uuid,report text,period text,station_code text);");
-await db.exec("create or replace function nl_loss_assert_period_open(p_company uuid,p_month text,p_case text) returns void language plpgsql as $$ begin if p_case='closed' then raise exception 'Period closed';end if;end $$;");
+await db.exec("create or replace function nl_loss_assert_period_open(p_company uuid,p_month text,p_case text) returns void language plpgsql as $$ begin if p_case in ('closed','locked-proof') then raise exception 'Period closed';end if;end $$;");
 const cycle=fs.readFileSync('supabase/migrations/20261201160000_redispute_nl_recovery_cycle.sql','utf8');await db.exec(cycle);await db.exec(cycle);
 await db.query("insert into nl_loss_month_cases(company_id,month,case_key,report,source_status,station_code) values($1,$2,'oct-final','nl','Recoverable','B')",[company,dates.prior]);
 await db.query("insert into nl_loss_month_cases(company_id,month,case_key,report,source_status,station_code,details) values($1,$2,'new-initial','nl','Recoverable','A',$3)",[company,dates.current,{extra:{current_sla_stage:'NL1'},case_status:'pending'}]);
@@ -90,4 +90,41 @@ assert.equal((await db.query("select recovery_cycle_month from nl_redispute_cycl
 assert.equal((await db.query("select recovery_cycle_month from nl_redispute_cycle_targets($1) where case_key='nl-cycle'",[company])).rows[0].recovery_cycle_month,dates.prior,'Recorded cycle stays auditable');
 await seed('cycle-win');assert.equal((await act('cycle-win','won',{tt_reference:''})).recovery_cycle_month,null);
 for(const fn of ['nl_redispute_cycle_target(uuid,text,text)','nl_redispute_cycle_targets(uuid)','nl_redispute_set_cycle()'])assert.equal((await db.query("select has_function_privilege('authenticated',$1,'execute') allowed",[fn])).rows[0].allowed,false);
+// Direct final decisions use one version and a single auditable event.
+const directSql=fs.readFileSync('supabase/migrations/20261216153620_direct_redispute_outcomes.sql','utf8');
+await db.exec(directSql);await db.exec(directSql);
+const evidence={reason:'Item shipped',note:'The item was shipped correctly',tt_reference:'CLOAK1',evidence_url:'https://example.com/file',cctv_not_required:true};
+const finalDetails={tt_reference:'',recovery_month:''};
+async function submitted(key,owner=person,details=evidence,status='awaiting_review'){
+ await seed(key);await db.query('update nl_case_response_windows set workflow_status=$2,tt_reference=null,submitted_by=$3,response_details=$4 where case_key=$1',[key,status,owner,details]);
+}
+await db.exec("delete from nl_loss_period_closures");
+for(const action of ['won','lost']){
+ const tid='direct-'+action;
+ await submitted(tid);
+ const w=await act(tid,action,finalDetails);
+ assert.equal(w.workflow_status,action);assert.equal(w.enabled,false);assert.equal(w.version,1);
+ assert.equal(w.reviewed_by,actor);assert.equal(w.submitted_by,person);assert.deepEqual(w.response_details,evidence);
+ assert.equal(w.recovery_cycle_month,action==='lost'?dates.current:null);
+ const events=(await db.query('select * from nl_case_response_events where case_key=$1',[tid])).rows;
+ assert.equal(events.length,1);assert.equal(events[0].action,action);
+ assert.equal(events[0].tracking.before.workflow_status,'awaiting_review');
+ assert.equal(events[0].tracking.after.reviewed_by,actor);
+ await assert.rejects(()=>act(tid,action,finalDetails),/shipment changed/);
+}
+await submitted('own-proof',actor);await assert.rejects(()=>act('own-proof','lost',finalDetails),/Another authorised/);
+await submitted('no-proof',person,{});await assert.rejects(()=>act('no-proof','won',finalDetails),/Complete the station evidence/);
+await submitted('no-camera',person,{...evidence,cctv_not_required:false});await assert.rejects(()=>act('no-camera','won',finalDetails),/Complete the station evidence/);
+await submitted('tracking-review');await assert.rejects(()=>act('tracking-review','tracking'),/Approve the station response/);
+for(const state of ['returned','awaiting_station','cancelled']){
+ await submitted('blocked-'+state,person,evidence,state);
+ await assert.rejects(()=>act('blocked-'+state,'lost',finalDetails),/submitted station response/);
+}
+await submitted('future');await assert.rejects(()=>act('future','lost',{...finalDetails,outcome_on:'2099-01-01'}),/future/);
+assert.equal((await db.query("select count(*)::int n from nl_case_response_windows where workflow_status='awaiting_review' and reviewed_by is not null")).rows[0].n,0);
+await submitted('locked-proof');
+await assert.rejects(()=>act('locked-proof','won',finalDetails),/closed/);
+for(const role of ['anon','authenticated','service_role']){
+ assert.equal((await db.query("select has_function_privilege($1,'nl_redispute_transition(uuid,text,text,integer,text,jsonb,uuid,text)','execute') allowed",[role])).rows[0].allowed,role==='service_role');
+}
 await db.close();console.log('PASS: unified ticket-free outcomes, latest open prior month, pending without payroll, later resumption, mixed allocations, approval gates, idempotency and access');

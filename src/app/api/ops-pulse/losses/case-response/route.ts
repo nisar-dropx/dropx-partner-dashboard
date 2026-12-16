@@ -100,12 +100,15 @@ async function transition(b: Record<string, any>, attachments = new Map<string, 
     const id = String(b.response_attachment_id);
     if (!/^[0-9a-f-]{36}$/i.test(id)) throw Error("Invalid response attachment.");
     const cacheKey = `${ctx.scope.company}|${ctx.auth.userId}|${id}`;
-    responseFile = attachments.get(cacheKey);
-    if (!responseFile) {
-      const result = await supabaseAdmin!.from("nl_recovery_attachments").select("id,file_name,content_type,storage_path").eq("company_id",ctx.scope.company).eq("id",id).eq("created_by",ctx.auth.userId).maybeSingle();
-      if (result.error || !result.data || !result.data.storage_path.includes('/nl-redispute/')) throw Error("Upload the response screenshot again before saving.");
-      responseFile = result.data; attachments.set(cacheKey,responseFile);
+    // Cache the in-flight read too, so concurrent rows share a single scoped file lookup.
+    if (!attachments.has(cacheKey)) {
+      attachments.set(cacheKey, Promise.resolve(supabaseAdmin!.from("nl_recovery_attachments")
+        .select("id,file_name,content_type,storage_path").eq("company_id",ctx.scope.company)
+        .eq("id",id).eq("created_by",ctx.auth.userId).maybeSingle()));
     }
+    const result = await attachments.get(cacheKey);
+    if (result.error || !result.data || !result.data.storage_path.includes('/nl-redispute/')) throw Error("Upload the response screenshot again before saving.");
+    responseFile = result.data;
   }
   const details = {
     note: String(b.note || "").trim(),
@@ -262,7 +265,7 @@ export async function POST(request: Request) {
       };
       const results = [];
       // Bound independent per-case validation; the RPC serializes state changes under its company lock.
-      const concurrency = b.action === 'bulk_tracking' ? 4 : 1;
+      const concurrency = b.action === 'bulk_tracking' || b.action === 'bulk_outcome' ? 4 : 1;
       for (let i = 0; i < b.rows.length; i += concurrency) {
         results.push(...await Promise.all(b.rows.slice(i, i + concurrency).map(saveRow)));
       }

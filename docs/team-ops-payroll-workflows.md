@@ -1,3 +1,15 @@
+## Direct redispute outcomes — 16 December 2026
+
+A scoped loss reviewer can close a submitted response with a final Amazon decision in one action from
+the form, file upload or pasted template rows. The station submitter cannot review their own submission.
+For awaiting_review, the transition checks the original period and saved station evidence, then records
+reviewed_by and the decision in one versioned event. Missing evidence, returned submissions, disabled
+cases and stale versions stay blocked. Existing reviewed cases retain late-outcome support. Separate
+approval remains available for raising tickets before an outcome is known. No history is backfilled.
+File and paste use the same preview, date validation, per-row result and recovery rules.
+Migration `20261216153620_direct_redispute_outcomes.sql`. Tests in test-unified-redispute, test-redispute-template,
+test-lsc-bulk-api, test-redispute-response-attachment and loss-response-actions.
+
 ## Published payout input corrections — 10 December 2026
 
 Workforce bulk and manual payout input edits may correct a published snapshot in
@@ -186,7 +198,7 @@ Final outcomes require a response / SLP remark (10–4000 characters). Attachmen
 are optional for individual and bulk updates; users can choose a file or paste a
 copied image into the attachment area. The same 4 MB/type and access checks apply
 on both upload paths. One shared file remains linked to each selected TID's history.
-Station-evidence approval remains a separate prerequisite.
+For direct decisions, see the 16 December workflow above.
 
 ## Redispute stages, Excel and NL recovery cycle — 1 December 2026
 
@@ -194,7 +206,7 @@ Redispute has separate station-submission and Amazon-stage filters. All-results
 export includes every matching case; Download for TT includes only approved
 station submissions awaiting filing, with station reasons and evidence. Download
 never changes ticket state. Existing ticket recording remains optional and final
-outcomes still require an authorised reviewer and approved station evidence.
+outcomes require an authorised reviewer and station evidence.
 
 Outcome workbooks contain every selected/filtered TID (no 100-row truncation),
 station, original month and current status, a README sheet, and a validated outcome

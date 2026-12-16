@@ -236,6 +236,7 @@ export function LossCaseResponse({
               {inline?<button type="button" onClick={()=>setTracking(true)}>Shipment tracking</button>:null}
             </div>
             <div hidden={view !== "case"} id={paneId + "-case"}>
+            {state==='awaiting_review' && !stationView && !data.readOnly ? <p className={styles.hint}>Already have the Amazon response? Choose a final outcome under Next action to review and close in one step.</p> : null}
             {state==='approved'?<p className={styles.hint}>Record the final outcome here when received. A ticket ID is optional.</p>:null}
             {returnEvent ? <div className={evidenceStyles.returnNote} role="status">
               <strong>Returned for correction</strong>
