@@ -77,16 +77,38 @@ test('evidence checks never turn a past absence into new payroll credit',async()
 test('station review groups once per DA-day and selects only the chosen station and safe dates',async()=>{
  const {workedIdStationQueue,workedIdDayCount,workedIdMatchingDates}=await import('./worked-id-history.ts');
  const d={date:'2026-12-01',workerId:'w',stationId:'x',crossStationReview:true,crossStationPending:true,crossStationDay:true,hasFixedPay:true,decision:'pending'};
- const rows=[d,{...d,stationId:'y'},{...d,date:'2026-12-02',ownDeliveries:12}];
+ const rows=[d,{...d,stationId:'y'},{...d,date:'2026-12-02',ownDeliveries:12,stationCode:'X',punchSites:['X'],reportSites:['X · 12'],workReports:[{stationId:'x',deliveries:12}]}];
  assert.equal(workedIdDayCount(rows),2);
  assert.ok(workedIdStationQueue(d,true));assert.equal(workedIdStationQueue(d,false),false);
  assert.equal(workedIdStationQueue({...d,crossStationReview:false},true),false);
  assert.equal(workedIdPending({...d,crossStationPending:false}),false);
  const selected=workedIdMatchingDates(rows.map(row=>({row,shares:[]})),'x');
- assert.deepEqual(selected.map(r=>r.enabled),[true,false,true]);
- assert.equal(selected[0].decision,'other_present');
+ assert.deepEqual(selected.map(r=>!!r.enabled),[false,false,true]);
+ assert.equal(selected[0].decision,undefined);
  assert.equal(selected[2].decision,'confirmed_work');
  for(const extra of [{lockReason:'Paid'},{version:1},{unlocatedPunch:true},{nilReports:['N']},{bulkPeriods:[{}]},{reviewElsewhere:true}])
-  assert.equal(workedIdMatchingDates([{row:{...d,...extra},shares:[]}],'x')[0].enabled,false);
- assert.equal(workedIdMatchingDates([{row:d,shares:[{}]}],'x')[0].enabled,false);
+  assert.equal(workedIdMatchingDates([{row:{...rows[2],...extra},enabled:false,shares:[]}],'x')[0].enabled,false);
+ assert.equal(workedIdMatchingDates([{row:rows[2],enabled:false,shares:[{}]}],'x')[0].enabled,false);
+});
+
+test('14 days with two mappings show 14 rows, only 13 matching work dates, and no duplicate credit',async()=>{
+ const {workedIdReviewDays,workedIdMatchingDates,workedIdStationHint}=await import('./worked-id-history.ts');
+ const dates=Array.from({length:14},(_,i)=>String(i+1));
+ const rows=dates.flatMap(date=>['B','A'].map(stationId=>({
+   workerId:'one',stationId,stationCode:stationId,date,punchSites:['A'],hasFixedPay:true,crossStationPending:true,
+   ownDeliveries:date==='14'?0:35,reportSites:date==='14'?[]:['A · 35'],workReports:date==='14'?[]:[{stationId:'A',deliveries:35}]
+ })));
+ assert.equal(workedIdReviewDays(rows).length,14);
+ assert.equal(workedIdReviewDays([...rows,{...rows[0],workerId:'two'}]).length,15);
+ const drafts=rows.map(row=>({row,enabled:false,shares:[]}));
+ const matched=workedIdMatchingDates(drafts).filter(d=>d.enabled);
+ assert.equal(matched.length,13);
+ assert.ok(matched.every(d=>d.row.stationId==='A'&&d.decision==='confirmed_work'));
+ assert.equal(workedIdStationHint(rows.at(-1)),'Check work or missing report');
+ for(const changes of [{punchSites:['A','B']},{reportSites:['A','B']},{ownDeliveries:44},{punchSites:['B']},{unlocatedPunch:true}]){
+  const one={...drafts[1],row:{...rows[1],...changes}};
+  assert.equal(workedIdMatchingDates([one])[0].enabled,false);
+ }
+ const manual={...drafts[0],enabled:true,decision:'not_worked'};
+ assert.deepEqual(workedIdMatchingDates([manual,drafts[1]]),[manual,drafts[1]]);
 });

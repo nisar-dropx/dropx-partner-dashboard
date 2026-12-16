@@ -540,3 +540,22 @@
   color: #234469;
   font-size: 13px;
 }
+
+.stationGuide { padding:14px 16px; background:#f5f8fc; border:1px solid #dbe4f0; border-radius:10px; font-size:13px; color:#22334e; }
+.stationGuide p { margin:5px 0; line-height:1.45; }
+.stationGuide summary { cursor:pointer; font-weight:600; color:#2159a9; }
+.stationFacts { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:10px; margin:12px 0; }
+.stationFacts small,.stationFacts b { display:block; overflow-wrap:anywhere; }
+.stationFacts small,.stationActions small { color:#53657c; font-size:12px; line-height:1.4; }
+.stationActions { display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin-top:10px; }
+.stationActions small { flex:1 1 250px; }
+.stationActions input { flex:1 1 230px; min-width:0; border:1px solid #c8d6e6; border-radius:7px; padding:8px; }
+.dayCard > summary.stationDay { display:grid; grid-template-columns:minmax(124px,0.83fr) minmax(130px,1.25fr) minmax(145px,1fr) minmax(130px,1.25fr); padding:7px 12px; background:#fff; }
+.dayCard > summary.stationDay > span { line-height:1.4; color:#455873; }
+.dayCard > summary.stationDay > span:last-child { text-align:right; font-weight:600; }
+.dayCard > summary.stationDay select { font-size:13px; min-width:0; max-width:100%; min-height:32px; padding:5px; border-radius:6px; border:1px solid #d1dbe8; background:white; color:#22334e; }
+.dayCard > summary.stationDay:has(input:checked) { background:#eff6ff; }
+@media(max-width:760px) {
+ .stationFacts,.dayCard > summary.stationDay { grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; }
+ .dayCard > summary.stationDay > span:last-child {text-align:left;}
+}

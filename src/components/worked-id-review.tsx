@@ -25,7 +25,7 @@ import { WorkedIdImport } from "./worked-id-import";
 import { WorkedIdBulkPerformer } from "./worked-id-bulk-performer";
 import { workedIdDayReports, workedIdShareSelectionError, workedIdSourceLabel, workedIdReportSources, workedIdBulkOptions, workedIdSourceBlock, workedIdSourceOption, workedIdSourceKey, workedIdEmptySources } from '@/lib/worked-id-picker';
 import { keepIncludedAttendance } from '@/lib/worked-id-attendance-adjustments';
-import { workedIdStationQueue, workedIdDayCount, workedIdMatchingDates, workedIdChecks, workedIdAdhocProcessed, workedIdPending as pending, workedIdDailyNeedsReview } from '@/lib/worked-id-history';
+import { workedIdReviewDays, workedIdStationMatch, workedIdStationHint, workedIdStationQueue, workedIdDayCount, workedIdMatchingDates, workedIdChecks, workedIdAdhocProcessed, workedIdPending as pending, workedIdDailyNeedsReview } from '@/lib/worked-id-history';
 type Location = {
   id: string;
   station_code: string;
@@ -46,6 +46,10 @@ type Draft = {
   confirmPair?: boolean;
   attendanceChoices?: Record<string, string>;
 };
+function reportTotals(rows:any[]) {
+  const days=workedIdReviewDays(rows).map(group=>group[0]).filter(row=>row.workReports?.length);
+  return {dates:days.length,deliveries:days.reduce((sum,r)=>sum+r.workReports.reduce((n:number,w:any)=>n+w.deliveries,0),0)};
+}
 function fixedLabels(row:any) {
   return [...new Set<string>((row.fixedTerms||[]).map((t:any)=>t.name+(typeof t.rate==="number"?
     " · "+money(t.rate)+(t.code.endsWith("MONTH")?"/month":"/day"):"")))].join(" + ");
@@ -324,6 +328,32 @@ export function WorkedIdReview({
       show === "all" || (show === "pending" ? p.needsReview : !p.needsReview),
   );
   const current = drafts[0]?.row;
+  const [chosenSite,setChosenSite]=useState<Record<string,string>>({});
+  const dayGroups=useMemo(()=>crossView?workedIdReviewDays(rows):rows.map((r:any)=>[r]),[rows,crossView]);
+  const reviewDays=workedIdReviewDays(drafts.map(d=>d.row));
+  const reviewChoice=new Map(reviewDays.map(sites=>{
+    const date=sites[0].date;
+    const chosen=sites.find(r=>drafts.some(d=>d.enabled&&d.row===r)) ||
+      sites.find(r=>r.stationId===chosenSite[date]) ||
+      sites.find(r=>r.version&&!r.reviewElsewhere) ||
+      sites.find(workedIdStationMatch) || (sites.length===1?sites[0]:undefined);
+    return [date,{sites,chosen,visible:chosen||sites[0]}] as const;
+  }));
+  const matching=crossView?workedIdMatchingDates(drafts):[];
+  const additional=matching.filter((d,i)=>d.enabled&&!drafts[i].enabled&&!chosenSite[d.row.date]);
+  const dayEvidence=reviewDays.map(day=>day[0]);
+  const punchSummary=[...new Set<string>(dayEvidence.flatMap(r=>r.punchSites||[]))];
+  const reportSummary=[...new Set<string>(dayEvidence.flatMap(r=>(r.workReports||[]).map((w:any)=>w.stationCode)))];
+  const reported=reportTotals(dayEvidence);
+  const paySites=[...new Set<string>(drafts.map(d=>d.row.stationCode))];
+  const mappedIds=[...new Set<string>(drafts.flatMap(d=>d.row.payPlans?.map((plan:any)=>plan.providerId).filter(Boolean)||[]))];
+  const overlaps=drafts.some(d=>d.row.multipleFixedStations);
+  const plans=[...new Set<string>(drafts.map(d=>fixedLabels(d.row)).filter(Boolean))];
+  function chooseSite(date:string,station:string){
+    setChosenSite(old=>({...old,[date]:station}));
+    setDrafts(ds=>ds.map(d=>d.row.date===date?{...d,enabled:false}:d));
+    setError("");
+  }
   function patch(index: number, value: Partial<Draft>) {
     setDrafts((a) => a.map((d, i) => (i === index ? { ...d, ...value } : d)));
   }
@@ -380,6 +410,7 @@ export function WorkedIdReview({
     });
   }
   async function open(list: any[]) {
+    setChosenSite({});setAdvanced(false);
     if (visibilityOnly) { setVisibilityRows(list); return; }
     setValidatedSignature("");
     setError("");
@@ -518,6 +549,9 @@ export function WorkedIdReview({
     };
   }, [current?.workerId, saving]);
   const selected = drafts.filter((d) => d.enabled);
+  const selectionSummary=[...new Set(selected.map(d=>d.row.stationCode))].map(site=>
+    site+" · "+selected.filter(d=>d.row.stationCode===site).length).join(" / ");
+  const [advanced,setAdvanced]=useState(false);
   function pairedSource(d:Draft) {
     if(d.row.shares?.length!==1) return;
     return daySources(d.row).find(s=>s.id===d.row.shares[0].source_shipment_id &&
@@ -552,6 +586,9 @@ export function WorkedIdReview({
     }
     if (crossView && selected.some(d=>d.row.version>0 && d.row.decision==="worked" && d.decision!=="worked" && d.decision!=="reopened")) {
       setError("Reopen an existing allocation before changing who worked.");return;
+    }
+    if (crossView && selected.some(d=>!d.decision)) {
+      setError("Expand the selected date and choose what happened before confirming.");return;
     }
     if (workedIdDayCount(selected.map(d=>d.row)) !== selected.length) {
       setError("Choose only one pay station per date.");return;
@@ -623,6 +660,13 @@ export function WorkedIdReview({
         setError(`${d.row.date}: select the buddy’s worked ID.`);
         return;
       }
+    }
+    if(crossView){
+      const exceptions=selected.filter(({row,decision})=>["worked","confirmed_work","other_present"].includes(decision) &&
+        ((row.punchSites?.length && !row.punchSites.includes(row.stationCode)) ||
+         (row.workReports?.length && !row.workReports.some((site:any)=>site.stationId===row.stationId))));
+      if(exceptions.length && !window.confirm("Pay station differs from the punch or delivery report on "+exceptions.length+
+        " selected date(s). Confirm only if you verified the actual work.\n"+exceptions.map(d=>d.row.date+" → "+d.row.stationCode).join("\n")))return;
     }
     setSaving(true);
     try {
@@ -811,7 +855,7 @@ export function WorkedIdReview({
         </section>
       )}
       {deliveryReview && <p className={styles.scope}>{gapView === "low_delivery" ? "1–14 deliveries in a day · review actual work, not count alone." : "Mapped deliveries, no biometric punch · confirm who worked."} Confirmed work counts once for attendance, using that person’s own pay terms.</p>}
-      {crossView && <p className={styles.scope}>Check the punch and ID usage against the pay station. Confirm matching dates together. Select only one pay station per DA per date.</p>}
+      {crossView && <p className={styles.scope}>Review the pay station here when mappings overlap or work was recorded elsewhere. Each date appears once. Only one station can count attendance.</p>}
       {!dailyUsage && !deliveryReview && !crossView && (
         <details className={styles.scope}>
           <summary>What is included?</summary>
@@ -947,7 +991,7 @@ export function WorkedIdReview({
                       ? "Associate / days"
                       : "Date / associate"}
                   </th>
-                  <th>Station</th>
+                  <th>{crossView?"Pay station options":"Station"}</th>
                   <th>Biometric attendance</th>
                   <th>Own-ID activity</th>
                   <th>Reason / status</th>
@@ -979,12 +1023,12 @@ export function WorkedIdReview({
                         </td>
                         <td>
                           <strong>
-                            {g.rows.every((r: any) => r.hasStationDeliveryData)
+                            {crossView ? (reportTotals(g.rows).dates ? reportTotals(g.rows).deliveries+" deliveries" : "No deliveries shown") : g.rows.every((r: any) => r.hasStationDeliveryData)
                               ? `${workedIdActivityTotals(g.rows).deliveries} deliveries`
                               : "Report gaps"}
                           </strong>
                           <small className={styles.sub}>
-                            {g.rows.every((r:any)=>r.hasStationDeliveryData)?`C-return ${workedIdActivityTotals(g.rows).cReturn} · MFN ${workedIdActivityTotals(g.rows).mfn}`:'Pickup report incomplete'}
+                            {crossView ? "Reports on "+reportTotals(g.rows).dates+" of "+workedIdDayCount(g.rows)+" dates" : g.rows.every((r:any)=>r.hasStationDeliveryData)?`C-return ${workedIdActivityTotals(g.rows).cReturn} · MFN ${workedIdActivityTotals(g.rows).mfn}`:'Pickup report incomplete'}
                           </small>
                         </td>
                         <td>
@@ -1015,15 +1059,16 @@ export function WorkedIdReview({
                         </td>
                       </tr>
                     ))
-                  : rows.map((r: any) => (
-                      <tr key={r.key}>
+                  : dayGroups.map((day:any[]) => {
+                    const r=day.find(workedIdStationMatch)||day[0];
+                    return <tr key={r.key}>
                         {bulkEnabled && <td><input aria-label={`Select ${r.name} ${r.date}`} type="checkbox" disabled={saving} checked={bulkKeys.includes(r.key)} onChange={e=>setBulkKeys(keys=>e.target.checked?[...keys,r.key]:keys.filter(k=>k!==r.key))}/></td>}
                         <td>
                           {r.date}
                           <strong className={styles.sub}>{r.name}</strong>
                           <small>{r.dropxId}</small>
                         </td>
-                        <td>{r.stationCode}{crossView && <small className={styles.sub}>{fixedLabels(r)}</small>}</td>
+                        <td>{day.map(x=>x.stationCode).join(" / ")}{crossView && <small className={styles.sub}>{[...new Set(day.map(fixedLabels))].join(" · ")}</small>}</td>
                         <td>
                           <span className={styles.punch}>
                             {crossView ? r.punchBreakdown?.join(" / ") || r.punchSites?.join(", ") || "No recorded punch" : r.punches+" biometric punches"}
@@ -1031,7 +1076,7 @@ export function WorkedIdReview({
                         </td>
                         <td>
                           <strong>
-                            {r.hasStationDeliveryData
+                            {crossView ? r.reportSites?.join(" / ") || "No deliveries shown" : r.hasStationDeliveryData
                               ? `${r.ownDeliveries} recorded`
                               : "Report unavailable"}
                           </strong>
@@ -1049,13 +1094,13 @@ export function WorkedIdReview({
                         <td>
                           <button
                             className="button secondary compact"
-                            onClick={() => void open([r])}
+                            onClick={() => void open(day)}
                           >
                             {visibilityOnly ? "View day" : pending(r) ? "Review day" : "View update"}
                           </button>
                         </td>
-                      </tr>
-                    ))}
+                      </tr>;
+                    })}
                 {!rows.length && (
                   <tr>
                     <td colSpan={bulkEnabled ? 7 : 6}>No cases match these filters.</td>
@@ -1113,24 +1158,39 @@ export function WorkedIdReview({
                     : "Loading current day evidence and payment terms…"}
                 </p>
               )}
-              {crossView && <section className={styles.bulk}>
-                <strong>Profile · {current.profileStation || "Verify station"} · Fixed pay</strong>
-                {Array.from(new Set(drafts.map(d=>d.row.stationCode+" · "+(fixedLabels(d.row)||"Check payment terms")))).map(label=>
-                  <div key={label}>{label}</div>)}
-                {drafts.some(d=>d.row.multipleFixedStations) ?
-                  <p className={styles.warning}>Overlapping fixed pay. Select one pay station per date. Resolve permanent overlaps in ID Mapping before moving the profile.</p> :
-                  canEdit && evidenceReady && drafts.some(d=>d.row.crossStationPending) &&
+              {crossView && evidenceReady && <section className={styles.stationGuide}>
+                <strong>{overlaps?"Two or more pay mappings cover the same dates":"Work recorded outside the pay station"}</strong>
+                <p>{overlaps ? "Pay stations are choices. They do not prove the ID was used at both sites. Confirm one station for each date." :
+                  "Check the punch and delivery locations before confirming attendance. Expand a date for a different worker or a split."}</p>
+                <div className={styles.stationFacts}>
+                  <div><small>Profile</small><b>{current.profileStation || "Verify profile"}</b></div>
+                  <div><small>Pay station options</small><b>{paySites.join(" / ")}</b></div>
+                  <div><small>Biometric punches</small><b>{punchSummary.join(" / ") || "None"} · {dayEvidence.filter(r=>r.punchSites?.length).length} dates</b></div>
+                  <div><small>Delivery reports</small><b>{reportSummary.join(" / ") || "None"} · {reported.deliveries} on {reported.dates} dates</b></div>
+                </div>
+                <p>{plans.length===1?plans[0]:[...new Set(drafts.map(d=>d.row.stationCode+" · "+fixedLabels(d.row)))].join(" / ")}
+                  {mappedIds.length>0 && " · Provider ID "+mappedIds.join(", ")}</p>
+                {overlaps && <p>For a permanent mapping error, verify the effective date and close the incorrect mapping in ID Mapping. A day decision only applies to that date.</p>}
+                {!overlaps && canEdit && drafts.some(d=>d.row.crossStationPending) &&
                   <WorkedIdStationChange key={current.workerId+current.stationId} row={current} disabled={saving||!!selected.length||workerEditing}
                     onBusy={setSaving} onSaved={message=>{setNotice(message);close();void load();}}/>}
-                <strong>Review by pay station</strong>
-                <p>Select the dates you verified, then enter one common note. A single-day ID loan or split can be edited separately. Selecting dates does not save changes.</p>
-                {Array.from(new Set<string>(drafts.map(d=>d.row.stationId))).map(stationId=>{
-                  const matching=workedIdMatchingDates(drafts,stationId);
-                  const count=matching.filter(d=>d.enabled).length;
-                  return count>0 && <button key={stationId} className="button secondary compact" disabled={!canEdit || !evidenceReady || saving}
-                    onClick={()=>{setDrafts(matching);setError("");}}>Select {count} worked dates · {drafts.find(d=>d.row.stationId===stationId)?.row.stationCode}</button>;
-                })}
-                <p className="subtle">Locked dates, saved allocations, Nill Map, missing locations and uploaded attendance need separate checks.</p>
+                {canEdit && <div className={styles.stationActions}>
+                  {additional.length>0 && <button type="button" className="button secondary compact" disabled={saving||workerEditing}
+                    onClick={()=>{setDrafts(drafts.map((d,i)=>additional.includes(matching[i])?matching[i]:d));setError("");}}>
+                    Select {additional.length} matching dates · {[...new Set(additional.map(d=>d.row.stationCode))].join(" / ")}
+                  </button>}
+                  {selected.length>0 && <button type="button" className="button secondary compact" disabled={saving||workerEditing}
+                    onClick={()=>{setDrafts(drafts.map(d=>({...d,enabled:false,decision:d.enabled&&d.decision==="confirmed_work"&&!d.reason&&!d.row.version?"":d.decision})));setError("");}}>Clear selection</button>}
+                  <small>Select dates only after verifying the worker. Open unmatched dates to check the evidence and choose a decision.</small>
+                </div>}
+                {canEdit && selected.length>0 && <div className={styles.stationActions}>
+                  <input aria-label="Reason for selected dates" placeholder="How did you verify these dates?" value={bulkReason} disabled={saving}
+                    onChange={e=>setBulkReason(e.target.value)}/>
+                  <button type="button" className="button secondary compact" disabled={saving||bulkReason.trim().length<3}
+                    onClick={()=>setDrafts(ds=>ds.map(d=>d.enabled?{...d,reason:bulkReason}:d))}>Apply note to {selected.length} dates</button>
+                  <button type="button" className="button secondary compact" disabled={saving} aria-expanded={advanced} onClick={()=>setAdvanced(!advanced)}>
+                    {advanced?"Hide bulk decisions":"Other bulk decisions"}</button>
+                </div>}
               </section>}
               {drafts.some((d) => d.row.ownerAbsenceNeedsReview) && (
                 <p className={styles.warning}>
@@ -1138,8 +1198,8 @@ export function WorkedIdReview({
                   not exclude the owner’s fixed attendance pay.
                 </p>
               )}
-              {drafts.some(d=>d.row.lockReason) && <p className={styles.warning}>{drafts.filter(d=>d.row.lockReason).length} dates have payment or payroll locks and are not selected. Expand a date to see the payment reference.</p>}
-              {drafts.length > 1 && (
+              {drafts.some(d=>d.row.lockReason) && <p className={styles.warning}>{workedIdDayCount(drafts.filter(d=>d.row.lockReason).map(d=>d.row))} dates have payment or payroll locks and are not selected. Expand a date to see the payment reference.</p>}
+              {(crossView ? advanced && selected.length>0 : drafts.length > 1) && (
                 <section className={styles.bulk}>
                   <strong>Apply to selected days</strong>
                   <p className="subtle">
@@ -1240,7 +1300,7 @@ export function WorkedIdReview({
                       </select>
                     </label>
                     </>}
-                    <label>
+                    {!crossView && <><label>
                       Common review note
                       <input
                         value={bulkReason}
@@ -1259,7 +1319,7 @@ export function WorkedIdReview({
                       }
                     >
                       Apply note
-                    </button>
+                    </button></>}
                   </div>
                 </section>
               )}
@@ -1271,6 +1331,8 @@ export function WorkedIdReview({
                 {(['confirmed_work','other_present','not_worked'] as const).filter(decision=>drafts.some(d=>d.enabled&&d.decision===decision&&d.row.bulkPeriods?.some((p:any)=>p.attendance_basis==='days'))).map(decision=><button key={decision} className="button secondary compact" disabled={!canEdit||saving||!evidenceReady} onClick={()=>{setError('');setDrafts(ds=>keepIncludedAttendance(ds,decision));}}>{decision!=='not_worked'?'Selected worked days already included':'Selected absent days already excluded'}</button>)}
               </section>}
               {drafts.map((d, i) => {
+                const choice=reviewChoice.get(d.row.date)!;
+                if(crossView && choice.visible!==d.row)return null;
                 const r = d.row, pair=pairedSource(d)?.pair,
                   selectedReports = new Set(d.shares.map(s => s.source_shipment_id)),
                   readOnly = !canEdit || saving || !evidenceReady || !!r.lockReason || !!r.reviewElsewhere,
@@ -1296,7 +1358,7 @@ export function WorkedIdReview({
                     className={styles.dayCard}
                     open={drafts.length === 1 ? true : undefined}
                   >
-                    <summary>
+                    <summary className={crossView?styles.stationDay:undefined}>
                       <label
                         className={styles.check}
                         onClick={(e) => e.stopPropagation()}
@@ -1308,7 +1370,7 @@ export function WorkedIdReview({
                             saving ||
                             !!r.reviewElsewhere ||
                             !!r.lockReason ||
-                            (crossView && (!r.hasPaySetup || !r.crossStationPending && !r.version)) || (!canEdit && !r.training?.canApprove)
+                            (crossView && (!choice.chosen || !evidenceReady || !r.hasPaySetup || !r.crossStationPending && !r.version)) || (!canEdit && !r.training?.canApprove)
                           }
                           onChange={(e) =>
                             crossView ? setDrafts(drafts.map((entry,index)=> index===i ? {...entry,enabled:e.target.checked} :
@@ -1316,16 +1378,20 @@ export function WorkedIdReview({
                           }
                         />
                         <strong>
-                          {r.date} · {r.stationCode}{crossView && fixedLabels(r) ? " · "+fixedLabels(r) : ""}
+                          {r.date}{!crossView && " · "+r.stationCode}
                         </strong>
                       </label>
-                      <span>
-                        {crossView ? <>Punch · {r.punchSites?.join(", ") || "—"} · Deliveries · {r.reportSites?.join(", ") || "—"}</> : <>{r.punches} punches ·{" "}
-                        {r.hasStationDeliveryData
-                          ? `${r.ownDeliveries} own-ID deliveries`
-                          : "report missing"}</>}{" "}
-                        · {status(r)}
-                      </span>
+                      {crossView ? <>
+                        <span>Punch · {r.punchSites?.join(", ") || "None"}<br/>Deliveries · {r.reportSites?.join(", ") || "None shown"}</span>
+                        <select aria-label={"Pay station for "+r.date} disabled={!canEdit||!evidenceReady||saving||workerEditing||choice.sites.length===1||!!r.version}
+                          onClick={e=>e.stopPropagation()} value={choice.chosen?.stationId||""}
+                          onChange={e=>chooseSite(r.date,e.target.value)}>
+                          <option value="" disabled>Choose pay station</option>
+                          {choice.sites.map(site=><option key={site.stationId} value={site.stationId}>Pay at {site.stationCode}</option>)}
+                        </select>
+                        <span>{d.enabled ? (d.reason.trim().length>=3&&d.decision?"Selected · "+d.decision.replaceAll("_"," "):d.decision?"Add review note":"Choose decision") : workedIdStationHint(r)} ▾</span>
+                      </> : <span>{r.punches} punches ·{" "}
+                        {r.hasStationDeliveryData ? r.ownDeliveries+" own-ID deliveries" : "report missing"} · {status(r)}</span>}
                     </summary>
                     <div className={styles.dayBody}>
                       {r.lockReason && (
@@ -1335,6 +1401,8 @@ export function WorkedIdReview({
                             : "View only. Resolve the lock before changing this day."}
                         </p>
                       )}
+                      {crossView && choice.chosen && <p className={styles.scope}>Pay station · {r.stationCode} · {fixedLabels(r)}. {workedIdStationHint(r)}.</p>}
+                      {crossView && !choice.chosen && <p className={styles.warning}>Choose a pay station above before selecting this date.</p>}
                       {!!workedIdChecks(r).length && <p className={styles.warning}>
                         {workedIdChecks(r).join(" · ")}. Verify the date and evidence before changing pay.
                       </p>}
@@ -1365,7 +1433,7 @@ export function WorkedIdReview({
                         <div>
                           <small>Own mapped ID / deliveries</small>
                           <strong>
-                            {r.hasStationDeliveryData
+                            {crossView ? r.reportSites?.join(" / ") || "No deliveries shown" : r.hasStationDeliveryData
                               ? `${r.ownDeliveries} recorded`
                               : "Report unavailable"}
                           </strong>
@@ -1857,7 +1925,7 @@ export function WorkedIdReview({
                           maxLength={1800}
                           value={d.reason}
                           disabled={
-                            saving || (crossView && (!r.hasPaySetup || !r.crossStationPending && !r.version)) || (!canEdit && !r.training?.canApprove)
+                            saving || (crossView && (!choice.chosen || !evidenceReady || !r.hasPaySetup || !r.crossStationPending && !r.version)) || (!canEdit && !r.training?.canApprove)
                           }
                           onChange={(e) => patch(i, { reason: e.target.value })}
                           placeholder="Record what was confirmed with the station team."
@@ -1918,6 +1986,7 @@ export function WorkedIdReview({
               <span>
                 {dailyUsage && validatedSignature === JSON.stringify(selected)
                   ? `Validated · ${selected.length} days · ${affectedCount} associates affected. Both payouts recalculate using their own terms.`
+                  : crossView ? (selected.length?selectionSummary+" · "+selected.length+" dates selected":"Select verified dates to continue")
                   : `${selected.length} days selected · Each day is checked before saving`}
               </span>
               <button

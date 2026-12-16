@@ -66,15 +66,15 @@ export function workedIdAllocationState(own: any[], assigned: Map<string, number
 // Indicators are prompts to review evidence, never a payout decision.
 export function workedIdChecks(r:any) {
   const checks:string[] = [];
-  if (r.crossStationPunch) checks.push(r.unlocatedPunch ? "Verify punch location" : "Punch outside the fixed-pay station");
-  if (r.crossStationReport) checks.push("Mapped ID used at another station");
+  if (r.crossStationPunch && !r.multipleFixedStations) checks.push(r.unlocatedPunch ? "Verify punch location" : "Punch and pay station differ");
+  if (r.crossStationReport && !r.multipleFixedStations) checks.push("Delivery report and pay station differ");
   if (r.nilReports?.length) checks.push("Nill Map overlaps a dated ID");
   if (r.unlocatedPunch) checks.push("Punch location missing");
   if ((r.decision === "not_worked" || r.ownerExcluded) && (r.punches || r.linkedPunchStations?.length))
     checks.push("Absence with a biometric punch");
   if (workedIdAdhocProcessed(r) && ["worked","confirmed_work"].includes(r.decision))
     checks.push("Ad hoc payment and confirmed work");
-  if (r.linkedPayConflict || r.multipleFixedStations) checks.push("Multiple fixed-pay stations · choose one for this date");
+  if (r.linkedPayConflict || r.multipleFixedStations) checks.push("Overlapping fixed pay · verify one station per date");
   else if (r.crossStationReview && !r.crossStationPunch && !r.crossStationReport) checks.push("Check the other fixed-pay mapping");
   return checks;
 }
@@ -86,12 +86,48 @@ export function workedIdStationQueue(r:any, crossView:boolean) {
 export function workedIdDayCount(rows:any[]) {
   return new Set(rows.map(r=>r.workerId+'|'+r.date)).size;
 }
-export function workedIdMatchingDates(drafts:any[],stationId:string) {
+// Mapping candidates describe pay options. They do not multiply work evidence.
+export function workedIdReviewDays(rows:any[]) {
+  const grouped = new Map<string,any[]>();
+  for(const row of rows){
+    const key=row.workerId+"|"+row.date;
+    if(!grouped.has(key))grouped.set(key,[]);
+    grouped.get(key)!.push(row);
+  }
+  return [...grouped.values()];
+}
+
+export function workedIdStationMatch(r:any) {
+  return r.punchSites?.length===1 && r.punchSites[0]===r.stationCode &&
+    r.reportSites?.length===1 && r.workReports?.length===1 &&
+    r.workReports[0].stationId===r.stationId && r.workReports[0].deliveries>0 &&
+    r.workReports[0].deliveries===r.ownDeliveries && !r.unlocatedPunch;
+}
+
+export function workedIdStationHint(r:any) {
+  if (r.lockReason) return "Locked · view details";
+  if (!r.crossStationPending) return "View decision";
+  if (r.nilReports?.length) return "Resolve Nill Map";
+  if (r.bulkPeriods?.length) return "Verify imported attendance";
+  if (r.training) return "Check training approval";
+  if (r.version || r.shares?.length) return "Check existing review";
+  if (!r.punchSites?.length || r.unlocatedPunch) return "Verify attendance";
+  if (!r.reportSites?.length) return "Check work or missing report";
+  if (r.punchSites.length>1 || r.reportSites.length>1) return "Verify split or transfer";
+  if (!workedIdStationMatch(r)) return "Verify who worked and where";
+  return "Punch and deliveries match";
+}
+
+export function workedIdMatchingDates(drafts:any[],stationId?:string) {
+  const occupied=new Set(drafts.filter(d=>d.enabled||d.shares.length||d.reason?.trim()||d.decision).map(d=>d.row.workerId+"|"+d.row.date));
   return drafts.map(d=>{
     const r=d.row;
-    const enabled=r.crossStationPending && r.stationId===stationId && !r.lockReason &&
-      !r.reviewElsewhere && !r.unlocatedPunch && !r.nilReports?.length && !d.shares.length &&
-      !r.bulkPeriods?.length && !r.training && r.hasFixedPay && !r.version;
-    return {...d,enabled:Boolean(enabled),decision:enabled ? (r.ownDeliveries>0?'confirmed_work':'other_present') : d.decision};
+    const key=r.workerId+"|"+r.date;
+    if (occupied.has(key) || (stationId && r.stationId!==stationId) ||
+      !r.crossStationPending || !r.hasFixedPay || r.lockReason || r.reviewElsewhere ||
+      r.nilReports?.length || r.bulkPeriods?.length || r.training || r.version ||
+      !workedIdStationMatch(r)) return d;
+    occupied.add(key);
+    return {...d,enabled:true,decision:"confirmed_work"};
   });
 }
