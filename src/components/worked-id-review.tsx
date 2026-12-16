@@ -1,6 +1,7 @@
 "use client";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { facetRows } from "@/lib/dependent-filters";
+import { WorkedIdStationChange } from "./worked-id-station-change";
 import { DailyIdUsageTable } from "./daily-id-usage-table";
 import { SearchableSelect } from "./searchable-select";
 import { FleetMultiSelect } from "./fleet-multi-select";
@@ -45,6 +46,10 @@ type Draft = {
   confirmPair?: boolean;
   attendanceChoices?: Record<string, string>;
 };
+function fixedLabels(row:any) {
+  return [...new Set<string>((row.fixedTerms||[]).map((t:any)=>t.name+(typeof t.rate==="number"?
+    " · "+money(t.rate)+(t.code.endsWith("MONTH")?"/month":"/day"):"")))].join(" + ");
+}
 const money = (n: number) =>
   new Intl.NumberFormat("en-IN", {
     style: "currency",
@@ -173,6 +178,12 @@ export function WorkedIdReview({
     void load();
     return ()=>{request.current++;listAbort.current?.abort();};
   }, [month, allIds, gapView]);
+  useEffect(()=>{
+    if (!crossView || drafts.length || saving || importEditing) return;
+    const refresh=()=>{if(document.visibilityState==="visible")void load();};
+    window.addEventListener("focus",refresh);
+    return ()=>window.removeEventListener("focus",refresh);
+  },[crossView,month,allIds,drafts.length,saving,importEditing]);
   const currentLocations = new Map(
     locations.map((location) => [location.id, location]),
   );
@@ -374,7 +385,7 @@ export function WorkedIdReview({
     setError("");
     setBulkReason("");
     setBulkSourceId("");
-    setBulkDecision(deliveryReview ? "confirmed_work" : "worked");
+    setBulkDecision(crossView ? "" : deliveryReview ? "confirmed_work" : "worked");
     setPay(null);
     setPayError("");
     setEvidence([]);
@@ -393,7 +404,7 @@ export function WorkedIdReview({
           r.training && r.training.status !== "cancelled"
             ? `training_${r.training.status}`
             : pending(r)
-              ? r.crossStationReview && r.decision==="worked" ? "worked" : (deliveryReview || (r.crossStationReview && r.ownDeliveries>0) || (dailyUsage && r.reportDeliveries>0 && r.hasFixedPay)) ? "confirmed_work" : "worked"
+              ? crossView && !r.version ? "" : r.crossStationReview && r.decision==="worked" ? "worked" : (deliveryReview || (r.crossStationReview && r.ownDeliveries>0) || (dailyUsage && r.reportDeliveries>0 && r.hasFixedPay)) ? "confirmed_work" : "worked"
               : r.reason?.startsWith("Other - Mark Present: ") ? "other_present" : r.decision,
         reason: (r.reason || "").replace(/^Other - Mark Present: /, ""),
         shares: (r.shares || []).map((x: any) => ({
@@ -958,6 +969,7 @@ export function WorkedIdReview({
                           {[
                             ...new Set(g.rows.map((r: any) => r.stationCode)),
                           ].join(", ")}
+                          {crossView && <small className={styles.sub}>{[...new Set(g.rows.map(fixedLabels).filter(Boolean))].join(" · ")}</small>}
                         </td>
                         <td>
                           <span className={visibilityOnly ? styles.warning : styles.punch}>{crossView ? [...new Set(g.rows.flatMap((r:any)=>r.punchSites || []))].join(", ") || "No punch" : g.rows.every((r:any)=>r.punches===0) ? "No punch recorded" : g.rows.every((r:any)=>r.punches>0) ? "Punch recorded" : "Mixed attendance"}</span>
@@ -1011,10 +1023,10 @@ export function WorkedIdReview({
                           <strong className={styles.sub}>{r.name}</strong>
                           <small>{r.dropxId}</small>
                         </td>
-                        <td>{r.stationCode}</td>
+                        <td>{r.stationCode}{crossView && <small className={styles.sub}>{fixedLabels(r)}</small>}</td>
                         <td>
                           <span className={styles.punch}>
-                            {r.punches} biometric punches
+                            {crossView ? r.punchBreakdown?.join(" / ") || r.punchSites?.join(", ") || "No recorded punch" : r.punches+" biometric punches"}
                           </span>
                         </td>
                         <td>
@@ -1029,7 +1041,7 @@ export function WorkedIdReview({
                           </small>
                         </td>
                         <td>
-                          {!pending(r) ? status(r) : deliveryReview ? r.punches === 0 ? "Deliveries · no punch" : "Below 15 deliveries" : reasons[category(r)]}
+                          {!pending(r) ? status(r) : crossView ? workedIdChecks(r).join(" · ") : deliveryReview ? r.punches === 0 ? "Deliveries · no punch" : "Below 15 deliveries" : reasons[category(r)]}
                           {pending(r) && <small className={styles.sub}>{visibilityOnly ? "Visibility only" : status(r)}</small>}
                           {!visibilityOnly && r.updatedAt && <small className={styles.sub}>{updatedLabel(r)}</small>}
                           {!visibilityOnly && !pending(r) && r.payoutStatus && <small className={styles.sub}>{r.payoutStatus.label}</small>}
@@ -1081,7 +1093,7 @@ export function WorkedIdReview({
               <div>
                 <h2 id="worked-review-title">{current.name}</h2>
                 <p>
-                  {current.dropxId} · {current.role} · {drafts.length} days
+                  {current.dropxId} · {current.role} · {workedIdDayCount(drafts.map(d=>d.row))} days
                 </p>
               </div>
               <button
@@ -1102,6 +1114,14 @@ export function WorkedIdReview({
                 </p>
               )}
               {crossView && <section className={styles.bulk}>
+                <strong>Profile · {current.profileStation || "Verify station"} · Fixed pay</strong>
+                {Array.from(new Set(drafts.map(d=>d.row.stationCode+" · "+(fixedLabels(d.row)||"Check payment terms")))).map(label=>
+                  <div key={label}>{label}</div>)}
+                {drafts.some(d=>d.row.multipleFixedStations) ?
+                  <p className={styles.warning}>Overlapping fixed pay. Select one pay station per date. Resolve permanent overlaps in ID Mapping before moving the profile.</p> :
+                  canEdit && evidenceReady && drafts.some(d=>d.row.crossStationPending) &&
+                  <WorkedIdStationChange key={current.workerId+current.stationId} row={current} disabled={saving||!!selected.length||workerEditing}
+                    onBusy={setSaving} onSaved={message=>{setNotice(message);close();void load();}}/>}
                 <strong>Review by pay station</strong>
                 <p>Select the dates you verified, then enter one common note. A single-day ID loan or split can be edited separately. Selecting dates does not save changes.</p>
                 {Array.from(new Set<string>(drafts.map(d=>d.row.stationId))).map(stationId=>{
@@ -1133,6 +1153,7 @@ export function WorkedIdReview({
                         value={bulkDecision}
                         onChange={(e) => {setBulkDecision(e.target.value);setError("");}}
                       >
+                        {crossView && <option value="" disabled>Choose a decision</option>}
                         {!dailyUsage && !deliveryReview && <option value="other_present">Other - Mark Present</option>}
                         {(deliveryReview || crossView) && <option value="confirmed_work">Mapped associate worked — count attendance</option>}
                         <option value="worked">Worked using one or more other IDs</option>
@@ -1143,8 +1164,11 @@ export function WorkedIdReview({
                     </label>
                     <button
                       className="button secondary"
-                      disabled={!canEdit || saving || !evidenceReady}
+                      disabled={!canEdit || saving || !evidenceReady || !bulkDecision || !selected.length}
                       onClick={() => {
+                        if (crossView && bulkDecision==="confirmed_work" && selected.some(d=>!d.row.ownDeliveries)) {
+                          setError("Mapped work needs delivery evidence for every selected day. Verify other duties separately.");return;
+                        }
                         setError("");
                         setDrafts((ds) =>
                           ds.map((d) =>
@@ -1292,7 +1316,7 @@ export function WorkedIdReview({
                           }
                         />
                         <strong>
-                          {r.date} · {r.stationCode}
+                          {r.date} · {r.stationCode}{crossView && fixedLabels(r) ? " · "+fixedLabels(r) : ""}
                         </strong>
                       </label>
                       <span>
@@ -1320,9 +1344,10 @@ export function WorkedIdReview({
                       {!!r.nilReports?.length && <p className={styles.warning}>Nill Map · {r.nilReports.join(", ")}. Verify the dated mapping before assigning these deliveries.</p>}
                       <div className={styles.evidence}>
                         <div>
-                          <small>Biometric attendance</small>
-                          <strong>{r.punches} punches recorded</strong>
+                          <small>{crossView?"Biometric punches by station":"Biometric attendance"}</small>
+                          <strong>{crossView ? r.punchBreakdown?.join(" / ") || r.punchSites?.join(", ") || "No recorded punch" : r.punches+" punches recorded"}</strong>
                           <span>
+                            {crossView && !!r.punchTimes?.length && r.stationCode+" · "}
                             {(r.punchTimes || [])
                               .map((t: string) =>
                                 t
@@ -1351,6 +1376,7 @@ export function WorkedIdReview({
                           </span>
                         </div>
                         <div>
+                          {crossView && <><small>Fixed pay at {r.stationCode}</small><strong>{fixedLabels(r)||"Check payment terms"}</strong></>}
                           <small>Current calculated earning</small>
                           <strong>
                             {r.bulkPeriods?.some(
@@ -1367,11 +1393,11 @@ export function WorkedIdReview({
                                   ? "Unavailable"
                                   : pay === null
                                     ? "Loading…"
-                                    : "Unavailable"}
+                                    : r.crossStationPending ? "Pending review" : "Unavailable"}
                           </strong>
                           <span>
-                            {r.bulkPeriods?.length
-                              ? "Bulk attendance applies; see period details below"
+                            {r.crossStationPending && earning===null ? "Confirm one pay station before checking earnings." : r.bulkPeriods?.length
+                              ? "Bulk attendance applies. See period details below"
                               : "For this date, before deductions"}
                           </span>
                         </div>
@@ -1563,11 +1589,14 @@ export function WorkedIdReview({
                             d.decision,
                           ) && (
                             <option value={d.decision} disabled>
-                              {d.decision.replaceAll("_", " ")}
+                              {d.decision ? d.decision.replaceAll("_", " ") : "Choose a decision"}
                             </option>
                           )}
                         </select>
                       </label>
+                      {crossView && d.decision==="worked" && <p className={styles.scope}>Only the entered work moves to {r.name} at their rates. Count one day at {r.stationCode}. If the owner also worked, they keep the balance. Marking the owner absent removes their attendance pay for the entire date.</p>}
+                      {crossView && d.decision==="not_worked" && <p className={styles.warning}>Exclude {r.name} from attendance pay and own-ID earnings at every station on {r.date}. Verify any deliveries separately.</p>}
+                      {crossView && d.decision==="reopened" && <p className={styles.warning}>Undo the saved decision and its allocations. The original evidence will be checked again.</p>}
                       {d.decision==="not_worked" && r.reportDeliveries>0 && r.reportDeliveries!==r.dayDeliveries && (
                         <p className={styles.warning} role="alert">This marks the entire day absent. Only {r.reportDeliveries} of {r.dayDeliveries} deliveries were reported at {r.stationCode}. Verify work at the other locations first.</p>
                       )}

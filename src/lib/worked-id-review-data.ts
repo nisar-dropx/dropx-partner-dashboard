@@ -13,6 +13,7 @@ import {
   workedIdKey,
   workedIdDeliveryRoles,
   hasWorkedIdFixedSalary,
+  workedIdSalaryCodes,
 } from "./worked-id-review";
 import { workedIdTrainingRouting } from "./worked-id-training-routing";
 import { workedIdPayoutStatus } from "./worked-id-payout-status";
@@ -297,6 +298,7 @@ export async function loadWorkedIdReview(
   // Keep the physical event at its recorded location. Cross-site evidence
   // can explain a gap but must not manufacture another attendance record.
   const punchLocations = new Map<string,Set<string>>();
+  const punchCounts = new Map<string, Map<string,number>>();
   const allPunches = [...punches,...outside.punches];
   for (const punch of allPunches) {
     const worker = wm.get(punch.account_id || punch.field_executive_id || punch.contractor_id || punch.employee_id);
@@ -304,6 +306,11 @@ export async function loadWorkedIdReview(
     const key=workedIdKey(worker.id,punch.punch_date);
     if (!punchLocations.has(key)) punchLocations.set(key,new Set());
     punchLocations.get(key)!.add(punch.location_id || "");
+    if (selectedStations.has(punch.location_id)) {
+      if (!punchCounts.has(key)) punchCounts.set(key,new Map());
+      const counts=punchCounts.get(key)!;
+      counts.set(punch.location_id,(counts.get(punch.location_id)||0)+1);
+    }
   }
   const dayEvidence = [...punches];
   const savedDayKeys = new Set(reviews.map(r => workedIdHistoryKey(r.station_id, r.workforce_id, r.work_date)));
@@ -539,8 +546,8 @@ export async function loadWorkedIdReview(
     const check = stationCheckByDay.get(k);
     r.crossStationPunch = !!check?.other_punch;
     r.crossStationReport = !!check?.other_report;
-    r.crossStationReview = !!check;
-    r.crossStationPending = !!check && check.pending !== false;
+    r.crossStationReview = !!check && r.hasPaySetup;
+    r.crossStationPending = r.crossStationReview && check.pending !== false;
     r.crossStationDay = crossDays.has(dayKey);
     r.hasFixedPay = r.hasFixedPay ?? r.hasPaySetup;
     const reported = reportRows.get(workedIdHistoryKey(r.stationCode,w.id,r.date)) || [];
@@ -550,6 +557,12 @@ export async function loadWorkedIdReview(
       .map(id=>selectedStations.has(id) ? stationCodes.get(id) : "linked station");
     r.unlocatedPunch = locations?.has("") || false;
     if (check) {
+      r.providerIds=[...new Set(r.providerIds)];
+      r.punchBreakdown=[...(punchCounts.get(dayKey)||[])].map(([id,count])=>stationCodes.get(id)+" · "+count);
+      r.profileStation=selectedStations.has(w.location_id) ? stationCodes.get(w.location_id) : null;
+      r.fixedTerms=r.payPlans.flatMap((plan:any)=>plan.components.filter((c:any)=>
+        c.type==="amount" && workedIdSalaryCodes.includes(c.code) && Number(plan.values[c.code])>0
+      ).map((c:any)=>({name:plan.name,code:c.code,rate:Number(plan.values[c.code]),from:plan.from,to:plan.to})));
       r.punchSites = [...new Set([...(locations || [])].map(id=>!id ? "Unlocated" :
         selectedStations.has(id) ? stationCodes.get(id) : "Other station"))];
       r.workReports = selectedCodes.flatMap(code => {
@@ -583,6 +596,14 @@ export async function loadWorkedIdReview(
     );
     rows.set(k, r);
   }
+  const fixedSites=new Map<string,Set<string>>();
+  for(const r of rows.values()) if(r.crossStationReview && r.hasFixedPay){
+    const key=workedIdKey(r.workerId,r.date);
+    if(!fixedSites.has(key))fixedSites.set(key,new Set());
+    fixedSites.get(key)!.add(r.stationId);
+  }
+  for(const r of rows.values()) if(r.crossStationReview)
+    r.multipleFixedStations=(fixedSites.get(workedIdKey(r.workerId,r.date))?.size||0)>1;
   if (dailyUsage) {
     for (const r of rows.values()) {
       if (!r.hasFixedPay || !(r.punches || r.reportDeliveries)) continue;
@@ -1034,7 +1055,7 @@ export async function loadWorkedIdReview(
       .map((r) =>
         evidenceWorker || includeSources
           ? r
-          : { ...r, payPlans: undefined, punchTimes: undefined },
+          : { ...r, payPlans: undefined, punchTimes: undefined, fixedTerms:r.fixedTerms?.map(({name,code}:any)=>({name,code})) },
       ),
     sources,
   };

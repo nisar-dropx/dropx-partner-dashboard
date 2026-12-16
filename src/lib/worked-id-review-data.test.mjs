@@ -139,3 +139,23 @@ test('review-only day needs no local punch or local delivery import',async()=>{
  assert.equal(q.rows[0].punches,0);assert.equal(q.rows[0].ownDeliveries,0);
  assert.equal(history.workedIdPending(q.rows[0]),true);
 });
+
+test('cross-station rows show positive dated pay, deduplicate the provider and keep other punches separate',async()=>{
+ const stationChecks=['x','y'].map(station_id=>({worker:'w',station_id,day:date,other_punch:station_id==='x',other_report:false,pending:true}));
+ const punches=[{id:'p',account_id:'w',location_id:'y',punch_date:date,punch_time:date+'T04:00:00Z'}];
+ const {load}=setup({stationChecks,reviews:[],punches,shipments:[],additional:[{...mapping,id:'m2',station_id:'y'}]});
+ const detail=await load('punch',['x','y'],true);
+ assert.equal(detail.rows.length,2);
+ for(const row of detail.rows){
+  assert.equal(row.multipleFixedStations,true);
+  assert.equal(row.fixedTerms[0].rate,800);
+  assert.deepEqual(row.providerIds,['2001']);
+  assert.deepEqual(row.punchBreakdown,['Y · 1']);
+ }
+ assert.equal(history.workedIdDayCount(detail.rows),1);
+ const list=await load('punch',['x','y']);
+ assert.equal(list.rows[0].fixedTerms[0].name,'MG per day');
+ assert.equal(list.rows[0].fixedTerms[0].rate,undefined);
+ const none=setup({stationChecks,reviews:[],punches,shipments:[],mappingOverride:{payment_values:{MG_PER_DAY:0}}});
+ assert.equal((await none.load('punch',['x','y'])).rows.length,0);
+});

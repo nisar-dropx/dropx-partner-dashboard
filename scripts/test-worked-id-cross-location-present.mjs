@@ -19,6 +19,23 @@ export async function testCrossLocationPresent(db,{id,company,station,owner,acto
  assert.deepEqual(await checks(),[]);
  await db.query("update attendance_punches set location_id=$1 where account_id=$2 and punch_date=$3",[otherStation,worker,date]);
  assert.deepEqual(await checks(),[{station_id:station,worker,day:date,other_punch:true,other_report:false,pending:true}]);
+ // Old profile code on a punch must not override the physical device.
+ const device=id(4205);
+ await db.query('insert into biometric_devices(id,company_id,location_id) values($1,$2,$3)',[device,company,station]);
+ await db.query('update attendance_punches set device_id=$1 where account_id=$2 and punch_date=$3',[device,worker,date]);
+ assert.deepEqual(await checks(),[]);
+ const snapshot=async site=>(await db.query('select worked_id_read_snapshot($1,$2,$2,array[$3::uuid]) as r',[company,date,site])).rows[0].r.punches.filter(p=>p.account_id===worker);
+ assert.equal((await snapshot(station)).length,1);assert.equal((await snapshot(otherStation)).length,0);
+ await db.query('update biometric_devices set company_id=$1 where id=$2',[id(4206),device]);
+ assert.equal((await checks()).length,1);
+ await db.query('update attendance_punches set device_id=null where account_id=$1 and punch_date=$2',[worker,date]);
+ const competing=id(4207);
+ await db.query("insert into field_executive_provider_mappings select (jsonb_populate_record(null::field_executive_provider_mappings,to_jsonb(m)||jsonb_build_object('id',$1::uuid,'station_id',$2::uuid))).* from field_executive_provider_mappings m where workforce_id=$3 limit 1",[competing,otherStation,worker]);
+ const both=async()=> (await db.query('select worked_id_station_checks($1,$2,$2,$3) checks',[company,date,[station,otherStation]])).rows[0].checks.filter(c=>c.worker===worker);
+ assert.equal((await both()).length,2,'both pay stations are held until one is chosen');
+ await db.query("update field_executive_provider_mappings set payment_values='{}' where id=$1",[competing]);
+ assert.equal((await both()).length,1,'zero fixed payment is not a pay station choice');
+ await db.query("delete from field_executive_provider_mappings where id=$1",[competing]);
  const stationSave=days=>db.query('select save_worked_id_station_batch($1,$2,$3)',[company,actor,JSON.stringify(days)]);
  await assert.rejects(stationSave([entry('other_present',0),entry('other_present',0)]),/one pay station/);
  await stationSave([entry('other_present',0)]);

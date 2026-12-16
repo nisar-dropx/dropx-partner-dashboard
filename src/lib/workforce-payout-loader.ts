@@ -1,3 +1,5 @@
+import { biometricAttendanceStation } from "./linked-station-attendance";
+import { hasWorkedIdFixedSalary, workedIdDeliveryRoles } from "./worked-id-review";
 import { indexPayoutNilMaps } from "@/lib/workforce-payout-nil-map";
 import { cpsShipmentCount } from "@/lib/ops-pulse/cps";
 import { applyCountInclusions } from "@/lib/payout-count-inclusion";
@@ -465,7 +467,7 @@ export async function loadWorkforcePayoutRows(
     const jobs = attendanceIdentityGroups.flatMap((group) => chunkedValues(group.ids, 100)
       .map((ids) => ({ column: group.column, ids })));
     const results = await mapWithConcurrency(jobs, 4, async (job) => readAllRows(admin.from("workforce_payout_attendance_facts")
-          .select("id,workforce_id,employee_id,contractor_id,field_executive_id,location_id,station_code,punch_date,status,in_time,out_time,work_minutes")
+          .select("id,workforce_id,employee_id,contractor_id,field_executive_id,location_id,station_code,punch_date,status,in_time,out_time,work_minutes,punch_in_location_id,punch_count,work_mode,in_source,manual_in_request_id,manual_out_request_id")
           .eq("company_id", companyId)
           .in(job.column, job.ids)
           .gte("punch_date", workforcePaymentMonthStart(fromDate))
@@ -553,11 +555,25 @@ export async function loadWorkforcePayoutRows(
   const unlocatedAttendanceByWorkerDate = new Map<string, any>();
   const biometricByWorkerStationDate = new Map<string, any>();
   const unlocatedBiometricByWorkerDate = new Map<string, any>();
+  // Preserve per-packet production attribution. Only dated fixed/MG delivery
+  // attendance should follow the physical biometric site for this review.
+  const fixedDeliveryTerms=new Map<string,{effective_from:string;effective_to:string|null}[]>();
+  for (const term of [...mappings,...directAllocations] as any[]) {
+    const person=workerBySource.get(term.workforce_id||term.contractor_id||term.employee_id||term.field_executive_id);
+    if(!person || !workedIdDeliveryRoles.includes(workforceDesignationCode(person)))continue;
+    const components=Array.isArray(term.payment_components)?term.payment_components:componentsByMethod.get(term.payment_method_id)||[];
+    if(!hasWorkedIdFixedSalary(components,term.payment_values||{}))continue;
+    if(!fixedDeliveryTerms.has(person.id))fixedDeliveryTerms.set(person.id,[]);
+    fixedDeliveryTerms.get(person.id)!.push(term);
+  }
   for (const row of attendanceResult.data ?? []) {
     const sourceId = row.workforce_id || row.employee_id || row.contractor_id || row.field_executive_id;
     const canonicalWorkforceId = workerBySource.get(sourceId)?.id;
     if (!canonicalWorkforceId) continue;
-    const stationId = String(row.location_id ?? "").trim()
+    const fixedDay=fixedDeliveryTerms.get(canonicalWorkforceId)?.some(term=>
+      term.effective_from<=row.punch_date&&(!term.effective_to||term.effective_to>=row.punch_date));
+    const physical = biometricAttendanceStation(row,!!fixedDay);
+    const stationId = String(physical ?? "").trim()
       || stationIdByCode.get(normalizePayoutIdentity(row.station_code))
       || "";
     const target = stationId ? attendanceByWorkerStationDate : unlocatedAttendanceByWorkerDate;

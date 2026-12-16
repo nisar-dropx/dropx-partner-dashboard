@@ -15,3 +15,12 @@ export function stationAttendanceLinks(stations: any[]) {
   }
   return links;
 }
+
+// Reviewed attendance facts, manual regularizations and non-onsite work keep
+// their explicit payroll location. A physical punch is indexed in one place.
+export function biometricAttendanceStation(row:any,deliveryRole:boolean) {
+  if (!deliveryRole || !row.in_time || !(row.punch_count>0) || row.status==="A" ||
+      row.manual_in_request_id || row.manual_out_request_id ||
+      (row.in_source && row.in_source!=="biometric") || row.work_mode!=="onsite") return row.location_id;
+  return row.punch_in_location_id || row.location_id;
+}

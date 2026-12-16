@@ -1779,3 +1779,21 @@ No migration step rewrites raw punches, published payslips, paid requests or
 past allocations. Verify old overlaps with Ops and Finance before corrections.
 Run the worked-id-review test suite before release. Apply only the reviewed
 worked_id_source_integrity migration before deploying the dependent code.
+
+### Physical punch site and permanent station corrections
+
+For a dated fixed or minimum-guarantee delivery plan, check the captured
+biometric location first. Device and company must match. The registered code
+is fallback evidence. Preserve raw history and explicit payroll decisions.
+The review can show multiple eligible stations for one DA/date. Only one
+can receive attendance. A configured rate is distinct from daily earnings.
+Per-packet-only plans do not qualify for this queue.
+
+Use Change permanent station only for a current-month correction to one open
+provider mapping. The reviewer needs both Workforce and mapping edit access.
+The server rechecks the pending case, dates, profile, provider, locations,
+pay locks and Nill Maps before moving the existing terms. Conflicts and
+earlier periods need separate mapping review. An updated profile alone does
+not authorize changing prior pay. Refresh on return when no review is open.
+A saved mapping change queues publication refresh. Check any pending refresh
+before release. No data backfill is part of the migration.

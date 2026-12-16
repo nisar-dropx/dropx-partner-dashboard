@@ -20,7 +20,7 @@ export function workedIdRowVisible(r: any, daily: boolean, deliveryGap: boolean,
   const fixed = r.hasFixedPay ?? r.hasPaySetup;
   if (deliveryGap) return fixed && r.ownDeliveries > 0 && r.punches === 0;
   if (lowDelivery) return fixed && r.ownDeliveries > 0 && r.ownDeliveries < 15;
-  return Boolean(r.crossStationReview) || (fixed && r.ownDeliveries === 0);
+  return Boolean(fixed && (r.crossStationReview || r.ownDeliveries === 0));
 }
 
 /** Resolve once per associate/date, independent of which station/tab displays it. */
@@ -74,7 +74,8 @@ export function workedIdChecks(r:any) {
     checks.push("Absence with a biometric punch");
   if (workedIdAdhocProcessed(r) && ["worked","confirmed_work"].includes(r.decision))
     checks.push("Ad hoc payment and confirmed work");
-  if (r.linkedPayConflict) checks.push("Check fixed pay at both stations");
+  if (r.linkedPayConflict || r.multipleFixedStations) checks.push("Multiple fixed-pay stations · choose one for this date");
+  else if (r.crossStationReview && !r.crossStationPunch && !r.crossStationReport) checks.push("Check the other fixed-pay mapping");
   return checks;
 }
 
