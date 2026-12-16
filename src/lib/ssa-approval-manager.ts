@@ -1,5 +1,9 @@
 import "server-only";
 
+import { isHrHeadDesignation } from "@/lib/approval-designation-labels";
+import { resolveConnectApproverUserId } from "@/lib/connect-approver-identity";
+import { supabaseAdmin } from "@/lib/supabase-admin";
+import { loadActiveApprovalCovers } from "./approval-covers";
 import {
   isOperationsHeadPerson,
   peopleOperationalRoleFamily,
@@ -7,9 +11,6 @@ import {
   type LocationOperationalHierarchy,
   type OperationalHierarchyPerson
 } from "./people-operational-hierarchy-core";
-import { resolveConnectApproverUserId } from "@/lib/connect-approver-identity";
-import { supabaseAdmin } from "@/lib/supabase-admin";
-import { loadActiveApprovalCovers } from "./approval-covers";
 import { loadPeopleOperationalHierarchy } from "./people-operational-hierarchy";
 
 export class SsaApprovalRoutingError extends Error {
@@ -19,6 +20,20 @@ export class SsaApprovalRoutingError extends Error {
   }
 }
 
+type ResolvedApprover = {
+  personId: string;
+  name: string;
+  assignmentId: string;
+  supportCount: number;
+  userId: string;
+  isFallback: boolean;
+  approvalCode: string;
+  stepName: string;
+  fallbackReason: string | null;
+};
+
+type CoverMap = Awaited<ReturnType<typeof loadActiveApprovalCovers>>;
+
 function isStationSupportAssociate(designation: { code?: string | null; name?: string | null } | null | undefined) {
   const code = String(designation?.code ?? "").trim().toUpperCase().replace(/[\s-]+/g, "_");
   if (code === "SSA" || code === "PTSSA") return true;
@@ -26,28 +41,98 @@ function isStationSupportAssociate(designation: { code?: string | null; name?: s
   return name.includes("station support associate");
 }
 
-function pickStationCandidates(hierarchy?: LocationOperationalHierarchy) {
-  const clusterManagers = hierarchy?.clusterManagers ?? [];
-  const areaManagers = hierarchy?.areaOperationsManagers ?? [];
-  const heads = stationOperationsHeads(hierarchy);
-  return { clusterManagers, areaManagers, heads };
-}
-
 function uniquePeople(candidates: OperationalHierarchyPerson[]) {
   return [...new Map(candidates.map((candidate) => [candidate.personId, candidate])).values()];
 }
 
-/** SSA / PTSSA requests use the station's CLM, then AOM, then its mapped operations head.
- * This changes request ownership, never the person's organisational reporting line.
- * A mapped manager without a login is a configuration error, not permission to
- * fall back to a TL or an unrelated manager.
+function pickStationTiers(hierarchy?: LocationOperationalHierarchy) {
+  const clusterManagers = hierarchy?.clusterManagers ?? [];
+  const areaManagers = hierarchy?.areaOperationsManagers ?? [];
+  const heads = stationOperationsHeads(hierarchy);
+  const headFallback = uniquePeople(
+    (hierarchy?.reportingAuthorities ?? []).filter((person) => isOperationsHeadPerson(person))
+  );
+  return { clusterManagers, areaManagers, heads, headFallback };
+}
+
+function familyOf(person: OperationalHierarchyPerson) {
+  return peopleOperationalRoleFamily({
+    id: person.assignmentId,
+    personId: person.personId,
+    displayName: person.name,
+    locationId: null,
+    designationCode: person.designationCode,
+    designationName: person.role,
+    positionTitle: person.role
+  });
+}
+
+/** Prefer a usable candidate: never the requester, honour covers, require an active login. */
+async function firstUsableApprover(
+  companyId: string,
+  candidates: OperationalHierarchyPerson[],
+  requesterPersonId: string,
+  covers: CoverMap
+) {
+  for (const candidate of uniquePeople(candidates)) {
+    if (candidate.personId === requesterPersonId) continue;
+    const cover = covers.get(candidate.personId);
+    const acting = cover
+      ? {
+          personId: cover.personId,
+          name: cover.name,
+          assignmentId: candidate.assignmentId,
+          supportCount: candidate.supportCount,
+          designationCode: candidate.designationCode,
+          role: candidate.role,
+          minDepth: candidate.minDepth
+        }
+      : candidate;
+    if (acting.personId === requesterPersonId) continue;
+    const userId = await resolveConnectApproverUserId(companyId, acting.personId);
+    if (!userId) continue;
+    return {
+      manager: candidate,
+      acting: {
+        personId: acting.personId,
+        name: acting.name,
+        assignmentId: acting.assignmentId,
+        supportCount: acting.supportCount
+      },
+      userId,
+      coverName: cover ? candidate.name : null
+    };
+  }
+  return null;
+}
+
+function finishApprover(
+  usable: NonNullable<Awaited<ReturnType<typeof firstUsableApprover>>>,
+  meta: { approvalCode: string; stepName: string; isFallback: boolean; fallbackReason: string | null }
+): ResolvedApprover {
+  return {
+    ...usable.acting,
+    userId: usable.userId,
+    isFallback: meta.isFallback,
+    approvalCode: meta.approvalCode,
+    stepName: meta.stepName,
+    fallbackReason: usable.coverName
+      ? `Acting cover for ${usable.coverName}`
+      : meta.fallbackReason
+  };
+}
+
+/**
+ * SSA / PTSSA requests use the station's CLM, then AOM, then Head of Operations,
+ * then the requester's own reporting line. Self-approval is never assigned. When
+ * every operational seat fails, fall back to the company HR Head.
  */
 export async function resolveSsaApprovalManager(input: {
   companyId: string;
   workerType: "employee" | "contractor";
   workerId: string;
   asOf?: string;
-}) {
+}): Promise<ResolvedApprover | null> {
   if (!supabaseAdmin) throw new Error("Database configuration is missing.");
   const day = input.asOf ?? new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" }).format(new Date());
   const engagement = await supabaseAdmin.from("hr_engagements").select("id,person_id")
@@ -85,138 +170,181 @@ export async function resolveSsaApprovalManager(input: {
   });
   if (result.error) throw new SsaApprovalRoutingError(result.error);
 
-  let selected = pickStationCandidates(result.byLocation.get(stationId));
+  const covers = await loadActiveApprovalCovers(input.companyId);
+  const requesterPersonId = engagement.data.person_id;
+
+  let tiers = pickStationTiers(result.byLocation.get(stationId));
   let usedParent = false;
-  if (!selected.clusterManagers.length && !selected.areaManagers.length && !selected.heads.length && stationIds[1]) {
-    selected = pickStationCandidates(result.byLocation.get(stationIds[1]));
-    usedParent = Boolean(selected.clusterManagers.length || selected.areaManagers.length || selected.heads.length);
+  if (!tiers.clusterManagers.length && !tiers.areaManagers.length && !tiers.heads.length && stationIds[1]) {
+    const parentTiers = pickStationTiers(result.byLocation.get(stationIds[1]));
+    if (parentTiers.clusterManagers.length || parentTiers.areaManagers.length || parentTiers.heads.length) {
+      tiers = parentTiers;
+      usedParent = true;
+    }
   }
 
-  let candidates = selected.clusterManagers.length
-    ? selected.clusterManagers
-    : selected.areaManagers.length
-      ? selected.areaManagers
-      : selected.heads;
-  let unique = uniquePeople(candidates);
-  let manager = unique[0];
-  let resolvedViaPersonalLine = false;
+  const tryTier = async (
+    candidates: OperationalHierarchyPerson[],
+    meta: { approvalCode: string; stepName: string; isFallback: boolean; fallbackReason: string | null }
+  ) => {
+    const usable = await firstUsableApprover(input.companyId, candidates, requesterPersonId, covers);
+    return usable ? finishApprover(usable, meta) : null;
+  };
 
-  if (unique.length > 1) {
-    // Several managers cover this station. The requester's own reporting line names
-    // theirs; otherwise the manager most of the station reports to owns the request.
-    // Only a genuine tie is left for People to settle — unless a unique Head of
-    // Operations can take the seat when CLMs are evenly split.
-    const own = await firstManagerInReportingLine(
-      input.companyId,
-      assignment.data.id,
-      day,
-      unique.map((candidate) => candidate.assignmentId)
-    );
-    const ownManager = own ? unique.find((candidate) => candidate.assignmentId === own) : undefined;
-    if (ownManager) manager = ownManager;
-    else if (unique[0].supportCount === unique[1].supportCount) {
-      // Ambiguous peer CLMs/AOMs normally need People to settle. When the station
-      // already has a single Head of Operations in its chain (common after a CLM
-      // offboarding remaps to HLM), prefer that unique head instead of blocking.
-      const hierarchy = result.byLocation.get(usedParent ? stationIds[1] : stationId);
-      const headFallback = uniquePeople(
-        (hierarchy?.reportingAuthorities ?? []).filter((person) => isOperationsHeadPerson(person))
+  // 1) Unique / disambiguated Cluster Managers
+  if (tiers.clusterManagers.length) {
+    const unique = uniquePeople(tiers.clusterManagers);
+    let chosen = unique;
+    if (unique.length > 1) {
+      const own = await firstManagerInReportingLine(
+        input.companyId,
+        assignment.data.id,
+        day,
+        unique.map((candidate) => candidate.assignmentId)
       );
-      if (headFallback.length === 1) {
-        candidates = headFallback;
-        unique = headFallback;
-        manager = headFallback[0];
-        selected = { clusterManagers: [], areaManagers: [], heads: headFallback };
+      const ownManager = own ? unique.find((candidate) => candidate.assignmentId === own) : undefined;
+      if (ownManager) chosen = [ownManager];
+      else if (unique[0].supportCount === unique[1].supportCount) {
+        // Ambiguous peer CLMs: try HLM on the station chain, else keep trying lower tiers / HR.
+        chosen = [];
       } else {
-        throw new SsaApprovalRoutingError("More than one request approver is mapped to this station. Ask People to confirm its Cluster Manager or AOM.");
+        chosen = [unique[0]];
       }
     }
-  }
-
-  if (!manager) {
-    // Station / mother-station map empty: use the first CLM, AOM or Head of
-    // Operations on this person's own solid-line reporting chain.
-    const personal = await firstOperationalManagerInReportingLine(input.companyId, assignment.data.id, day);
-    if (personal) {
-      manager = personal;
-      resolvedViaPersonalLine = true;
-      selected = {
-        clusterManagers: peopleOperationalRoleFamily({
-          id: personal.assignmentId,
-          personId: personal.personId,
-          displayName: personal.name,
-          locationId: null,
-          designationCode: personal.designationCode,
-          designationName: personal.role,
-          positionTitle: personal.role
-        }) === "cluster_manager" ? [personal] : [],
-        areaManagers: peopleOperationalRoleFamily({
-          id: personal.assignmentId,
-          personId: personal.personId,
-          displayName: personal.name,
-          locationId: null,
-          designationCode: personal.designationCode,
-          designationName: personal.role,
-          positionTitle: personal.role
-        }) === "aom" ? [personal] : [],
-        heads: isOperationsHeadPerson(personal) ? [personal] : []
-      };
+    if (chosen.length) {
+      const resolved = await tryTier(chosen, {
+        approvalCode: "CLM",
+        stepName: "Cluster Manager approval",
+        isFallback: false,
+        fallbackReason: usedParent
+          ? "Mother station manager used because this sub-station has no mapped CLM, AOM or Head of Operations"
+          : null
+      });
+      if (resolved) return resolved;
+    }
+    if (!chosen.length && tiers.headFallback.length === 1) {
+      const resolved = await tryTier(tiers.headFallback, {
+        approvalCode: tiers.headFallback[0].designationCode || "HLM",
+        stepName: "Head of Operations approval",
+        isFallback: true,
+        fallbackReason: "Ambiguous Cluster Managers; used the station’s Head of Operations"
+      });
+      if (resolved) return resolved;
     }
   }
 
-  if (selected.heads.length > 1 && !selected.clusterManagers.length && !selected.areaManagers.length && !resolvedViaPersonalLine) {
-    throw new SsaApprovalRoutingError("Multiple Heads of Operations are mapped to this station. Ask People to confirm the approver.");
-  }
-
-  if (!manager || manager.personId === engagement.data.person_id) {
-    throw new SsaApprovalRoutingError("Map a Cluster Manager or Area Operations Manager, or confirm the station’s Head of Operations in People before submitting.");
-  }
-  const covers = await loadActiveApprovalCovers(input.companyId);
-  const cover = covers.get(manager.personId);
-  const acting = cover
-    ? { personId: cover.personId, name: cover.name, assignmentId: manager.assignmentId, supportCount: manager.supportCount }
-    : manager;
-  if (acting.personId === engagement.data.person_id) {
-    throw new SsaApprovalRoutingError("Map a Cluster Manager or Area Operations Manager, or confirm the station’s Head of Operations in People before submitting.");
-  }
-  const userId = await resolveConnectApproverUserId(input.companyId, acting.personId);
-  if (!userId) throw new SsaApprovalRoutingError(`${acting.name} does not have an active One/People approval login. Ask People to complete the manager's access.`);
-
-  const usingHead = Boolean(selected.heads.length && !selected.clusterManagers.length && !selected.areaManagers.length)
-    || (resolvedViaPersonalLine && isOperationsHeadPerson(manager));
-  const usingCluster = selected.clusterManagers.length > 0
-    || (resolvedViaPersonalLine && peopleOperationalRoleFamily({
-      id: manager.assignmentId,
-      personId: manager.personId,
-      displayName: manager.name,
-      locationId: null,
-      designationCode: manager.designationCode,
-      designationName: manager.role,
-      positionTitle: manager.role
-    }) === "cluster_manager");
-
-  return {
-    ...acting,
-    userId,
-    isFallback: !usingCluster,
-    approvalCode: usingHead ? (manager.designationCode || "HLM") : usingCluster ? "CLM" : "AOM",
-    stepName: usingHead
-      ? "Head of Operations approval"
-      : usingCluster
-        ? "Cluster Manager approval"
-        : "Area Operations Manager approval",
-    fallbackReason: cover
-      ? `Acting cover for ${manager.name}`
-      : usedParent
+  // 2) Area Operations Managers
+  if (tiers.areaManagers.length) {
+    const resolved = await tryTier(tiers.areaManagers, {
+      approvalCode: "AOM",
+      stepName: "Area Operations Manager approval",
+      isFallback: true,
+      fallbackReason: usedParent
         ? "Mother station manager used because this sub-station has no mapped CLM, AOM or Head of Operations"
-        : resolvedViaPersonalLine
-          ? "Station map empty; used the requester’s People reporting line"
-          : usingHead
-            ? "Station reports to Head of Operations without a Cluster Manager or AOM"
-            : usingCluster
-              ? null
-              : "No Cluster Manager mapped to this station"
-  };
+        : "No Cluster Manager mapped to this station"
+    });
+    if (resolved) return resolved;
+  }
+
+  // 3) Mapped Head of Operations / Last Mile
+  if (tiers.heads.length === 1 || (tiers.heads.length > 1 && uniquePeople(tiers.heads).length === 1)) {
+    const resolved = await tryTier(tiers.heads, {
+      approvalCode: tiers.heads[0].designationCode || "HLM",
+      stepName: "Head of Operations approval",
+      isFallback: true,
+      fallbackReason: usedParent
+        ? "Mother station manager used because this sub-station has no mapped CLM, AOM or Head of Operations"
+        : "Station reports to Head of Operations without a Cluster Manager or AOM"
+    });
+    if (resolved) return resolved;
+  }
+
+  // 4) Requester's own solid-line reporting chain (CLM / AOM / HLM only)
+  const personal = await firstOperationalManagerInReportingLine(input.companyId, assignment.data.id, day, requesterPersonId);
+  if (personal) {
+    const family = familyOf(personal);
+    const usingHead = isOperationsHeadPerson(personal);
+    const resolved = await tryTier([personal], {
+      approvalCode: usingHead ? (personal.designationCode || "HLM") : family === "cluster_manager" ? "CLM" : "AOM",
+      stepName: usingHead
+        ? "Head of Operations approval"
+        : family === "cluster_manager"
+          ? "Cluster Manager approval"
+          : "Area Operations Manager approval",
+      isFallback: family !== "cluster_manager",
+      fallbackReason: "Station map empty; used the requester’s People reporting line"
+    });
+    if (resolved) return resolved;
+  }
+
+  // 5) Final safety net — company HR Head. Never self-approve.
+  const hr = await resolveCompanyHrHeadApprover(input.companyId, day, requesterPersonId, covers);
+  if (hr) return hr;
+
+  throw new SsaApprovalRoutingError(
+    "No Cluster Manager, Area Operations Manager, Head of Operations or HR Head with an active approval login is available for this station. Ask People to complete the approval route."
+  );
+}
+
+async function resolveCompanyHrHeadApprover(
+  companyId: string,
+  day: string,
+  requesterPersonId: string,
+  covers: CoverMap
+): Promise<ResolvedApprover | null> {
+  if (!supabaseAdmin) return null;
+  const designations = await supabaseAdmin.from("designations").select("id,code,name")
+    .eq("company_id", companyId).eq("is_active", true);
+  if (designations.error) throw new Error(designations.error.message);
+  const hrDesignationIds = (designations.data ?? [])
+    .filter((row) => isHrHeadDesignation({ name: String(row.name ?? ""), code: row.code }))
+    .map((row) => row.id);
+  if (!hrDesignationIds.length) return null;
+
+  const assignments = await supabaseAdmin.from("hr_work_assignments")
+    .select("id,engagement_id,designation_id,position_title")
+    .eq("company_id", companyId).eq("is_primary", true).in("designation_id", hrDesignationIds)
+    .lte("effective_from", day).or(`effective_to.is.null,effective_to.gte.${day}`)
+    .limit(200);
+  if (assignments.error) throw new Error(assignments.error.message);
+
+  const candidates: OperationalHierarchyPerson[] = [];
+  for (const row of assignments.data ?? []) {
+    const engagement = await supabaseAdmin.from("hr_engagements").select("person_id,status,start_date,end_date")
+      .eq("company_id", companyId).eq("id", row.engagement_id).maybeSingle();
+    if (engagement.error) throw new Error(engagement.error.message);
+    if (
+      !engagement.data
+      || engagement.data.status !== "active"
+      || engagement.data.start_date > day
+      || (engagement.data.end_date && engagement.data.end_date < day)
+      || engagement.data.person_id === requesterPersonId
+    ) continue;
+    const person = await supabaseAdmin.from("hr_people").select("display_name,status")
+      .eq("company_id", companyId).eq("id", engagement.data.person_id).maybeSingle();
+    if (person.error) throw new Error(person.error.message);
+    if (!person.data || person.data.status !== "active") continue;
+    const designation = (designations.data ?? []).find((item) => item.id === row.designation_id);
+    candidates.push({
+      assignmentId: row.id,
+      personId: engagement.data.person_id,
+      name: person.data.display_name,
+      role: String(designation?.name || row.position_title || designation?.code || "HR Head").trim(),
+      designationCode: designation?.code ?? null,
+      supportCount: 1,
+      minDepth: 0
+    });
+  }
+
+  candidates.sort((left, right) => left.name.localeCompare(right.name) || left.personId.localeCompare(right.personId));
+  const usable = await firstUsableApprover(companyId, candidates, requesterPersonId, covers);
+  if (!usable) return null;
+  return finishApprover(usable, {
+    approvalCode: usable.manager.designationCode || "HRM",
+    stepName: "HR approval",
+    isFallback: true,
+    fallbackReason: "No station Cluster Manager, AOM or Head of Operations was available; routed to HR"
+  });
 }
 
 async function firstManagerInReportingLine(companyId: string, assignmentId: string, day: string, candidateAssignmentIds: string[]) {
@@ -241,13 +369,14 @@ async function firstManagerInReportingLine(companyId: string, assignmentId: stri
 async function firstOperationalManagerInReportingLine(
   companyId: string,
   assignmentId: string,
-  day: string
+  day: string,
+  requesterPersonId: string
 ): Promise<OperationalHierarchyPerson | null> {
   const seen = new Set<string>();
   let current: string | null = assignmentId;
   for (let depth = 0; current && depth < 16 && !seen.has(current); depth += 1) {
     seen.add(current);
-    const relationship = await supabaseAdmin!
+    const relationship: { data: { manager_assignment_id: string | null } | null; error: { message: string } | null } = await supabaseAdmin!
       .from("hr_reporting_relationships").select("manager_assignment_id")
       .eq("company_id", companyId).eq("subject_assignment_id", current)
       .eq("relationship_type", "solid_line").eq("is_primary", true)
@@ -277,6 +406,7 @@ async function firstOperationalManagerInReportingLine(
       || managerEngagement.data.status !== "active"
       || managerEngagement.data.start_date > day
       || (managerEngagement.data.end_date && managerEngagement.data.end_date < day)
+      || managerEngagement.data.person_id === requesterPersonId
     ) continue;
 
     const [person, designation] = await Promise.all([
@@ -285,7 +415,7 @@ async function firstOperationalManagerInReportingLine(
       managerAssignment.data.designation_id
         ? supabaseAdmin!.from("designations").select("code,name")
           .eq("company_id", companyId).eq("id", managerAssignment.data.designation_id).maybeSingle()
-        : Promise.resolve({ data: null, error: null })
+        : Promise.resolve({ data: null as { code: string | null; name: string | null } | null, error: null })
     ]);
     if (person.error) throw new Error(person.error.message);
     if (designation.error) throw new Error(designation.error.message);

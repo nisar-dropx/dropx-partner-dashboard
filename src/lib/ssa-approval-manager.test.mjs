@@ -77,25 +77,33 @@ for(const file of ['src/lib/approval-workflow-routing.ts','apps/connect/src/lib/
     const f=fixture({ssa:false});const result=await f.load(file).resolveConfiguredApprovalWorkflow({...f.input,workflowCode:'leave_request'});
     assert.deepEqual(result.steps.map(s=>s.approver_person_id),['tl','cm']);assert.equal(result.managerPolicy,undefined);
   });
-  test(`${file}: no manager cannot silently skip to Finance or TL`,async()=>{
+  test(`${file}: no manager falls back to HR Head, never TL or Finance`,async()=>{
     const f=fixture({cm:false});f.state.tables.hr_engagements.find(e=>e.person_id==='aom').status='inactive';
-    await assert.rejects(f.load(file).resolveConfiguredApprovalWorkflow({...f.input,workflowCode:'leave_request',allowMissingApprovers:true}),/Map a Cluster Manager or Area Operations Manager/);
+    const result=await f.load(file).resolveConfiguredApprovalWorkflow({...f.input,workflowCode:'leave_request',allowMissingApprovers:true});
+    assert.deepEqual(result.steps.map(s=>s.approver_person_id),['hr']);
+    assert.equal(result.steps[0].step_name,'HR approval');
   });
 }
 test('station mapping wins even if this SSA has an incomplete individual reporting line',async()=>{
   const f=fixture();f.state.tables.hr_reporting_relationships=f.state.tables.hr_reporting_relationships.filter(r=>r.subject_assignment_id!=='a-worker');
   assert.equal((await f.manager()).personId,'cm');
 });
-test('missing CM login blocks instead of silently substituting TL/AOM',async()=>{
-  const f=fixture();f.state.logins.delete('cm');await assert.rejects(f.manager(),/approval login/);
+test('missing CM login uses AOM, never TL',async()=>{
+  const f=fixture();f.state.logins.delete('cm');
+  assert.equal((await f.manager()).personId,'aom');
 });
-test('station, company and effective date boundaries prevent unrelated approvers',async()=>{
+test('station, company and effective date boundaries fall back to HR when ops seats fail',async()=>{
   for(const edit of [
     f=>{f.state.tables.hr_work_assignments.find(a=>a.id==='a-worker').location_id='other-station';f.state.tables.hr_reporting_relationships=f.state.tables.hr_reporting_relationships.filter(r=>r.subject_assignment_id!=='a-worker')},
     f=>{f.state.tables.hr_people.find(p=>p.id==='cm').company_id='other';f.state.tables.hr_engagements.find(e=>e.person_id==='aom').status='inactive'},
     f=>{f.state.tables.hr_engagements.find(e=>e.person_id==='cm').start_date='2027-01-01';f.state.tables.hr_engagements.find(e=>e.person_id==='aom').status='inactive'},
     f=>{f.state.tables.hr_work_assignments.find(a=>a.id==='a-cm').effective_to='2026-09-01';f.state.tables.hr_engagements.find(e=>e.person_id==='aom').status='inactive'}
-  ]){const f=fixture();edit(f);await assert.rejects(f.manager(),/Map a Cluster Manager or Area Operations Manager/);}
+  ]){
+    const f=fixture();edit(f);
+    const result=await f.manager();
+    assert.equal(result.personId,'hr');
+    assert.equal(result.stepName,'HR approval');
+  }
   // An ended CM seat must not block the still-active AOM above them.
   const endedCm = fixture();
   endedCm.state.tables.hr_work_assignments.find((a) => a.id === 'a-cm').effective_to = '2026-09-01';
@@ -106,9 +114,11 @@ test('attendance keeps its HR final stage and does not refill a TL/second manage
   const result=await f.load('src/lib/attendance-regularization-workflow.ts').resolveAttendanceRegularizationApprovers('company','employee','worker',day);
   assert.deepEqual(result.steps.map(s=>s.approver_person_id),['cm']);assert.equal(result.requiresHrFinal,true);
 });
-test('attendance refuses to swallow missing SSA manager and use a generic fallback',async()=>{
+test('attendance falls back to HR Head when station CLM/AOM seats are unavailable',async()=>{
   const f=fixture({cm:false});f.route.workflow_code='attendance_regularization';f.state.tables.hr_engagements.find(e=>e.person_id==='aom').status='inactive';
-  await assert.rejects(f.load('src/lib/attendance-regularization-workflow.ts').resolveAttendanceRegularizationApprovers('company','employee','worker',day),/Map a Cluster Manager or Area Operations Manager/);
+  const result=await f.load('src/lib/attendance-regularization-workflow.ts').resolveAttendanceRegularizationApprovers('company','employee','worker',day);
+  assert.deepEqual(result.steps.map(s=>s.approver_person_id),['hr']);
+  assert.equal(result.steps[0].step_name,'HR approval');
 });
 
 test('expense pre-approval and roster swap use the station CM/AOM instead of immediate TL',async()=>{
@@ -131,10 +141,24 @@ test('SSA resignation and reporting-manager tasks include AOM when no CM is mapp
   assert.equal(seats.resolved[0].assignedUserId,'aom-login');
   assert.ok(seats.resolved.some(s=>s.kind==='hr'&&s.status==='resolved'));
 });
-test('self-approval is never assigned',async()=>{
+test('self-approval is never assigned — skips self CM to AOM, then HR',async()=>{
   const f=fixture();
   f.state.tables.hr_engagements.find(e=>e.person_id==='cm').person_id='worker';
-  await assert.rejects(f.manager(),/Map a Cluster Manager or Area Operations Manager/);
+  assert.equal((await f.manager()).personId,'aom');
+  const both=fixture();
+  both.state.tables.hr_engagements.find(e=>e.person_id==='cm').person_id='worker';
+  both.state.tables.hr_engagements.find(e=>e.person_id==='aom').person_id='worker';
+  const result=await both.manager();
+  assert.equal(result.personId,'hr');
+  assert.equal(result.stepName,'HR approval');
+  assert.notEqual(result.personId,'worker');
+});
+
+test('HR fallback is blocked when the only HR Head would be self-approval',async()=>{
+  const f=fixture({cm:false});
+  f.state.tables.hr_engagements.find(e=>e.person_id==='aom').status='inactive';
+  f.state.tables.hr_engagements.find(e=>e.person_id==='hr').person_id='worker';
+  await assert.rejects(f.manager(),/HR Head with an active approval login/);
 });
 
 function addOtherClusterManager(f){
@@ -169,10 +193,14 @@ test('without a reporting line the Cluster Manager most of the station reports t
   f.state.tables.hr_reporting_relationships.push({company_id:'company',subject_assignment_id:'a-x1',manager_assignment_id:'a-cm',relationship_type:'solid_line',is_primary:true,effective_from:'2020-01-01',effective_to:null});
   assert.equal((await f.manager()).personId,'cm');
 });
-test('evenly split Cluster Managers with no reporting line are still left for People to settle',async()=>{
+test('evenly split Cluster Managers with no reporting line fall to AOM, then HR — never self or TL',async()=>{
   const f=fixture();addOtherClusterManager(f);
   f.state.tables.hr_reporting_relationships=f.state.tables.hr_reporting_relationships.filter(r=>r.subject_assignment_id!=='a-worker');
-  await assert.rejects(f.manager(),/More than one request approver/);
+  assert.equal((await f.manager()).personId,'aom');
+  f.state.tables.hr_engagements.find(e=>e.person_id==='aom').status='inactive';
+  const hr=await f.manager();
+  assert.equal(hr.personId,'hr');
+  assert.equal(hr.stepName,'HR approval');
 });
 
 function oneReimbursement(f, overrides={}) {
@@ -290,16 +318,18 @@ test('attendance keeps HR final after the operations head', async () => {
   assert.equal(result.requiresHrFinal, true);
 });
 
-test('no unrelated authority, missing login, or self approval can replace a manager', async () => {
+test('no unrelated authority can replace a manager — falls to HR instead of NH/Owner', async () => {
   for (const code of ['NH', 'OWNER', 'BH', 'MANAGING_PARTNER']) {
-    await assert.rejects(directOperationsStation(code).manager(), /Map a Cluster Manager/);
+    const result = await directOperationsStation(code).manager();
+    assert.equal(result.personId, 'hr');
+    assert.equal(result.stepName, 'HR approval');
   }
   const f = directOperationsStation();
   f.state.logins.delete('aom');
-  await assert.rejects(f.manager(), /approval login/);
+  assert.equal((await f.manager()).personId, 'hr');
   const self = directOperationsStation();
   self.state.tables.hr_engagements.find(row => row.person_id === 'aom').person_id = 'worker';
-  await assert.rejects(self.manager(), /Map a Cluster Manager/);
+  assert.equal((await self.manager()).personId, 'hr');
 });
 
 test('One uses the same operational head for leave as the dashboard', async () => {
