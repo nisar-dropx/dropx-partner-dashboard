@@ -172,6 +172,21 @@ test("feature disabled is a warn but does not block diagnosis", () => {
   assert.equal(result.checks.find((row) => row.code === "feature")?.status, "warn");
 });
 
+test("contractor profile type is accepted for diagnostics", () => {
+  const result = run({
+    person: {
+      ...basePerson,
+      key: "contractor:33333333-3333-3333-3333-333333333333",
+      profileType: "contractor",
+      profileId: "33333333-3333-3333-3333-333333333333",
+      personCode: "D0905"
+    },
+    samples: [sample]
+  });
+  assert.equal(result.rootCause, null);
+  assert.equal(result.samplesVisible.length, 1);
+});
+
 test("biometric id variants include padded and stripped forms", () => {
   const variants = biometricIdVariantsForDiagnostics("00230878");
   assert.ok(variants.includes("00230878"));

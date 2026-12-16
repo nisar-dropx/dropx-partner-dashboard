@@ -187,8 +187,17 @@ export default async function LocationIntegrityPage({
   const selectedStation = searchParams?.station || "";
   const diagPersonKey = String(searchParams?.diag_person ?? "").trim();
   const diagQuery = String(searchParams?.diag_q ?? "").trim();
-  const diagOverride = searchParams?.diag_override === "1" || searchParams?.diag_override === "true";
-  const diagOpen = searchParams?.diag === "1" || Boolean(diagPersonKey) || Boolean(diagQuery) || diagOverride;
+  // Default ON so No Trace people can be diagnosed without punch-in.
+  // Explicit diag_override=0 turns the orphan-sample override off.
+  const overrideRaw = searchParams?.diag_override;
+  const overrideValues = (Array.isArray(overrideRaw) ? overrideRaw : overrideRaw ? [overrideRaw] : [])
+    .flatMap((value) => String(value).split(","))
+    .map((value) => value.trim())
+    .filter(Boolean);
+  const diagOverride = overrideValues.length === 0
+    ? true
+    : overrideValues.some((value) => value === "1" || value.toLowerCase() === "true");
+  const diagOpen = searchParams?.diag === "1" || Boolean(diagPersonKey) || Boolean(diagQuery) || overrideValues.length > 0;
 
   let loadError = "";
   let featureEnabled = false;
@@ -355,9 +364,10 @@ export default async function LocationIntegrityPage({
             <div>
               <h2>Location Integrity monitoring</h2>
               <p className="subtle">
-                When enabled, this dashboard shows employees who are outside the station geofence
-                beyond the configured allowance. Operates silently — no notifications are sent to
-                employees. The data comes from the same GPS heartbeats used by Attendance Integrity.
+                Visibility switch for who stayed outside the station geofence beyond the configured
+                allowance (same GPS heartbeats as Attendance Integrity). Default is Disabled.
+                Silent for employees — this toggle does not send employee alerts. Access is limited
+                to roles granted <code>location_integrity</code> under Masters → Roles / permissions.
               </p>
             </div>
           </div>
@@ -429,6 +439,7 @@ export default async function LocationIntegrityPage({
                 />
               </label>
               <label style={{ display: "flex", alignItems: "center", gap: 8, marginTop: 24 }}>
+                <input type="hidden" name="diag_override" value="0" />
                 <input
                   type="checkbox"
                   name="diag_override"
@@ -438,7 +449,7 @@ export default async function LocationIntegrityPage({
                 <span>
                   Include samples without punch-in
                   <span className="subtle" style={{ display: "block" }}>
-                    Override to inspect orphan GPS samples when no punches were marked.
+                    Default on — inspect orphan GPS samples even when no punches were marked.
                   </span>
                 </span>
               </label>

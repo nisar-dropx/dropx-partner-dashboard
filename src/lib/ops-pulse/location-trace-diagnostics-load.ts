@@ -21,9 +21,12 @@ export type DiagnosticPersonOption = {
 };
 
 function parsePersonKey(value: string) {
-  const match = String(value ?? "").trim().match(/^(employee|field_executive):([0-9a-f-]{36})$/i);
+  const match = String(value ?? "").trim().match(/^(employee|field_executive|contractor):([0-9a-f-]{36})$/i);
   if (!match) return null;
-  return { profileType: match[1].toLowerCase() as "employee" | "field_executive", profileId: match[2] };
+  return {
+    profileType: match[1].toLowerCase() as "employee" | "field_executive" | "contractor",
+    profileId: match[2]
+  };
 }
 
 export async function searchLocationTracePeople(
@@ -69,6 +72,22 @@ export async function searchLocationTracePeople(
     });
   }
 
+  async function pushContractor(row: {
+    id: string;
+    full_name: string | null;
+    dropx_id: string | null;
+    biometric_id: string | null;
+  }) {
+    const value = `contractor:${row.id}`;
+    if (seen.has(value)) return;
+    seen.add(value);
+    options.push({
+      value,
+      label: String(row.full_name || row.dropx_id || row.id),
+      helper: [row.dropx_id, row.biometric_id ? `bio ${row.biometric_id}` : null].filter(Boolean).join(" · ") || undefined
+    });
+  }
+
   if (selected?.profileType === "employee") {
     const res = await supabaseAdmin
       .from("employees")
@@ -87,12 +106,21 @@ export async function searchLocationTracePeople(
       .maybeSingle();
     if (res.data) await pushWorkforce(res.data);
   }
+  if (selected?.profileType === "contractor") {
+    const res = await supabaseAdmin
+      .from("contractors")
+      .select("id, full_name, dropx_id, biometric_id")
+      .eq("company_id", companyId)
+      .eq("id", selected.profileId)
+      .maybeSingle();
+    if (res.data) await pushContractor(res.data);
+  }
 
   if (term.length >= 2) {
     // Quote values so spaces in names don't break PostgREST `or=` parsing.
     // `*` is the PostgREST wildcard for SQL `%`.
     const like = `"*${term.replace(/"/g, "")}*"`;
-    const [empRes, wfRes] = await Promise.all([
+    const [empRes, wfRes, contractorRes] = await Promise.all([
       supabaseAdmin
         .from("employees")
         .select("id, full_name, employee_code, biometric_id")
@@ -104,10 +132,17 @@ export async function searchLocationTracePeople(
         .select("id, full_name, dropx_id, biometric_id")
         .eq("company_id", companyId)
         .or(`full_name.ilike.${like},dropx_id.ilike.${like},biometric_id.ilike.${like}`)
+        .limit(25),
+      supabaseAdmin
+        .from("contractors")
+        .select("id, full_name, dropx_id, biometric_id")
+        .eq("company_id", companyId)
+        .or(`full_name.ilike.${like},dropx_id.ilike.${like},biometric_id.ilike.${like}`)
         .limit(25)
     ]);
     for (const row of empRes.data ?? []) await pushEmployee(row);
     for (const row of wfRes.data ?? []) await pushWorkforce(row);
+    for (const row of contractorRes.data ?? []) await pushContractor(row);
   }
 
   return options.slice(0, 40);
@@ -142,6 +177,38 @@ async function loadPerson(companyId: string, key: string): Promise<DiagnosticPer
       name: String(res.data.full_name || res.data.employee_code || res.data.id),
       personCode: String(res.data.employee_code || "—"),
       profileType: "employee",
+      profileId: String(res.data.id),
+      biometricId: (res.data.biometric_id as string | null) ?? null,
+      locationId: (res.data.location_id as string | null) ?? null,
+      locationCode,
+      locationName
+    };
+  }
+
+  if (parsed.profileType === "contractor") {
+    const res = await supabaseAdmin
+      .from("contractors")
+      .select("id, full_name, dropx_id, biometric_id, location_id")
+      .eq("company_id", companyId)
+      .eq("id", parsed.profileId)
+      .maybeSingle();
+    if (res.error || !res.data) return null;
+    let locationCode: string | null = null;
+    let locationName: string | null = null;
+    if (res.data.location_id) {
+      const st = await supabaseAdmin
+        .from("stations")
+        .select("station_code, station_name")
+        .eq("id", res.data.location_id)
+        .maybeSingle();
+      locationCode = (st.data?.station_code as string | null) ?? null;
+      locationName = (st.data?.station_name as string | null) ?? null;
+    }
+    return {
+      key,
+      name: String(res.data.full_name || res.data.dropx_id || res.data.id),
+      personCode: String(res.data.dropx_id || "—"),
+      profileType: "contractor",
       profileId: String(res.data.id),
       biometricId: (res.data.biometric_id as string | null) ?? null,
       locationId: (res.data.location_id as string | null) ?? null,
@@ -197,7 +264,11 @@ async function resolveEnrolmentIds(companyId: string, person: DiagnosticPerson) 
         .from("biometric_enrolments")
         .select("enrolment_id, employee_id, account_id, field_executive_id")
         .eq("company_id", companyId)
-        .or(`field_executive_id.eq.${person.profileId},account_id.eq.${person.profileId}`)
+        .or(
+          person.profileType === "contractor"
+            ? `account_id.eq.${person.profileId},field_executive_id.eq.${person.profileId}`
+            : `field_executive_id.eq.${person.profileId},account_id.eq.${person.profileId}`
+        )
         .limit(20);
 
   if (!byProfile.error) {
@@ -308,7 +379,7 @@ export async function loadLocationTraceDiagnostics(params: {
   const enrolmentIds = await resolveEnrolmentIds(params.companyId, person);
   const bounds = locationTraceDayBounds(businessDate);
 
-  let punchTimes: string[] = [];
+  const punchTimeSet = new Set<string>();
   if (enrolmentIds.length) {
     const punchesRes = await supabaseAdmin
       .from("attendance_punches")
@@ -319,11 +390,46 @@ export async function loadLocationTraceDiagnostics(params: {
       .order("punch_time", { ascending: true })
       .limit(50);
     if (!punchesRes.error) {
-      punchTimes = (punchesRes.data ?? [])
-        .map((row) => String(row.punch_time ?? "").trim())
-        .filter((value) => value && Number.isFinite(Date.parse(value)));
+      for (const row of punchesRes.data ?? []) {
+        const value = String(row.punch_time ?? "").trim();
+        if (value && Number.isFinite(Date.parse(value))) punchTimeSet.add(value);
+      }
     }
   }
+
+  // Fallback: attendance_daily may have in_time even when enrolment lookup misses.
+  const dailyRes = person.profileType === "employee"
+    ? await supabaseAdmin
+        .from("attendance_daily")
+        .select("in_time, out_time")
+        .eq("company_id", params.companyId)
+        .eq("punch_date", businessDate)
+        .eq("employee_id", person.profileId)
+        .limit(5)
+    : person.profileType === "contractor"
+      ? await supabaseAdmin
+          .from("attendance_daily")
+          .select("in_time, out_time")
+          .eq("company_id", params.companyId)
+          .eq("punch_date", businessDate)
+          .eq("contractor_id", person.profileId)
+          .limit(5)
+      : await supabaseAdmin
+          .from("attendance_daily")
+          .select("in_time, out_time")
+          .eq("company_id", params.companyId)
+          .eq("punch_date", businessDate)
+          .or(`contractor_id.eq.${person.profileId},employee_id.eq.${person.profileId}`)
+          .limit(5);
+  if (!dailyRes.error) {
+    for (const row of dailyRes.data ?? []) {
+      for (const value of [row.in_time, row.out_time]) {
+        const punch = String(value ?? "").trim();
+        if (punch && Number.isFinite(Date.parse(punch))) punchTimeSet.add(punch);
+      }
+    }
+  }
+  const punchTimes = Array.from(punchTimeSet).sort((a, b) => Date.parse(a) - Date.parse(b));
 
   const samples: DiagnosticSample[] = [];
   const sampleSelect = "lat, lng, outside_zone, distance_m, server_received_at, enrolment_id, profile_id, profile_type";

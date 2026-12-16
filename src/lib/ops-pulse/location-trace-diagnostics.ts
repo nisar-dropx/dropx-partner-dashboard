@@ -36,7 +36,8 @@ export type DiagnosticPerson = {
   key: string;
   name: string;
   personCode: string;
-  profileType: "employee" | "field_executive";
+  /** Employees, DropX One workforce FE, and HRMS contractors. */
+  profileType: "employee" | "field_executive" | "contractor";
   profileId: string;
   biometricId: string | null;
   locationId: string | null;
