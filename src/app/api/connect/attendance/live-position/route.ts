@@ -6,14 +6,7 @@ import { supabaseAdmin } from "@/lib/supabase-admin";
 
 export const dynamic = "force-dynamic";
 
-/**
- * Deliberately the cheapest possible ping — one auth lookup, one upsert, nothing else. This
- * is what the native app's foreground service hits every ~30s for live-map purposes; it does
- * NOT do any of location-heartbeat's compliance work (geofence, integrity flags, outside-zone
- * duration) — that stays on its own slower cadence in that route, since compliance doesn't
- * need sub-minute resolution and this endpoint's whole reason to exist is to be cheap enough
- * to call far more often than that one without materially adding to Supabase load.
- */
+// Latest position only. People timeline evidence comes from the separate native heartbeat.
 export async function POST(request: NextRequest) {
   try {
     if (!supabaseAdmin) throw new Error("Supabase service role key is not configured.");

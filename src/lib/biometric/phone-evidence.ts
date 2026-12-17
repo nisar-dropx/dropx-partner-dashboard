@@ -2,7 +2,8 @@
 // An app session is stronger evidence than a client-supplied platform field alone.
 // These checks are not hardware attestation.
 export function phoneSource(login: string, agent: string, contentType: string, preview: boolean) {
-  if (preview || !/Android/i.test(login) || !login.includes("DropXOneNative/") ||
+  if (preview || !/Android/i.test(login) || !/\bMobile\b/i.test(login) || !/; wv\b/i.test(login) ||
+      /Windows|Macintosh|CrOS|X11/i.test(login+" "+agent) || !login.includes("DropXOneNative/") ||
       !/^Dalvik\/.+Android/i.test(agent) || !/^application\/x-www-form-urlencoded\b/i.test(contentType)) return null;
   return login.match(/DropXDevice\/([a-f0-9]{64})\b/i)?.[1]?.toLowerCase() ?? null;
 }

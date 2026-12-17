@@ -131,7 +131,8 @@ export function AttendanceLocationMonitor({ account }: { account: Account }) {
       form.set("clientCapturedAt", new Date().toISOString());
       form.set("sessionId", sessionId.current);
       form.set("integritySignals", JSON.stringify(integrityPayload()));
-      if(distancePilot){form.set("capturedAt",new Date(position.timestamp).toISOString());await fetch("/api/connect/attendance/live-position",{method:"POST",body:form});return;}
+      form.set("capturedAt",new Date(position.timestamp).toISOString());
+      await fetch("/api/connect/attendance/live-position",{method:"POST",body:form});
 
     } catch {
       // Silent — monitoring must not interrupt Connect UX.
