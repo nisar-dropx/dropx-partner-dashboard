@@ -445,12 +445,29 @@ export async function loadOpenShift({
 export async function loadConnectPunchStatus(worker: ConnectAttendanceWorker) {
   if (!supabaseAdmin) throw new Error("Supabase service role key is not configured.");
 
-  const stationSettings = await resolveStationAttendanceSettings(worker.locationId);
+
   const integrityCheckIntervalSeconds = await loadIntegrityCheckIntervalSeconds(worker.companyId);
   const shift = await loadOpenShift({
     companyId: worker.companyId,
     enrolmentId: worker.enrolmentId
   });
+  const stationSettings = await resolveStationAttendanceSettings(shift.locationId ?? worker.locationId);
+  const people = worker.profileType==="employee" || worker.profileType==="contractor";
+  // Tracking follows the last labelled punch, independently of payroll first/last treatment.
+  const {data:latest} = people ? await supabaseAdmin.from("attendance_punches")
+    .select("punch_time,punch_label,location_id,calculated")
+    .eq("company_id",worker.companyId).eq("profile_type",worker.profileType).eq("account_id",worker.profileId)
+    .or("calculated.eq.true,is_flagged.eq.true")
+    .gte("punch_time",new Date(Date.now()-86400000).toISOString()).lte("punch_time",new Date().toISOString())
+    .order("punch_time",{ascending:false}).order("punch_order",{ascending:false}).limit(1).maybeSingle() : {data:null};
+  const {data:policy}=people ? await supabaseAdmin.from("hr_company_settings")
+    .select("maximum_daily_minutes,location_integrity_enabled,outside_station_tracking_enabled,overnight_shift_pairing_enabled")
+    .eq("company_id",worker.companyId).maybeSingle() : {data:null};
+  const trackingOpen=people ? Boolean(latest?.calculated && latest.location_id && policy?.location_integrity_enabled &&
+    policy.outside_station_tracking_enabled!==false && /^in\d*$/i.test(latest.punch_label) &&
+    (policy.overnight_shift_pairing_enabled!==false || istDate(new Date(latest.punch_time))===istDate(new Date())) &&
+    Date.now()-Date.parse(latest.punch_time)<Math.min(1440,Number(policy.maximum_daily_minutes??600))*60000 &&
+    (latest.location_id===shift.locationId ? stationSettings : await resolveStationAttendanceSettings(latest.location_id)).locationTrackingEnabled) : undefined;
   const assignedStation = await loadStationGeofence(worker.locationId ?? shift.locationId);
   const companyStations = await loadCompanyStationGeofences(worker.companyId);
   const flagsResult = await supabaseAdmin
@@ -516,6 +533,7 @@ export async function loadConnectPunchStatus(worker: ConnectAttendanceWorker) {
     shift: {
       punchDate: shift.punchDate,
       open: shift.open,
+      trackingOpen,
       inTime: shift.inTime?.toISOString() ?? null,
       outTime: shift.outTime?.toISOString() ?? null,
       punchCount: shift.punchCount,

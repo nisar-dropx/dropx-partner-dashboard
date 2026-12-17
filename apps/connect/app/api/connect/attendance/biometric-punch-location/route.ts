@@ -34,6 +34,9 @@ function parseIntegritySignals(value: FormDataEntryValue | null) {
 
 export async function POST(request: NextRequest) {
   try {
+    if (!/Android/i.test(request.headers.get("user-agent") ?? "") ||
+        !request.headers.get("user-agent")?.includes("DropXOneNative/") ||
+        request.cookies.has("dropx_connect_preview_v1")) return NextResponse.json({ok:true, skipped:true});
     const formData = await request.formData();
     const accountId = String(formData.get("accountId") ?? "").trim();
     const profileType = String(formData.get("profileType") ?? "").trim();

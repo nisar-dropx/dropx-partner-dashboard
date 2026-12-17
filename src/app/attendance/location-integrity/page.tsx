@@ -70,6 +70,7 @@ type SampleRow = {
 };
 
 type StationRow = {
+  latitude: number | null; longitude: number | null; geofence_radius_m: number | null;
   id: string;
   station_name: string | null;
   station_code: string | null;
@@ -118,7 +119,7 @@ async function loadEmployeeNames(
   if (locationIds.size) {
     const stationsRes = await supabaseAdmin
       .from("stations")
-      .select("id, station_name, station_code")
+      .select("id, station_name, station_code, latitude, longitude, geofence_radius_m")
       .in("id", Array.from(locationIds));
     for (const s of (stationsRes.data ?? []) as StationRow[]) {
       stationNames.set(String(s.id), s.station_name || s.station_code || "");
@@ -227,7 +228,7 @@ export default async function LocationIntegrityPage({
 
     const stationsRes = await supabaseAdmin
       .from("stations")
-      .select("id, station_name, station_code")
+      .select("id, station_name, station_code, latitude, longitude, geofence_radius_m")
       .eq("company_id", companyId)
       .order("station_name");
     allStations = (stationsRes.data ?? []) as StationRow[];
@@ -364,10 +365,8 @@ export default async function LocationIntegrityPage({
             <div>
               <h2>Location Integrity monitoring</h2>
               <p className="subtle">
-                Visibility switch for who stayed outside the station geofence beyond the configured
-                allowance (same GPS heartbeats as Attendance Integrity). Default is Disabled.
-                Silent for employees — this toggle does not send employee alerts. Access is limited
-                to roles granted <code>location_integrity</code> under Masters → Roles / permissions.
+                Review cumulative time outside in <a href="https://people.dropxlogistics.com/attendance/location-compliance">People · Location trace</a>.
+                Over 30 minutes per workday is marked for review. No employee alerts or automatic attendance changes.
               </p>
             </div>
           </div>
@@ -577,7 +576,7 @@ export default async function LocationIntegrityPage({
                 Location tracking must be enabled per station for GPS heartbeats to be recorded.
                 {stationTrackingSetupPending
                   ? " Run attendance_gps_integrity_v1.sql in Supabase to activate this feature."
-                  : " Toggle each station individually. Only stations with tracking ON will appear in the dashboard above."}
+                  : " Active enables mobile readings during duty. A valid station pin and radius are required."}
               </p>
             </div>
           </div>
@@ -593,7 +592,7 @@ export default async function LocationIntegrityPage({
                     <th>Station</th>
                     <th>Code</th>
                     <th>City</th>
-                    <th>Location tracking</th>
+                    <th>Location tracking</th><th>Boundary</th>
                     <th></th>
                   </tr>
                 </thead>
@@ -606,6 +605,11 @@ export default async function LocationIntegrityPage({
                       <td>
                         <StatusPill status={s.locationTrackingEnabled ? "active" : "inactive"} />
                       </td>
+                      <td>{(() => {
+                        const pin = allStations.find(row=>row.id===s.locationId);
+                        return pin && Number(pin.latitude) && Number(pin.longitude) && Number(pin.geofence_radius_m)>0 ?
+                          String(pin.geofence_radius_m)+" m" : <strong style={{color:"#a44c06"}}>Check pin / radius</strong>;
+                      })()}</td>
                       <td>
                         <form action={saveStationLocationTracking}>
                           <input type="hidden" name="station_id" value={s.locationId} />

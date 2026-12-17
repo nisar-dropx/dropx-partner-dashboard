@@ -93,7 +93,7 @@ function pushPlugin(): PushNotificationsPlugin | null {
  */
 function shouldRunBackgroundTracking(payload: {
   attendanceSettings?: { locationTrackingEnabled?: boolean; integrityCheckIntervalSeconds?: number };
-  shift?: { inTime?: string | null; open?: boolean; trackingWindowElapsed?: boolean };
+  shift?: { trackingOpen?: boolean; inTime?: string | null; open?: boolean; trackingWindowElapsed?: boolean };
 } | null): AttendanceTrackingState {
   // Admin-editable at /attendance/integrity (hr_company_settings.integrity_check_interval_seconds);
   // 30s here is only the fallback if the server payload is missing/malformed, matching that
@@ -104,6 +104,7 @@ function shouldRunBackgroundTracking(payload: {
       ? payload.attendanceSettings.integrityCheckIntervalSeconds
       : 30;
 
+  if (typeof payload?.shift?.trackingOpen === "boolean") return {shouldTrack:payload.shift.trackingOpen, integrityCheckIntervalSeconds};
   const locationTrackingEnabled = payload?.attendanceSettings?.locationTrackingEnabled === true;
   if (!locationTrackingEnabled) {
     return { shouldTrack: false, integrityCheckIntervalSeconds };

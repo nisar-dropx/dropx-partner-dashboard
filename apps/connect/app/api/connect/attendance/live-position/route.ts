@@ -11,6 +11,7 @@ export async function POST(request: NextRequest) {
     method: "POST",
     cache: "no-store",
     headers: {
+      "user-agent": request.headers.get("user-agent") ?? "",
       cookie: request.headers.get("cookie") ?? "",
       ...(contentType ? { "content-type": contentType } : {})
     },

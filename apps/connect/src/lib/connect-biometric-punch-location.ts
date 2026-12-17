@@ -422,6 +422,7 @@ export async function recordBiometricPunchLocation({
       distance_m: geofence.distanceM,
       integrity_signals: {
         ...integritySignals,
+        source: "biometric-punch",
         punchId,
         mode: "biometric_punch_correlation"
       },

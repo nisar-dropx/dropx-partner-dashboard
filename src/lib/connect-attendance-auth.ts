@@ -22,7 +22,7 @@ export async function activeConnectSession() {
   const sessionHash = createHash("sha256").update(token).digest("hex");
   const sessionResult = await supabaseAdmin
     .from("connect_login_sessions")
-    .select("id, country_code, mobile_number, expires_at, revoked_at")
+    .select("id, country_code, mobile_number, expires_at, revoked_at, user_agent")
     .eq("session_hash", sessionHash)
     .maybeSingle();
   if (sessionResult.error) throw new Error(sessionResult.error.message);
@@ -34,6 +34,8 @@ export async function activeConnectSession() {
 }
 
 export type ConnectAttendanceWorker = {
+  loginAgent?: string;
+  activePerson?: boolean;
   companyId: string;
   profileId: string;
   profileType: WorkforceProfileType;
@@ -50,10 +52,12 @@ export type ConnectAttendanceWorker = {
 export async function resolveConnectAttendanceWorker({
   accountId,
   profileType,
+  mobileTrace = false,
   requirePeopleScope = false
 }: {
   accountId: string;
   profileType: string;
+  mobileTrace?: boolean;
   requirePeopleScope?: boolean;
 }): Promise<ConnectAttendanceWorker> {
   if (!supabaseAdmin) throw new Error("Supabase service role key is not configured.");
@@ -69,9 +73,10 @@ export async function resolveConnectAttendanceWorker({
   const table = workforceTable(resolvedProfileType);
   const idColumn = resolvedProfileType === "employee" ? "employee_code" : "dropx_id";
   const designationColumn = resolvedProfileType === "employee" ? "designation_id" : "designation";
+  const person = resolvedProfileType === "employee" || resolvedProfileType === "contractor";
   const result = await supabaseAdmin
     .from(table)
-    .select(`id, company_id, mobile, mobile_country_code, biometric_id, full_name, location_id, ${idColumn}, ${designationColumn}`)
+    .select(`id, company_id, mobile, mobile_country_code, biometric_id, full_name, location_id, ${idColumn}, ${designationColumn}${person ? ", is_active, deleted_at" : ""}`)
     .eq("id", accountId)
     .maybeSingle();
   if (result.error) throw new Error(result.error.message);
@@ -104,6 +109,7 @@ export async function resolveConnectAttendanceWorker({
   const biometricId = String(row.biometric_id ?? "");
   const enrolmentId = cleanEnrolmentId(biometricId) || String(row.id).replace(/-/g, "").slice(0, 16);
   return {
+    ...(mobileTrace ? { loginAgent: String(session.user_agent ?? ""), activePerson: person && row.is_active === true && !row.deleted_at } : {}),
     companyId: row.company_id as string,
     profileId: row.id as string,
     profileType: resolvedProfileType,

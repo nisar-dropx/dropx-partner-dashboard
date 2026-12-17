@@ -1,3 +1,4 @@
+import { phoneDuty } from "@/lib/biometric/phone-duty";
 import {distancePilot,captureDistance} from "@/lib/ops-pulse/da-distance-data";
 import { NextRequest, NextResponse } from "next/server";
 import { resolveConnectAttendanceWorker } from "@/lib/connect-attendance-auth";
@@ -35,13 +36,16 @@ export async function POST(request: NextRequest) {
 
     // No requirePeopleScope here — this is a plain "who is this" lookup, not a portal-scope
     // gate, and skipping it avoids an extra designations query on every single call.
-    const worker = await resolveConnectAttendanceWorker({ accountId, profileType });
+    const worker = await resolveConnectAttendanceWorker({ accountId, profileType, mobileTrace:true });
     const pilot=await distancePilot(worker);
     if(pilot){const result=await captureDistance(worker,pilot,{lat,lng,accuracy_m:accuracyM,captured_at:capturedAt.toISOString()});return NextResponse.json({ok:true,...result});}
     if (worker.profileType !== "employee" && worker.profileType !== "contractor") {
       return NextResponse.json({ ok: true, skipped: true, reason: "unsupported_profile_type" });
     }
 
+    if (!capturedAtRaw || !await phoneDuty(request,worker,lat,lng,accuracyM,capturedAt.getTime())) {
+      return NextResponse.json({ok:true,skipped:true,reason:"phone_or_duty_unconfirmed"});
+    }
     const upsert = await supabaseAdmin
       .from("worker_live_positions")
       .upsert(

@@ -6,7 +6,7 @@ import { readResilientPosition } from "@/lib/read-geolocation";
 type Account = { id: string; profileType: string };
 
 const POLL_MS = 30 * 1000;
-const LOCATION_TRACKING_MS = 9 * 60 * 60 * 1000;
+
 const PUNCH_CORRELATION_MS = 3 * 60 * 1000;
 
 function integrityPayload() {
@@ -62,9 +62,9 @@ async function finalizeMissingPunchLocation(
 }
 
 /**
- * Silent phone GPS reporter while Connect is open.
+ * Only the Android service supplies People trace evidence.
  * - Fresh GPS at each biometric punch when location flags are ON.
- * - In-shift samples for 9 hours after punch-in when location tracking is ON.
+ * - The separate distance pilot still uses its own live endpoint.
  */
 export function AttendanceLocationMonitor({ account }: { account: Account }) {
   const [pilotActive,setPilotActive]=useState(false);
@@ -84,6 +84,7 @@ export function AttendanceLocationMonitor({ account }: { account: Account }) {
 
       const distancePilot=status.attendanceSettings?.distancePilotEnabled===true;
       setPilotActive(distancePilot&&status.shift?.open===true);
+      if (!distancePilot && !/DropXOneNative\//.test(navigator.userAgent)) return;
       const integrityFlags = status.attendanceSettings?.integrityFlagsEnabled === true;
       const locationTracking = status.attendanceSettings?.locationTrackingEnabled === true;
       if (!integrityFlags && !locationTracking) return;
@@ -112,7 +113,7 @@ export function AttendanceLocationMonitor({ account }: { account: Account }) {
         }
       }
 
-      if (!locationTracking) return;
+      if (!locationTracking || !distancePilot) return;
 
       const inTime = status.shift?.inTime ? String(status.shift.inTime) : null;
       if (!inTime||status.shift?.open!==true||status.shift?.trackingWindowElapsed===true) return;
@@ -131,7 +132,7 @@ export function AttendanceLocationMonitor({ account }: { account: Account }) {
       form.set("sessionId", sessionId.current);
       form.set("integritySignals", JSON.stringify(integrityPayload()));
       if(distancePilot){form.set("capturedAt",new Date(position.timestamp).toISOString());await fetch("/api/connect/attendance/live-position",{method:"POST",body:form});return;}
-      await fetch("/api/connect/attendance/location-heartbeat", { method: "POST", body: form });
+
     } catch {
       // Silent — monitoring must not interrupt Connect UX.
     }
