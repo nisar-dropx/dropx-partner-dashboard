@@ -16,11 +16,15 @@ public class BootReceiver extends BroadcastReceiver {
     if (!Intent.ACTION_BOOT_COMPLETED.equals(intent.getAction())) return;
     if (!TrackingPrefs.wasRunning(context) || !TrackingPrefs.locationTrackingEnabled(context)) return;
 
+    if (PunchPolicy.people(TrackingPrefs.profileType(context))
+        && (!TrackingPrefs.automatic(context) || !PunchSync.allowed(context))) return;
     Intent serviceIntent = new Intent(context, LocationTrackingService.class);
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-      context.startForegroundService(serviceIntent);
-    } else {
-      context.startService(serviceIntent);
+    if (!DropxOnePlugin.hasMandatoryLocationAccess(context)) return;
+    try {
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) context.startForegroundService(serviceIntent);
+      else context.startService(serviceIntent);
+    } catch (RuntimeException denied) {
+      TrackingPrefs.setRunning(context, false);
     }
   }
 }

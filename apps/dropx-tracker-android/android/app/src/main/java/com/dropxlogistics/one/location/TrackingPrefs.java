@@ -38,8 +38,12 @@ public final class TrackingPrefs {
     boolean enabled,
     int integrityCheckIntervalSeconds
   ) {
-    prefs(context).edit()
-      .putString(KEY_ACCOUNT_ID, accountId)
+    SharedPreferences.Editor editor = prefs(context).edit();
+    if (!accountId.equals(accountId(context)) || !profileType.equals(profileType(context))) {
+      editor.putBoolean(KEY_RUNNING, false).remove(KEY_LAST_HEARTBEAT_AT)
+        .remove(KEY_INTERRUPTION_REPORTED_FOR_HEARTBEAT_AT).remove(KEY_INTERNET_OFF_PENDING_HRMS_REPORT);
+    }
+    editor.putString(KEY_ACCOUNT_ID, accountId)
       .putString(KEY_PROFILE_TYPE, profileType)
       .putString(KEY_SERVER_URL, serverUrl)
       .putBoolean(KEY_ENABLED, enabled)
@@ -51,6 +55,10 @@ public final class TrackingPrefs {
   static int integrityCheckIntervalSeconds(Context context) {
     int seconds = prefs(context).getInt(KEY_INTEGRITY_CHECK_INTERVAL_SECONDS, 30);
     return seconds >= 15 && seconds <= 600 ? seconds : 30;
+  }
+
+  static void markShift(Context context, boolean active) {
+    prefs(context).edit().putBoolean(KEY_ENABLED,active).putBoolean(KEY_RUNNING,active).apply();
   }
 
   static void setRunning(Context context, boolean running) {
@@ -78,6 +86,24 @@ public final class TrackingPrefs {
 
   public static String serverUrl(Context context) {
     return prefs(context).getString(KEY_SERVER_URL, "");
+  }
+
+  // Separate from the historical install-wide permission prompt. A shared
+  // handset must never carry one person's choice over to another profile.
+  private static String choiceKey(Context c) {
+    return "punchStart.v1." + profileType(c) + "." + accountId(c);
+  }
+
+  static boolean hasChoice(Context c) {
+    return prefs(c).contains(choiceKey(c));
+  }
+
+  static boolean automatic(Context c) {
+    return prefs(c).getBoolean(choiceKey(c), false);
+  }
+
+  static void automatic(Context c, boolean enabled) {
+    prefs(c).edit().putBoolean(choiceKey(c), enabled).apply();
   }
 
   static boolean hasShownInitialConsent(Context context) {

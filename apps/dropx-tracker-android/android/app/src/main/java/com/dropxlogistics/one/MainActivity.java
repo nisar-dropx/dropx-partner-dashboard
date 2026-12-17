@@ -271,6 +271,10 @@ public class MainActivity extends BridgeActivity {
     // permission from system Settings, or never completing the initial grant flow at all and
     // instead just backgrounding/reopening the app to get past it.
     refreshLocationAccessGate();
+    if (getIntent() != null && getIntent().getBooleanExtra("editPunchStart", false)) {
+      getIntent().removeExtra("editPunchStart");
+      DropxOnePlugin.offerPunchStart(this, true);
+    }
     com.dropxlogistics.one.location.TrackingInterruptionReporter.checkAndReport(this);
     maybeRequestNotificationListenerAccess();
     // Re-applied on every resume, not just relying on the onCreate()-time listener firing once:

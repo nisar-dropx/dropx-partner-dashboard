@@ -85,7 +85,7 @@ public class LocationTrackingService extends Service {
   private ExecutorService uploadExecutor;
   private String sessionId;
   private BroadcastReceiver locationModeReceiver;
-  private long lastComplianceHeartbeatAt = 0L;
+  private volatile long lastComplianceHeartbeatAt = 0L;
 
   // Repeating self-check (interval admin-editable, see TrackingPrefs.integrityCheckIntervalSeconds)
   // that re-notifies AND re-logs to HRMS on every tick while a problem persists — location off,
@@ -127,20 +127,135 @@ public class LocationTrackingService extends Service {
     locationModeReceiver = new BroadcastReceiver() {
       @Override
       public void onReceive(Context context, Intent intent) {
-        refreshLocationEnabledAlert();
+        if (verified) refreshLocationEnabledAlert();
       }
     };
     registerReceiver(locationModeReceiver, new IntentFilter(LocationManager.MODE_CHANGED_ACTION));
   }
 
+  private volatile boolean verified;
+  private volatile int generation;
+  private String activeAccount = "";
+  private String activeType = "";
+  private int retries;
+  private final Runnable retryCheck = () -> verifyShift(true);
+  private final Runnable verifyAgain = () -> verifyShift(false);
+
   @Override
   public int onStartCommand(Intent intent, int flags, int startId) {
-    startForeground(NOTIFICATION_ID, buildNotification());
-    startLocationUpdates();
-    startIntegrityCheckLoop();
-    // START_STICKY: if the OS kills this process under memory pressure, restart it with
-    // a null intent — onStartCommand re-reads TrackingPrefs itself, so tracking resumes.
+    String type = TrackingPrefs.profileType(this);
+    String account = TrackingPrefs.accountId(this);
+    boolean punch = intent != null && PunchSync.RECHECK.equals(intent.getAction());
+    boolean person = PunchPolicy.people(type);
+    if (person && intent == null && !TrackingPrefs.wasRunning(this)) {
+      stopSelf(startId);
+      return START_NOT_STICKY;
+    }
+    if (person && (intent == null || punch) && !TrackingPrefs.automatic(this)) {
+      if (!verified) stopSelf(startId);
+      return START_NOT_STICKY;
+    }
+    if (punch && (!person || !account.equals(intent.getStringExtra("account"))
+        || !type.equals(intent.getStringExtra("type")))) {
+      if (!verified) stopSelf(startId);
+      return START_NOT_STICKY;
+    }
+    if (!account.equals(activeAccount) || !type.equals(activeType)) {
+      pauseReadings();
+      activeAccount = account;
+      activeType = type;
+      retries = 0;
+      sessionId = UUID.randomUUID().toString();
+      lastComplianceHeartbeatAt = 0;
+    }
+    if (punch) {
+      retries = 0;
+      pauseReadings();
+      lastComplianceHeartbeatAt = 0;
+    }
+    try {
+      startForeground(NOTIFICATION_ID, buildNotification());
+    } catch (RuntimeException denied) {
+      stopSelf(startId);
+      return START_NOT_STICKY;
+    }
+    if (person) {
+      if (!verified) verifyShift(true);
+    } else if (TrackingPrefs.locationTrackingEnabled(this)) {
+      verified = true;
+      startLocationUpdates();
+      startIntegrityCheckLoop();
+    } else {
+      stopSelf(startId);
+      return START_NOT_STICKY;
+    }
     return START_STICKY;
+  }
+
+  private void pauseReadings() {
+    verified = false;
+    generation++;
+    integrityCheckHandler.removeCallbacks(retryCheck);
+    integrityCheckHandler.removeCallbacks(verifyAgain);
+    if (integrityCheckRunnable != null) integrityCheckHandler.removeCallbacks(integrityCheckRunnable);
+    if (locationCallback != null) fusedLocationClient.removeLocationUpdates(locationCallback);
+    locationCallback = null;
+  }
+
+  // A notification, reboot or sticky restart can arrive late. Revalidate with the
+  // signed-in account before touching GPS and periodically if the WebView sleeps.
+  private void verifyShift(boolean initial) {
+    integrityCheckHandler.removeCallbacks(verifyAgain);
+    integrityCheckHandler.removeCallbacks(retryCheck);
+    final int version = initial ? ++generation : generation;
+    final String account = activeAccount;
+    final String type = activeType;
+    uploadExecutor.execute(() -> {
+      if (generation != version) return;
+      PunchSync.Shift state = PunchSync.check(this, account, type);
+      integrityCheckHandler.post(() -> {
+        if (version != generation) return;
+        boolean same = PunchSync.same(this, account, type);
+        boolean allowed = same && PunchSync.allowed(this);
+        if (!allowed || state != PunchSync.Shift.OPEN) {
+          pauseReadings();
+          if (allowed && state == PunchSync.Shift.RETRY) {
+            long delay = PunchPolicy.retryDelay(retries++);
+            if (delay > 0) {
+              try {
+                startForeground(NOTIFICATION_ID, buildNotification());
+                integrityCheckHandler.postDelayed(retryCheck, delay);
+                return;
+              } catch (RuntimeException denied) {
+                // No visible foreground service, no further retries.
+              }
+            }
+          }
+          if (same) TrackingPrefs.markShift(this, false);
+          stopSelf();
+          return;
+        }
+        retries = 0;
+        if (initial) {
+          TrackingPrefs.markShift(this, true);
+          TrackingPrefs.setLastHeartbeatAt(this, 0L);
+          verified = true;
+          try {
+            startForeground(NOTIFICATION_ID, buildNotification());
+          } catch (RuntimeException denied) {
+            pauseReadings();
+            TrackingPrefs.markShift(this, false);
+            stopSelf();
+            return;
+          }
+          startLocationUpdates();
+          startIntegrityCheckLoop();
+        }
+        if (!verified) return;
+        if (locationCallback == null) startLocationUpdates();
+        integrityCheckHandler.postDelayed(verifyAgain, 120000L);
+      });
+    });
   }
 
   /**
@@ -156,7 +271,15 @@ public class LocationTrackingService extends Service {
       integrityCheckHandler.removeCallbacks(integrityCheckRunnable);
     }
     integrityCheckRunnable = () -> {
+      boolean same = PunchSync.same(this, activeAccount, activeType);
+      if (!same || (PunchPolicy.people(activeType) && !PunchSync.allowed(this))) {
+        pauseReadings();
+        if (same) TrackingPrefs.markShift(this, false);
+        stopSelf();
+        return;
+      }
       runIntegrityCheck();
+      if (!verified) return;
       long intervalMs = TrackingPrefs.integrityCheckIntervalSeconds(this) * 1000L;
       integrityCheckHandler.postDelayed(integrityCheckRunnable, intervalMs);
     };
@@ -180,13 +303,17 @@ public class LocationTrackingService extends Service {
     // "Active" tracking notification from the shade even with setOngoing(true) — the
     // foreground service itself keeps running underneath (Android doesn't tie the two
     // together as tightly as setOngoing(true) implies on those OEMs), but with no visible
-    // notification the worker has no way to tell tracking is still on, and onTaskRemoved()'s
-    // restart-the-service fix doesn't help here since the service never actually died. Calling
+    // notification the worker has no way to tell tracking is still on. Calling
     // startForeground() again with the same notification ID re-posts it if it's gone, and is a
     // safe no-op if it's still showing — piggybacking on this loop's own interval means it
     // reappears within one tick (matches the location/internet-off alerts' own tick cadence)
     // instead of needing a separate timer just for this.
-    startForeground(NOTIFICATION_ID, buildNotification());
+    try {
+      startForeground(NOTIFICATION_ID, buildNotification());
+    } catch (RuntimeException denied) {
+      pauseReadings();
+      stopSelf();
+    }
   }
 
   private void refreshLocationEnabledAlert() {
@@ -427,7 +554,7 @@ public class LocationTrackingService extends Service {
   }
 
   private static String readStream(java.io.InputStream in) {
-    try (java.util.Scanner scanner = new java.util.Scanner(in, StandardCharsets.UTF_8).useDelimiter("\\A")) {
+    try (java.util.Scanner scanner = new java.util.Scanner(in, "UTF-8").useDelimiter("\\A")) {
       return scanner.hasNext() ? scanner.next() : "";
     } catch (Exception e) {
       return null;
@@ -435,29 +562,31 @@ public class LocationTrackingService extends Service {
   }
 
   private void startLocationUpdates() {
-    if (locationCallback != null) return; // already running
+    if (!verified || locationCallback != null) return; // already running
 
     LocationRequest request = new LocationRequest.Builder(Priority.PRIORITY_BALANCED_POWER_ACCURACY, LIVE_INTERVAL_MS)
       .setMinUpdateIntervalMillis(LIVE_INTERVAL_MS)
       .build();
 
+    final int version = generation;
     locationCallback = new LocationCallback() {
       @Override
       public void onLocationResult(LocationResult result) {
         Location location = result.getLastLocation();
-        if (location != null) uploadLocation(location);
+        if (location != null && version == generation) uploadLocation(location);
       }
     };
 
     try {
-      fusedLocationClient.requestLocationUpdates(request, locationCallback, null);
+      fusedLocationClient.requestLocationUpdates(request, locationCallback, null)
+        .addOnFailureListener(error -> { if (version == generation) locationCallback = null; });
       // requestLocationUpdates alone waits for the first full interval to elapse before
       // delivering anything — up to INTERVAL_MS with nothing sent. getLastLocation() usually
       // has a recent-enough cached fix already, so the first ping goes out immediately
       // instead of the worker's location silently lagging by however long is left of the
       // very first interval after a punch-in.
       fusedLocationClient.getLastLocation().addOnSuccessListener(location -> {
-        if (location != null) uploadLocation(location);
+        if (location != null && version == generation) uploadLocation(location);
       });
     } catch (SecurityException e) {
       // Deliberately NOT stopSelf() here — this used to kill the entire foreground service,
@@ -469,23 +598,31 @@ public class LocationTrackingService extends Service {
       // permission triggers connect-native-bridge.tsx's poll to call startBackgroundLocation()
       // again) — everything else in this service, especially the integrity-check loop, keeps
       // running regardless.
+      locationCallback = null;
       Log.w(TAG, "Location permission missing when starting updates — GPS updates paused, service stays up.", e);
     }
   }
 
   private void uploadLocation(Location location) {
+    if (!verified || uploadExecutor.isShutdown()) return;
+    if (PunchPolicy.people(activeType) && (!PunchSync.allowed(this) || !PunchPolicy.usable(
+        (android.os.SystemClock.elapsedRealtimeNanos() - location.getElapsedRealtimeNanos()) / 1000000L,
+        location.hasAccuracy() ? location.getAccuracy() : 0, location.isFromMockProvider()))) return;
     String serverUrl = TrackingPrefs.serverUrl(this);
     String accountId = TrackingPrefs.accountId(this);
     String profileType = TrackingPrefs.profileType(this);
     if (serverUrl.isEmpty() || accountId.isEmpty() || profileType.isEmpty()) return;
     if (!TrackingPrefs.locationTrackingEnabled(this)) return;
 
+    if (!activeAccount.equals(accountId) || !activeType.equals(profileType)) return;
+    final int version = generation;
     uploadExecutor.execute(() -> {
+      if (!verified || version != generation || !PunchSync.same(this,accountId,profileType)) return;
       postLivePosition(serverUrl, accountId, profileType, location);
 
       long now = System.currentTimeMillis();
-      if (now - lastComplianceHeartbeatAt >= COMPLIANCE_INTERVAL_MS) {
-        lastComplianceHeartbeatAt = now;
+      if (verified && version == generation && PunchSync.same(this,accountId,profileType)
+          && now - lastComplianceHeartbeatAt >= COMPLIANCE_INTERVAL_MS) {
         postHeartbeat(serverUrl, accountId, profileType, location);
       }
     });
@@ -497,12 +634,14 @@ public class LocationTrackingService extends Service {
       URL endpoint = new URL(serverUrl.replaceAll("/$", "") + "/api/connect/attendance/live-position");
       connection = (HttpURLConnection) endpoint.openConnection();
       connection.setRequestMethod("POST");
+      connection.setInstanceFollowRedirects(false);
       connection.setConnectTimeout(15_000);
       connection.setReadTimeout(15_000);
       connection.setDoOutput(true);
       connection.setRequestProperty("Content-Type", "application/x-www-form-urlencoded; charset=utf-8");
 
       String cookie = CookieManager.getInstance().getCookie(serverUrl);
+      if (PunchPolicy.people(profileType) && !PunchPolicy.hasSession(cookie)) return;
       if (cookie != null && !cookie.isEmpty()) {
         connection.setRequestProperty("Cookie", cookie);
       }
@@ -539,12 +678,14 @@ public class LocationTrackingService extends Service {
       URL endpoint = new URL(serverUrl.replaceAll("/$", "") + "/api/connect/attendance/location-heartbeat");
       connection = (HttpURLConnection) endpoint.openConnection();
       connection.setRequestMethod("POST");
+      connection.setInstanceFollowRedirects(false);
       connection.setConnectTimeout(15_000);
       connection.setReadTimeout(15_000);
       connection.setDoOutput(true);
       connection.setRequestProperty("Content-Type", "application/x-www-form-urlencoded; charset=utf-8");
 
       String cookie = CookieManager.getInstance().getCookie(serverUrl);
+      if (PunchPolicy.people(profileType) && !PunchPolicy.hasSession(cookie)) return;
       if (cookie != null && !cookie.isEmpty()) {
         connection.setRequestProperty("Cookie", cookie);
       }
@@ -601,11 +742,13 @@ public class LocationTrackingService extends Service {
       if (status >= 400) {
         Log.w(TAG, "Location heartbeat rejected, status=" + status);
       } else {
-        Log.i(TAG, "Location heartbeat sent (" + location.getLatitude() + "," + location.getLongitude() + "), status=" + status);
-        // The one and only place this is written — see TrackingPrefs.lastHeartbeatAt()'s doc
-        // for why MainActivity relies on this to detect the service having died unexpectedly.
-        TrackingPrefs.setLastHeartbeatAt(this, System.currentTimeMillis());
         String responseBody = readStream(connection.getInputStream());
+        if (responseBody == null || !verified || !PunchSync.same(this, accountId, profileType)) return;
+        org.json.JSONObject response = new org.json.JSONObject(responseBody);
+        // A skipped fix is HTTP 200 too. Let the next usable fix retry.
+        if (!PunchPolicy.accepted(status, response.opt("ok"), response.opt("skipped"))) return;
+        lastComplianceHeartbeatAt = System.currentTimeMillis();
+        TrackingPrefs.setLastHeartbeatAt(this, lastComplianceHeartbeatAt);
         // The server (route.ts) opens an attendance_integrity_flags row — visible to HRMS —
         // whenever this heartbeat's mockLocation/developerMode/vpnSuspected signals are true,
         // and echoes that back as integrityRiskFlagId. Surface the same warning locally too,
@@ -650,11 +793,6 @@ public class LocationTrackingService extends Service {
   }
 
   private Notification buildNotification() {
-    // Android requires a foreground service using location to show a notification the whole
-    // time it runs — that can't be turned off, and it shouldn't be: hiding the fact that
-    // something is running at all would cross from "attendance tracking" into covert
-    // surveillance. What's kept neutral here is just the WORDING — channel/notification text
-    // says the app is active, not specifically that location is being read.
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
       NotificationManager manager = getSystemService(NotificationManager.class);
       NotificationChannel channel = new NotificationChannel(CHANNEL_ID, "DropX One", NotificationManager.IMPORTANCE_LOW);
@@ -670,22 +808,26 @@ public class LocationTrackingService extends Service {
       PendingIntent.FLAG_IMMUTABLE
     );
 
-    return new NotificationCompat.Builder(this, CHANNEL_ID)
+    NotificationCompat.Builder indicator = new NotificationCompat.Builder(this, CHANNEL_ID)
       .setContentTitle("DropX One")
-      .setContentText("Active")
+      .setContentText(verified ? "On duty · Location sharing active" : "Checking attendance before sharing location")
+      .setOnlyAlertOnce(true)
       .setSmallIcon(getApplicationInfo().icon)
       .setOngoing(true)
-      .setContentIntent(contentIntent)
-      .build();
+      .setContentIntent(contentIntent);
+    if (PunchPolicy.people(activeType)) {
+      Intent edit = new Intent(this, com.dropxlogistics.one.MainActivity.class)
+          .putExtra("editPunchStart", true).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP);
+      indicator.addAction(getApplicationInfo().icon, "Punch-in settings",
+          PendingIntent.getActivity(this, 4476, edit, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT));
+    }
+    return indicator.build();
   }
 
   @Override
   public void onDestroy() {
+    pauseReadings();
     super.onDestroy();
-    if (locationCallback != null) {
-      fusedLocationClient.removeLocationUpdates(locationCallback);
-      locationCallback = null;
-    }
     if (locationModeReceiver != null) {
       unregisterReceiver(locationModeReceiver);
       locationModeReceiver = null;
@@ -704,34 +846,11 @@ public class LocationTrackingService extends Service {
     // survive a process kill that doesn't run onDestroy() cleanly — cancelling it explicitly
     // here too closes that gap so "Active" never outlives the service it describes.
     NotificationManagerCompat.from(this).cancel(NOTIFICATION_ID);
-    uploadExecutor.shutdown();
+    uploadExecutor.shutdownNow();
   }
 
-  /**
-   * Fires when the worker swipes DropX One away from the recent-apps list (task removal) —
-   * distinct from onDestroy(), which also runs afterward as the service actually tears down.
-   * On several OEMs (this was reported and reproduced on a Motorola/MTK device), swiping the
-   * ongoing "Active" notification's owning task away stops the WHOLE foreground service despite
-   * setOngoing(true), and nothing then restarts it until the worker manually reopens the app —
-   * silently ending attendance tracking mid-shift with no warning. START_STICKY alone doesn't
-   * cover this case: it only restarts a service the OS kills for memory pressure, not one that
-   * stopped because its owning task was explicitly removed. Explicitly re-launching the service
-   * here (only if tracking was actually meant to be running, per TrackingPrefs — mirrors
-   * BootReceiver's own guard) is what makes tracking survive being swiped away, exactly the
-   * "runs from punch-in for the whole shift regardless of what the worker does to the app"
-   * guarantee this whole service exists for.
-   */
-  @Override
-  public void onTaskRemoved(Intent rootIntent) {
-    super.onTaskRemoved(rootIntent);
-    if (!TrackingPrefs.locationTrackingEnabled(this)) return;
-    Intent restartIntent = new Intent(getApplicationContext(), LocationTrackingService.class);
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-      getApplicationContext().startForegroundService(restartIntent);
-    } else {
-      getApplicationContext().startService(restartIntent);
-    }
-  }
+  // Android keeps a running foreground service when the task is dismissed.
+  // Never force a second background launch or override an explicit system stop.
 
   @Nullable
   @Override

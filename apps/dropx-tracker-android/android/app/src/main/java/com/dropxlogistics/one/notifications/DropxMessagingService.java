@@ -11,6 +11,7 @@ import androidx.core.app.NotificationCompat;
 import androidx.core.app.NotificationManagerCompat;
 import com.dropxlogistics.one.MainActivity;
 import com.dropxlogistics.one.R;
+import com.dropxlogistics.one.location.PunchSync;
 import com.google.firebase.messaging.FirebaseMessagingService;
 import com.google.firebase.messaging.RemoteMessage;
 import java.util.Map;
@@ -36,8 +37,8 @@ public class DropxMessagingService extends FirebaseMessagingService {
     super.onMessageReceived(remoteMessage);
 
     Map<String, String> data = remoteMessage.getData();
-    Log.i(TAG, "onMessageReceived data=" + data
-      + " hasNotificationBlock=" + (remoteMessage.getNotification() != null));
+    // The original visible attendance notice is also the tap-to-open fallback.
+    boolean punch = PunchSync.matches(this, data, remoteMessage.getSentTime());
     String title;
     String body;
     if (remoteMessage.getNotification() != null) {
@@ -105,7 +106,14 @@ public class DropxMessagingService extends FirebaseMessagingService {
       Log.w(TAG, "No notificationId in data payload; skipping mark-as-read action.");
     }
 
-    NotificationManagerCompat.from(this).notify(shownNotificationId, builder.build());
+    if (punch) builder.addAction(R.mipmap.ic_notification, "Open shift", contentIntent);
+    try {
+      NotificationManagerCompat.from(this).notify(shownNotificationId, builder.build());
+    } catch (SecurityException denied) {
+      return;
+    }
+    if (punch) PunchSync.refresh(this, data, remoteMessage.getSentTime(),
+        remoteMessage.getPriority() == RemoteMessage.PRIORITY_HIGH);
   }
 
   private void ensureChannel() {

@@ -300,9 +300,13 @@ public class DropxOnePlugin extends Plugin {
     // with a NullPointerException. The dialog below now runs fully detached from any
     // PluginCall — MainActivity's onResume gate (hasMandatoryLocationAccess) is the actual
     // source of truth for whether the app can be used, independent of this call entirely.
-    if (!TrackingPrefs.hasShownInitialConsent(getContext())) {
-      showInitialConsentDialog();
-    }
+    Activity screen = getActivity();
+    if (screen != null) screen.runOnUiThread(() -> {
+      if (screen.isFinishing() || screen.isDestroyed() || !screen.hasWindowFocus()
+          || !PunchSync.same(screen, accountId, profileType)) return;
+      if (!TrackingPrefs.hasShownInitialConsent(screen)) showInitialConsentDialog();
+      else offerPunchStart(screen, false);
+    });
 
     call.resolve();
   }
@@ -394,6 +398,24 @@ public class DropxOnePlugin extends Plugin {
   private static final int BACKGROUND_LOCATION_REQUEST_CODE = 9002;
   private static final int NOTIFICATIONS_REQUEST_CODE = 9003;
 
+  public static void offerPunchStart(Activity screen, boolean edit) {
+    String account = TrackingPrefs.accountId(screen);
+    String type = TrackingPrefs.profileType(screen);
+    if (!PunchPolicy.people(type) || account.isEmpty() || !PunchSync.allowed(screen)
+        || (!edit && TrackingPrefs.hasChoice(screen))) return;
+    new AlertDialog.Builder(screen)
+      .setTitle("Start automatically at punch-in?")
+      .setMessage("During a confirmed shift, DropX One shares this phone’s location with your employer for attendance, even when locked. Android shows a sharing indicator. Choose manual to open the app yourself after punching in. Change this later from the sharing notification.")
+      .setPositiveButton("Automatic", (dialog, which) -> {
+        if (PunchSync.same(screen, account, type)) TrackingPrefs.automatic(screen, true);
+      })
+      .setNegativeButton("Manual", (dialog, which) -> {
+        if (PunchSync.same(screen, account, type)) TrackingPrefs.automatic(screen, false);
+      })
+      .setCancelable(false)
+      .show();
+  }
+
   /**
    * A plain OS permission dialog with no context beforehand isn't enough for something
    * tracking a worker's location for their employer — shown once, before the very first
@@ -404,7 +426,6 @@ public class DropxOnePlugin extends Plugin {
    * permanently stuck — only blocked from the rest of the app until they grant it.
    */
   private void showInitialConsentDialog() {
-    TrackingPrefs.setShownInitialConsent(getContext(), true);
     Activity activity = getActivity();
     if (activity == null) return; // MainActivity's onResume gate covers this the next time the app is foregrounded.
 
@@ -413,8 +434,8 @@ public class DropxOnePlugin extends Plugin {
       .setMessage(
         "DropX One requires \"Allow all the time\" location access to work. This lets your " +
         "employer see your position for attendance and dispatch purposes while you're clocked " +
-        "in — it keeps running even if you close the app or turn off the screen, and stops " +
-        "the moment you're off the clock. Choosing anything less than \"Allow all the time\" " +
+        "in. A punch-in can start location sharing in the background while the screen is off. " +
+        "Only on-duty readings count. Choosing anything less than \"Allow all the time\" " +
         "will block you from using the rest of the app until it's granted."
       )
       .setCancelable(false)
@@ -426,7 +447,9 @@ public class DropxOnePlugin extends Plugin {
         (dialog, which) -> {
           Activity currentActivity = getActivity();
           if (currentActivity != null) {
-            currentActivity.runOnUiThread(() -> requestMandatoryLocationAccess(currentActivity));
+            TrackingPrefs.setShownInitialConsent(getContext(), true);
+            if (hasMandatoryLocationAccess(currentActivity)) offerPunchStart(currentActivity, false);
+            else currentActivity.runOnUiThread(() -> requestMandatoryLocationAccess(currentActivity));
           }
         }
       )
@@ -487,13 +510,22 @@ public class DropxOnePlugin extends Plugin {
   }
 
   private void startServiceAndResolve(PluginCall call) {
-    Intent intent = new Intent(getContext(), LocationTrackingService.class);
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-      getContext().startForegroundService(intent);
-    } else {
-      getContext().startService(intent);
+    if (PunchPolicy.people(TrackingPrefs.profileType(getContext()))
+        && !TrackingPrefs.automatic(getContext())
+        && (getActivity() == null || !getActivity().getLifecycle().getCurrentState()
+            .isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED))) {
+      call.reject("Open DropX One to start this shift.");
+      return;
     }
-    TrackingPrefs.setRunning(getContext(), true);
+    Intent intent = new Intent(getContext(), LocationTrackingService.class);
+    try {
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) getContext().startForegroundService(intent);
+      else getContext().startService(intent);
+    } catch (RuntimeException denied) {
+      call.reject("Open DropX One to check shift location access.");
+      return;
+    }
+    if (!PunchPolicy.people(TrackingPrefs.profileType(getContext()))) TrackingPrefs.setRunning(getContext(), true);
     maybeRequestBatteryOptimizationExemption();
     call.resolve();
   }

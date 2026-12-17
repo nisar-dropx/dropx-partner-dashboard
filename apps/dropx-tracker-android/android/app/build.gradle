@@ -46,8 +46,8 @@ android {
         // 41 (4.5.14) stores opened documents on the phone and saves them to Downloads
         // (DropxOnePlugin.cacheDocument / saveDocumentToDownloads). Re-issued as 42, since 41 was
         // already taken on Play.
-        versionCode 42
-        versionName "4.5.14"
+        versionCode 43
+        versionName "4.5.15"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
@@ -111,11 +111,15 @@ dependencies {
 
 apply from: 'capacitor.build.gradle'
 
-try {
-    def servicesJSON = file('google-services.json')
-    if (servicesJSON.text) {
-        apply plugin: 'com.google.gms.google-services'
+// Punch-in start relies on Firebase. Keep offline debug builds available,
+// but never silently produce a release unable to receive a punch.
+def servicesJSON = file('google-services.json')
+if (servicesJSON.isFile() && servicesJSON.length() > 0) {
+    apply plugin: 'com.google.gms.google-services'
+} else {
+    tasks.matching { it.name == 'preReleaseBuild' }.configureEach {
+        doFirst {
+            throw new GradleException("DropX One release requires app/google-services.json for punch notifications.")
+        }
     }
-} catch(Exception e) {
-    logger.info("google-services.json not found, google-services plugin not applied. Push Notifications won't work")
 }
