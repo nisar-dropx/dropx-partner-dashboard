@@ -73,6 +73,7 @@ export function AttendanceLocationMonitor({ account }: { account: Account }) {
   const finalizedPunchIds = useRef(new Set<string>());
 
   const tick = useCallback(async () => {
+    if (!/Android/i.test(navigator.userAgent) || !navigator.userAgent.includes("DropXOneNative/")) return;
     if (!navigator.onLine || typeof navigator.geolocation === "undefined") return;
 
     try {

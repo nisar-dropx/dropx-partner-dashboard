@@ -39,6 +39,7 @@ type PushNotificationsPlugin = {
 };
 
 type AttendanceTrackingState = {
+  retry?: boolean;
   shouldTrack: boolean;
   integrityCheckIntervalSeconds: number;
 };
@@ -126,7 +127,7 @@ function shouldRunBackgroundTracking(payload: {
 
 async function registerPushToken(account: AppAccount, token: string) {
   const deviceId = `${capacitor()?.getPlatform?.() ?? "android"}-${account.id.slice(0, 8)}-${navigator.userAgent.length}`;
-  await fetch("/api/connect/notifications", {
+  const result = await fetch("/api/connect/notifications", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -138,9 +139,10 @@ async function registerPushToken(account: AppAccount, token: string) {
       appVersion: "dropx-one-capacitor"
     })
   });
+  if (!result.ok) throw new Error("Phone registration unavailable");
 }
 
-async function syncAttendanceContext(account: AppAccount, state: AttendanceTrackingState) {
+async function syncAttendanceContext(account: AppAccount, state: AttendanceTrackingState, cancelled: () => boolean) {
   const plugin = dropxOnePlugin();
   if (!plugin?.configureAttendance) return;
   const serverUrl = window.location.origin.replace(/\/$/, "");
@@ -151,6 +153,7 @@ async function syncAttendanceContext(account: AppAccount, state: AttendanceTrack
     locationTrackingEnabled: state.shouldTrack,
     integrityCheckIntervalSeconds: state.integrityCheckIntervalSeconds
   });
+  if (cancelled()) return;
   if (state.shouldTrack) {
     await plugin.startBackgroundLocation?.();
   } else {
@@ -164,13 +167,14 @@ async function readAttendanceTrackingState(account: AppAccount): Promise<Attenda
       `/api/connect/attendance/punch?accountId=${encodeURIComponent(account.id)}&profileType=${encodeURIComponent(account.profileType)}`,
       { cache: "no-store" }
     );
+    if (response.status === 426) window.location.reload();
     const payload = await response.json().catch(() => null);
     if (!response.ok || !payload) {
-      return { shouldTrack: false, integrityCheckIntervalSeconds: 30 };
+      return { shouldTrack: false, integrityCheckIntervalSeconds: 30, retry: ![401, 403, 426].includes(response.status) };
     }
     return shouldRunBackgroundTracking(payload);
   } catch {
-    return { shouldTrack: false, integrityCheckIntervalSeconds: 30 };
+    return { shouldTrack: false, integrityCheckIntervalSeconds: 30, retry: true };
   }
 }
 
@@ -191,10 +195,48 @@ export function ConnectNativeBridge({ account }: { account: AppAccount | null })
       if (cancelled) listener.remove(); else pushListeners.push(listener);
     };
 
+    let running = false;
+    let queued = false;
+    let retry: number | undefined;
+    let retryCount = 0;
+    let tokenRetry: number | undefined;
+    let latestToken = "";
+    let registered = false;
+    const register = async (token: string, attempt = 0) => {
+      if (cancelled || !token) return;
+      latestToken = token;
+      window.clearTimeout(tokenRetry);
+      try {
+        await registerPushToken(account, token);
+        if (token === latestToken) registered = true;
+      } catch {
+        if (!cancelled && token === latestToken && attempt < 3)
+          tokenRetry = window.setTimeout(() => void register(token, attempt + 1), 10000 * (2 ** attempt));
+      }
+    };
+
     const sync = async () => {
-      const state = await readAttendanceTrackingState(account);
       if (cancelled) return;
-      await syncAttendanceContext(account, state);
+      if (running) { queued = true; return; }
+      running = true;
+      window.clearTimeout(retry);
+      try {
+        const state = await readAttendanceTrackingState(account);
+        if (cancelled) return;
+        await syncAttendanceContext(account, state, () => cancelled);
+        if (state.retry) throw new Error("Shift check unavailable");
+        retryCount = 0;
+      } catch {
+        if (!cancelled && retryCount++ < 2) retry = window.setTimeout(() => void sync(), 10000);
+      } finally {
+        running = false;
+        if (queued && !cancelled) { queued = false; void sync(); }
+      }
+    };
+    const resume = () => {
+      if (cancelled || document.visibilityState === "hidden") return;
+      void sync();
+      if (!registered && latestToken) void register(latestToken);
     };
 
     // Re-enabled: the crash (Capacitor's Bridge.getPermissionStates() throwing a
@@ -209,7 +251,8 @@ export function ConnectNativeBridge({ account }: { account: AppAccount | null })
       // Install listeners before register(): native registration can return immediately.
       await listen(push, "registration", (event) => {
         if (!event.value || cancelled) return;
-        void registerPushToken(account, event.value).catch(() => undefined);
+        registered = false;
+        void register(event.value);
       });
       await listen(push, "pushNotificationReceived", () => {
         if (!cancelled) window.dispatchEvent(new Event("dropx-push-received"));
@@ -222,6 +265,10 @@ export function ConnectNativeBridge({ account }: { account: AppAccount | null })
       await push.register();
     };
 
+    window.addEventListener("online", resume);
+    window.addEventListener("pageshow", resume);
+    window.addEventListener("dropx-push-received", resume);
+    document.addEventListener("visibilitychange", resume);
     boot().catch(() => undefined);
     sync().catch(() => undefined);
     const interval = window.setInterval(() => {
@@ -231,6 +278,12 @@ export function ConnectNativeBridge({ account }: { account: AppAccount | null })
     return () => {
       cancelled = true;
       window.clearInterval(interval);
+      window.clearTimeout(retry);
+      window.clearTimeout(tokenRetry);
+      window.removeEventListener("online", resume);
+      window.removeEventListener("pageshow", resume);
+      window.removeEventListener("dropx-push-received", resume);
+      document.removeEventListener("visibilitychange", resume);
       pushListeners.forEach(listener => listener.remove());
       dropxOnePlugin()?.stopBackgroundLocation?.().catch(() => undefined);
     };

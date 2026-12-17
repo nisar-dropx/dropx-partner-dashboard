@@ -1,3 +1,4 @@
+import { minimumBuild, oneAccess, phoneAttendancePath, allowLocation, androidService, playListing } from "./src/lib/one-access";
 import { NextResponse, type NextRequest } from "next/server";
 import { blocksPreviewMutation, connectPreviewCookieName, previewReadOnlyMessage } from "./src/lib/connect-preview-policy";
 
@@ -14,6 +15,19 @@ export function middleware(request: NextRequest) {
   const preview = Boolean(request.cookies.get(connectPreviewCookieName)?.value);
   if (blocksPreviewMutation(request.method, request.nextUrl.pathname, preview)) {
     return NextResponse.json({ error: previewReadOnlyMessage, code: "read_only_preview" }, { status: 403, headers: { "Cache-Control": "private, no-store" } });
+  }
+  const ua = request.headers.get("user-agent") ?? "";
+  const path = request.nextUrl.pathname;
+  const gate = oneAccess(ua, request.headers.get("sec-ch-ua-platform"), minimumBuild());
+  const logout = path === "/api/connect/auth/session" && request.method === "DELETE";
+  if (gate && !logout && !androidService(ua, path)) {
+    const notice = gate === "update" ? UPDATE_MESSAGE : "Open DropX One from Google Play to continue.";
+    return NextResponse.json({ ok:false, error:notice, notice, code:"app_"+gate+"_required", playListing },
+      {status:426, headers:{"Cache-Control":"private, no-store"}});
+  }
+  if (request.method === "POST" && phoneAttendancePath(path) && !allowLocation(ua, path)) {
+    return NextResponse.json({ok:false,error:"Use your phone for attendance location.",code:"phone_required"},
+      {status:403, headers:{"Cache-Control":"private, no-store"}});
   }
   const response = NextResponse.next();
   response.headers.set("Cache-Control", "private, no-store, max-age=0");

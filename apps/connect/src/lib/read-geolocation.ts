@@ -29,6 +29,9 @@ function getCurrentPositionOnce(options: PositionOptions): Promise<GeolocationPo
 }
 
 export async function readResilientPosition(maximumAge = 30_000): Promise<GeolocationPosition> {
+  if (!/Android|iPhone/i.test(navigator.userAgent) || /Windows|Macintosh|CrOS|X11/i.test(navigator.userAgent)) {
+    throw new Error("Use your phone for attendance location.");
+  }
   try {
     const position = await getCurrentPositionOnce({ enableHighAccuracy: true, maximumAge, timeout: 20_000 });
     lastKnownPosition = position;
