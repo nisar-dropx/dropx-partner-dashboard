@@ -66,6 +66,7 @@ export function ConnectAdvances({ account, active = true, readOnly = false }: { 
   const [amount, setAmount] = useState("");
   const [purpose, setPurpose] = useState("");
   const [error, setError] = useState("");
+  const [submitError, setSubmitError] = useState("");
   const [notice, setNotice] = useState("");
   const [withdrawingId, setWithdrawingId] = useState("");
   const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set());
@@ -103,13 +104,14 @@ export function ConnectAdvances({ account, active = true, readOnly = false }: { 
   setReload(() => load(true));
 
   useEffect(() => {
-    setRows([]); setEligibleForAdvance(null); setShowForm(false);
+    setRows([]); setEligibleForAdvance(null); setShowForm(false); setSubmitError("");
     void load();
     return () => paymentRequest.current.cancel();
   }, [load]);
 
   function closeForm() {
     if (saving) return;
+    setSubmitError("");
     setShowForm(false);
     setAmount("");
     setPurpose("");
@@ -117,7 +119,8 @@ export function ConnectAdvances({ account, active = true, readOnly = false }: { 
 
   async function submit(event: FormEvent) {
     event.preventDefault();
-    if (readOnly) return;
+    if (readOnly || saving) return;
+    setSubmitError("");
     setSaving(true);
     setError("");
     setNotice("");
@@ -133,14 +136,20 @@ export function ConnectAdvances({ account, active = true, readOnly = false }: { 
         })
       });
       const payload = await response.json();
-      if (!response.ok) throw new Error(payload.error || "Unable to submit advance request.");
+      if (response.status >= 500 || (response.ok && payload.ok !== true)) throw new Error("Unconfirmed advance");
+      if (!response.ok) {
+        // A rejected submission does not invalidate the loaded history or eligibility.
+        setSubmitError(payload.error || "Unable to submit advance request.");
+        return;
+      }
       setAmount("");
       setPurpose("");
       setShowForm(false);
       setNotice(payload.notice || "Advance request submitted.");
       await load();
-    } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "Unable to submit advance request.");
+    } catch {
+      setShowForm(false);
+      setError("We could not confirm submission. Refresh and check your request history before trying again.");
     } finally {
       setSaving(false);
     }
@@ -320,6 +329,7 @@ export function ConnectAdvances({ account, active = true, readOnly = false }: { 
               />
               {purpose.length > 0 && purpose.trim().length < 10 ? <small className="dx-advance-hint">Please describe your reason (at least 10 characters)</small> : null}
             </label>
+            {submitError && <div className="dx-alert error" role="alert">{submitError}</div>}
             <div className="dx-advance-modal-actions">
               <button className="ghost" disabled={saving} onClick={closeForm} type="button">Cancel</button>
               <button className="submit" disabled={readOnly || !eligibleForAdvance || saving || purpose.trim().length < 10 || !amount || Number(amount) < 500 || Number(amount) > capacity.maxEligibleAmount} type="submit">

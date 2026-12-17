@@ -169,19 +169,24 @@ export async function POST(request: NextRequest) {
       accountId: account.accountId, locationId: account.locationId, amount, purpose, ...capacity
     });
     const result = { data: { id: created.requestId, amount, purpose, status: "pending" } };
-    await createAppNotification({
-      accountId: account.accountId,
-      companyId: account.companyId,
-      eventCode: "advance_request_raised",
-      profileType: account.profileType,
-      sourceKey: String(result.data.id),
-      variables: { amount: amount.toLocaleString("en-IN", { maximumFractionDigits: 2 }) }
-    });
-    await sendPaymentAdvanceRequestNotification(account.companyId, String(result.data.id));
+    // The request has committed. A notification failure must never invite a duplicate submission.
+    const notifications = await Promise.allSettled([
+      createAppNotification({
+        accountId: account.accountId,
+        companyId: account.companyId,
+        eventCode: "advance_request_raised",
+        profileType: account.profileType,
+        sourceKey: String(result.data.id),
+        variables: { amount: amount.toLocaleString("en-IN", { maximumFractionDigits: 2 }) }
+      }),
+      sendPaymentAdvanceRequestNotification(account.companyId, String(result.data.id))
+    ]);
+    const notificationFailed = notifications.some(item => item.status === "rejected");
+    if (notificationFailed) console.error("Advance notification failed", created.requestId);
     return NextResponse.json({
       ok: true,
       request: result.data,
-      notice: "Advance request submitted."
+      notice: notificationFailed ? "Advance submitted. A notification failed. Track the request in Advances." : "Advance request submitted."
     }, { status: 201 });
   } catch (error) {
     const message = error instanceof Error ? error.message : "Unable to submit advance request.";

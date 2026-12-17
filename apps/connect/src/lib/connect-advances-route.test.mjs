@@ -31,6 +31,7 @@ function fixture() {
   const source=ts.transpileModule(fs.readFileSync(new URL('../../app/api/connect/advances/route.ts',import.meta.url),'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;
   const fetch=async(url,options)=>{
     state.calls.push({url:String(url),...options});
+    if(state.timeout)throw Error('Timeout');
     if(state.upstreamError)return Response.json({error:state.upstreamError},{status:403});
     return Response.json(options.method==='GET' ? (state.missingEligibility?{}:{account:{eligibleForAdvance:state.eligible}}) : {ok:true},{status:options.method==='POST'?201:200});
   };
@@ -113,4 +114,11 @@ test('advance cards show a request reference and keep details and lifecycle coll
   assert.match(myRequests,/dx-approval-reference/);
   assert.match(myRequests,/View details & lifecycle/);
   assert.match(myRequests,/dx-request-expanded-details/);
+});
+
+test('an ambiguous submission is never retried or returned as a validation failure',async()=>{
+  const f=fixture();
+  f.state.timeout=true;
+  assert.equal((await f.POST(mutation('POST'))).status,502);
+  assert.equal(f.state.calls.length,1);
 });

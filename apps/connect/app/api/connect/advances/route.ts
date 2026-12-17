@@ -62,6 +62,7 @@ async function advanceService(request: Request, method: "GET" | "POST" | "PATCH"
 }
 
 async function mutate(request: Request, method: "POST" | "PATCH") {
+  let sent = false;
   try {
     if (cookies().get(connectPreviewCookieName)?.value) return NextResponse.json({ error: previewReadOnlyMessage }, { status: 403 });
     const body = await request.clone().json();
@@ -69,13 +70,14 @@ async function mutate(request: Request, method: "POST" | "PATCH") {
     if (account.profileType === "user" || !account.pageAccess.includes("advances")) {
       return NextResponse.json({ error: "Advance requests are not enabled for this account." }, { status: 403 });
     }
+    sent = true;
     const response = await advanceService(request, method);
     return new NextResponse(await response.text(), {
       status: response.status,
       headers: { "Content-Type": "application/json", "Cache-Control": "private, no-store" }
     });
   } catch (error) {
-    return NextResponse.json({ error: userFacingError(error, "Unable to update advance request.") }, { status: 400 });
+    return NextResponse.json({ error: userFacingError(error, "Unable to update advance request.") }, { status: sent ? 502 : 400 });
   }
 }
 

@@ -1,6 +1,6 @@
 import { resolveConnectApproverUserId } from "@/lib/connect-approver-identity";
 import { stationOperationsHeads } from "./people-operational-hierarchy-core";
-import { loadPeopleOperationalHierarchy } from "@/lib/people-operational-hierarchy";
+import { loadPayAdvanceStation } from "@/lib/people-operational-hierarchy";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 
 type AdvanceProfileType = "employee" | "contractor" | "workforce";
@@ -71,14 +71,50 @@ async function requesterPersonId(
   companyId: string,
   profileType: AdvanceProfileType,
   accountId: string
-) {
-  if (profileType === "workforce") return null;
+): Promise<string | null> {
+  if (profileType === "workforce") {
+    // An active manager can also have a workforce login. Exclude their original People identity.
+    const worker = await db().from("workforce").select("source_profile_type,source_profile_id")
+      .eq("company_id", companyId).eq("id", accountId).maybeSingle();
+    if (worker.error) throw Error(worker.error.message);
+    const source = worker.data;
+    if (!source?.source_profile_id || !["contractor", "employee"].includes(source.source_profile_type)) return null;
+    return requesterPersonId(companyId, source.source_profile_type, source.source_profile_id);
+  }
+  const asOf = indiaToday();
   const workerColumn = profileType === "employee" ? "employee_id" : "contractor_id";
   const engagement = await db().from("hr_engagements").select("id,person_id,status")
     .eq("company_id", companyId).eq("worker_type", profileType).eq(workerColumn, accountId)
-    .eq("status", "active").order("start_date", { ascending: false }).limit(1).maybeSingle();
+    .eq("status", "active").lte("start_date", asOf).or(`end_date.is.null,end_date.gte.${asOf}`)
+    .order("start_date", { ascending: false }).limit(1).maybeSingle();
   if (engagement.error) throw new Error(engagement.error.message);
   return engagement.data?.person_id ?? null;
+}
+
+function singleRelation<T>(row: T | T[] | null | undefined): T | null {
+  if (Array.isArray(row)) return row.length === 1 ? row[0] : null;
+  return row ?? null;
+}
+
+// Product access alone is insufficient. Never infer the business from a parent
+// station, the approver's office or a generic "operations" membership.
+async function lastMileLocation(companyId: string, locationId: string) {
+  if (!locationId) return false;
+  const {data, error} = await db().from("stations")
+    .select("provider_id,providers!stations_provider_id_fkey(code,is_active,company_id),location_models(code,is_active,company_id,provider_id)")
+    .eq("id", locationId).eq("company_id", companyId).eq("is_active", true)
+    .eq("lifecycle_status", "active").eq("is_ho", false).maybeSingle();
+  if (error) throw Error("Could not verify the advance location. Please retry.");
+  const provider = singleRelation(data?.providers);
+  const model = singleRelation(data?.location_models);
+  if (!provider?.is_active || !model?.is_active || provider.company_id !== companyId ||
+      model.company_id !== companyId || model.provider_id !== data?.provider_id) return false;
+  return (provider.code === "AMAZON" && ["EDSP", "AMXL", "XPT"].includes(model.code)) ||
+    (provider.code === "FLIPKART" && ["MDH", "ODH"].includes(model.code));
+}
+
+function isLastMileHead(code?: string, title?: string) {
+  return code?.trim().toUpperCase() === "HLM" || /\bhead\b.*\blast[ -]*mile\b|\blast[ -]*mile\b.*\bhead\b/i.test(title || "");
 }
 
 /** Solid-line manager with a DropX One login; walks up past unavailable / excluded people. */
@@ -86,6 +122,7 @@ async function reportingManagerApprover(
   companyId: string,
   profileType: AdvanceProfileType,
   accountId: string,
+  allowsLastMile: () => Promise<boolean>,
   excludePersonIds: Set<string> = new Set()
 ): Promise<ManagerApprover | null> {
   if (profileType === "workforce") return null;
@@ -93,7 +130,8 @@ async function reportingManagerApprover(
   const workerColumn = profileType === "employee" ? "employee_id" : "contractor_id";
   const engagement = await db().from("hr_engagements").select("id,person_id,status")
     .eq("company_id", companyId).eq("worker_type", profileType).eq(workerColumn, accountId)
-    .eq("status", "active").order("start_date", { ascending: false }).limit(1).maybeSingle();
+    .eq("status", "active").lte("start_date", asOf).or(`end_date.is.null,end_date.gte.${asOf}`)
+    .order("start_date", { ascending: false }).limit(1).maybeSingle();
   if (engagement.error) throw new Error(engagement.error.message);
   if (!engagement.data) return null;
 
@@ -119,15 +157,21 @@ async function reportingManagerApprover(
     seen.add(relationship.data.manager_assignment_id);
 
     const managerAssignment = await db().from("hr_work_assignments")
-      .select("id,engagement_id,position_title")
+      .select("id,engagement_id,position_title,effective_from,effective_to,is_primary,designations(code,name)")
       .eq("company_id", companyId).eq("id", relationship.data.manager_assignment_id).maybeSingle();
     if (managerAssignment.error) throw new Error(managerAssignment.error.message);
     if (!managerAssignment.data) return null;
 
+    currentAssignmentId = managerAssignment.data.id;
+    if (!managerAssignment.data.is_primary || managerAssignment.data.effective_from > asOf ||
+        (managerAssignment.data.effective_to && managerAssignment.data.effective_to < asOf)) continue;
+    const role = singleRelation(managerAssignment.data.designations);
+    if (isLastMileHead(role?.code, [role?.name, managerAssignment.data.position_title].join(" ")) &&
+        !await allowsLastMile()) return null;
     const managerEngagement = await db().from("hr_engagements").select("id,person_id,status")
+      .lte("start_date", asOf).or(`end_date.is.null,end_date.gte.${asOf}`)
       .eq("company_id", companyId).eq("id", managerAssignment.data.engagement_id).maybeSingle();
     if (managerEngagement.error) throw new Error(managerEngagement.error.message);
-    currentAssignmentId = managerAssignment.data.id;
     if (!managerEngagement.data || managerEngagement.data.status !== "active") continue;
     if (managerEngagement.data.person_id === engagement.data.person_id) continue;
     if (excludePersonIds.has(managerEngagement.data.person_id)) continue;
@@ -154,32 +198,35 @@ async function reportingManagerApprover(
 async function stationManagerApprover(
   companyId: string,
   locationId: string,
+  allowsLastMile: () => Promise<boolean>,
   excludePersonIds: Set<string>
 ): Promise<ManagerApprover> {
-  const hierarchy = await loadPeopleOperationalHierarchy(companyId, [locationId]);
-  if (hierarchy.error) throw new Error(hierarchy.error);
-  const station = hierarchy.byLocation.get(locationId);
-  const clusterManagers = (station?.clusterManagers ?? []).filter((manager) => !excludePersonIds.has(manager.personId));
-  const areaManagers = (station?.areaOperationsManagers ?? []).filter((manager) => !excludePersonIds.has(manager.personId));
-  if (clusterManagers.length > 1 && clusterManagers[0].supportCount === clusterManagers[1].supportCount) {
-    throw new Error("More than one Cluster Manager is mapped equally to this station. Correct Managed locations in People before submitting the advance.");
-  }
+  const { station, scopedHead } = await loadPayAdvanceStation(companyId, locationId);
   const heads = stationOperationsHeads(station);
-  if (heads.length > 1) {
-    throw new Error("Multiple Heads of Operations are mapped to this station. Ask People to confirm the advance approver.");
+  const levels = [
+    { managers: station.clusterManagers, label: "Cluster Manager" },
+    { managers: station.areaOperationsManagers, label: "Area Operations Manager" },
+    { managers: heads, label: "Head of Operations" }
+  ];
+  for (const { managers, label } of levels) {
+    const candidates = managers.filter(m => !excludePersonIds.has(m.personId));
+    for (const [index, manager] of candidates.entries()) {
+      if (candidates[index+1] && (managers === heads || manager.supportCount === candidates[index+1].supportCount)) {
+        throw new Error("Multiple " + label + "s are mapped equally to this station. Ask People to confirm the advance approver.");
+      }
+      if (isLastMileHead(manager.designationCode ?? "", manager.role) && !await allowsLastMile()) continue;
+      const userId = await resolveConnectApproverUserId(companyId, manager.personId);
+      if (userId) return { personId: manager.personId, userId, stepName: label+" approval", resolvedVia: "station_manager" };
+    }
   }
-  const manager = clusterManagers[0] ?? areaManagers[0] ?? heads.find(head => !excludePersonIds.has(head.personId));
-  if (!manager) {
-    throw new Error("No reporting manager, Cluster Manager, Area Operations Manager or mapped Head of Operations is available for this advance. Fix the People reporting line or Managed locations.");
+  // A failed or excluded mapped head cannot be replaced by someone with a different access scope.
+  if (!heads.length && await allowsLastMile()) {
+    const head = await scopedHead();
+    if (head && !excludePersonIds.has(head.personId)) {
+      return { ...head, stepName: "Head of Last Mile approval", resolvedVia: "station_manager" };
+    }
   }
-  const userId = await resolveConnectApproverUserId(companyId, manager.personId);
-  if (!userId) throw new Error(`${manager.name} does not have an active DropX One approval login.`);
-  return {
-    personId: manager.personId,
-    userId,
-    stepName: heads.length ? "Head of Operations approval" : clusterManagers.length ? "Cluster Manager approval" : "Area Operations Manager approval",
-    resolvedVia: "station_manager"
-  };
+  throw new Error("No reporting manager or eligible station approver is available. Ask People to check this station’s approval mapping.");
 }
 
 /** Prefer the requester's solid-line manager; fall back to station CLM, AOM or Head of Operations only when needed. */
@@ -193,14 +240,17 @@ export async function resolvePayAdvanceManagerApprover(input: {
   const personId = await requesterPersonId(input.companyId, input.profileType, input.accountId);
   const exclude = new Set(input.excludePersonIds ?? []);
   if (personId) exclude.add(personId);
+  let lastMile: Promise<boolean> | undefined;
+  const allowsLastMile = () => lastMile ??= lastMileLocation(input.companyId, input.locationId);
   const reporting = await reportingManagerApprover(
     input.companyId,
     input.profileType,
     input.accountId,
+    allowsLastMile,
     exclude
   );
   if (reporting) return reporting;
-  return stationManagerApprover(input.companyId, input.locationId, exclude);
+  return stationManagerApprover(input.companyId, input.locationId, allowsLastMile, exclude);
 }
 
 /** Pay advances have exactly one operational approval and one Finance processing decision. */
@@ -223,11 +273,14 @@ export async function openPayAdvanceApproval(input: {
     resolvePayAdvanceManagerApprover(input),
     financeApprover(input.companyId)
   ]);
-  if (manager.userId === finance.userId) throw new Error("The operational approver and Finance processor must be different people.");
-  const requesterUserId = input.requesterUserId
-    || (await requesterPersonId(input.companyId, input.profileType, input.accountId)
-      .then(async (personId) => personId ? resolveConnectApproverUserId(input.companyId, personId) : null))
-    || manager.userId;
+  if (manager.userId === finance.userId || manager.personId === finance.personId) throw new Error("The operational approver and Finance processor must be different people.");
+  const requester = await requesterPersonId(input.companyId, input.profileType, input.accountId);
+  if (requester && [manager.personId, finance.personId].includes(requester)) throw Error("You cannot approve your own advance.");
+  const login = input.requesterUserId || (requester && input.profileType !== "workforce"
+    ? await resolveConnectApproverUserId(input.companyId, requester) : null);
+  if (login && [manager.userId, finance.userId].includes(login)) throw Error("You cannot approve your own advance.");
+  // The existing workforce RPC records a submitting operator when there is no portal login.
+  const requesterUserId = login || manager.userId;
   const steps = [
     {
       step_type: "manager", step_name: manager.stepName,
