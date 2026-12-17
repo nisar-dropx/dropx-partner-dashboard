@@ -38,3 +38,13 @@ test("no Dalvik workspace exception or client-only profile bypass",()=>{
   assert.equal(allowLocation("iPhone",base+"location-heartbeat"),false);
   assert.equal(phoneAttendancePath(base+"requests"),false);
 });
+
+import { upgradedPhoneAgent } from "./one-access.ts";
+test("legacy native login accepts one full app identifier while preserving the original login",()=>{
+  const suffix = " DropXDevice/" + "a".repeat(64);
+  assert.equal(upgradedPhoneAgent(old,current+suffix),old+suffix);
+  for(const invalid of [old, desktop, service, phone, "", current+suffix+suffix, current+suffix+"b", current+suffix.slice(0,-1)])
+    assert.equal(upgradedPhoneAgent(old,invalid+([phone,desktop,service].includes(invalid)?suffix:"")),null);
+  for(const prior of [phone,desktop,service,"",old+suffix,old+" DropXDevice/broken"])
+    assert.equal(upgradedPhoneAgent(prior,current+suffix),null);
+});

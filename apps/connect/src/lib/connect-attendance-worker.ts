@@ -1,4 +1,5 @@
 import "server-only";
+import { upgradedPhoneAgent } from "./one-access";
 
 import { createHash } from "crypto";
 import { cookies } from "next/headers";
@@ -33,7 +34,7 @@ async function activeConnectSession() {
   const sessionHash = createHash("sha256").update(token).digest("hex");
   const sessionResult = await supabaseAdmin
     .from("connect_login_sessions")
-    .select("id, country_code, mobile_number, expires_at, revoked_at")
+    .select("id, country_code, mobile_number, expires_at, revoked_at, user_agent")
     .eq("session_hash", sessionHash)
     .maybeSingle();
   if (sessionResult.error) throw new Error(sessionResult.error.message);
@@ -47,10 +48,12 @@ async function activeConnectSession() {
 export async function resolveConnectAttendanceWorker({
   accountId,
   profileType,
+  nativeShiftAgent,
   requirePeopleScope = false
 }: {
   accountId: string;
   profileType: string;
+  nativeShiftAgent?: string;
   requirePeopleScope?: boolean;
 }): Promise<ConnectAttendanceWorker> {
   if (!supabaseAdmin) throw new Error("Supabase service role key is not configured.");
@@ -101,6 +104,18 @@ export async function resolveConnectAttendanceWorker({
       : [];
     if (!designation || !scopes.includes("people")) {
       throw new Error("Location continuity is not enabled for this workforce designation.");
+    }
+  }
+  if (!preview && nativeShiftAgent && (resolvedProfileType === "employee" || resolvedProfileType === "contractor")) {
+    const original = String(session.user_agent ?? "");
+    const updated = upgradedPhoneAgent(original, nativeShiftAgent);
+    if (updated) {
+      // Compare and swap on the same unexpired authenticated session. The
+      // receiving service still checks the current shift and device binding.
+      const result = await supabaseAdmin.from("connect_login_sessions")
+        .update({ user_agent: updated }).eq("id", session.id).eq("user_agent", original)
+        .is("revoked_at", null).gt("expires_at", new Date().toISOString());
+      if (result.error) console.warn("Native attendance session refresh unavailable", result.error.code);
     }
   }
   const biometricId = String(row.biometric_id ?? "");

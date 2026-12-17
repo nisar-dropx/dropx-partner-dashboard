@@ -62,7 +62,7 @@ export async function GET(request: NextRequest) {
     const accountId = request.nextUrl.searchParams.get("accountId") ?? "";
     const profileType = request.nextUrl.searchParams.get("profileType") ?? "";
     if (!accountId) throw new Error("Account is required.");
-    const worker = await resolveConnectAttendanceWorker({ accountId, profileType });
+    const worker = await resolveConnectAttendanceWorker({ accountId, profileType, nativeShiftAgent: request.headers.get("user-agent") ?? "" });
     const payload = await loadConnectPunchStatus(worker);
     return NextResponse.json(payload);
   } catch (error) {

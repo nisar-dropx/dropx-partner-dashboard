@@ -41,3 +41,14 @@ export function allowLocation(ua: string, path: string) {
   return /\biPhone\b/i.test(ua) && !/Windows|Macintosh|CrOS|X11|Android/i.test(ua)
     && /\/(punch|support-evidence)\/?$/.test(path);
 }
+
+// The 180-day session may predate the app's device identifier. Only enrich an
+// existing native login. Never replace a device, promote a web login, or infer
+// identity from the length of a push-registration header.
+export function upgradedPhoneAgent(stored: string, current: string) {
+  if (!nativeOne(stored) || !nativeOne(current) || !/\bMobile\b/i.test(stored)
+    || !/\bMobile\b/i.test(current) || /DropXDevice/i.test(stored)
+    || (current.match(/DropXDevice/gi) ?? []).length !== 1) return null;
+  const id = current.match(/\sDropXDevice\/([a-f0-9]{64})(?:\s|$)/i)?.[1];
+  return id ? stored + " DropXDevice/" + id.toLowerCase() : null;
+}
