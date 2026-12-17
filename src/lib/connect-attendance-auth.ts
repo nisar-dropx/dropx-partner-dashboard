@@ -74,11 +74,13 @@ export async function resolveConnectAttendanceWorker({
   const idColumn = resolvedProfileType === "employee" ? "employee_code" : "dropx_id";
   const designationColumn = resolvedProfileType === "employee" ? "designation_id" : "designation";
   const person = resolvedProfileType === "employee" || resolvedProfileType === "contractor";
-  const result = await supabaseAdmin
-    .from(table)
-    .select(`id, company_id, mobile, mobile_country_code, biometric_id, full_name, location_id, ${idColumn}, ${designationColumn}${person ? ", is_active, deleted_at" : ""}`)
-    .eq("id", accountId)
-    .maybeSingle();
+  const profileQuery = supabaseAdmin.from(table);
+  const query = resolvedProfileType==="employee"
+    ? profileQuery.select("id,company_id,mobile,mobile_country_code,biometric_id,full_name,location_id,employee_code,designation_id,is_active,deleted_at")
+    : resolvedProfileType==="contractor"
+      ? profileQuery.select("id,company_id,mobile,mobile_country_code,biometric_id,full_name,location_id,dropx_id,designation,is_active,deleted_at")
+      : profileQuery.select("id,company_id,mobile,mobile_country_code,biometric_id,full_name,location_id,dropx_id,designation");
+  const result = await query.eq("id",accountId).maybeSingle();
   if (result.error) throw new Error(result.error.message);
   const row = result.data;
   if (!row) throw new Error("Workforce account not found.");
@@ -109,7 +111,7 @@ export async function resolveConnectAttendanceWorker({
   const biometricId = String(row.biometric_id ?? "");
   const enrolmentId = cleanEnrolmentId(biometricId) || String(row.id).replace(/-/g, "").slice(0, 16);
   return {
-    ...(mobileTrace ? { loginAgent: String(session.user_agent ?? ""), activePerson: person && row.is_active === true && !row.deleted_at } : {}),
+    ...(mobileTrace ? { loginAgent: String(session.user_agent ?? ""), activePerson: person && "is_active" in row && row.is_active === true && "deleted_at" in row && !row.deleted_at } : {}),
     companyId: row.company_id as string,
     profileId: row.id as string,
     profileType: resolvedProfileType,
