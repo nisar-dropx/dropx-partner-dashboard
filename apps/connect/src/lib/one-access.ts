@@ -19,7 +19,7 @@ export function oneAccess(ua: string, platform: string | null, minimum: number) 
   if (/^Dart\//.test(ua)) return minimum ? "update" : null;
   // Native HTTP calls from the Android foreground service use Dalvik. This
   // exception grants no access to the workspace or to unauthenticated data.
-  if (/\bAndroid\b/i.test(ua) || /^"?Android"?$/i.test(platform ?? "")) return "install";
+  if (/\bAndroid\b/i.test(ua) || /^"?Android"?$/i.test(platform ?? "")) return "prompt";
   return null;
 }
 

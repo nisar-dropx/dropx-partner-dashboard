@@ -1,4 +1,4 @@
-import { minimumBuild, oneAccess, phoneAttendancePath, allowLocation, androidService, playListing } from "./src/lib/one-access";
+import { minimumBuild, oneAccess, phoneAttendancePath, allowLocation, playListing } from "./src/lib/one-access";
 import { NextResponse, type NextRequest } from "next/server";
 import { blocksPreviewMutation, connectPreviewCookieName, previewReadOnlyMessage } from "./src/lib/connect-preview-policy";
 
@@ -20,8 +20,8 @@ export function middleware(request: NextRequest) {
   const path = request.nextUrl.pathname;
   const gate = oneAccess(ua, request.headers.get("sec-ch-ua-platform"), minimumBuild());
   const logout = path === "/api/connect/auth/session" && request.method === "DELETE";
-  if (gate && !logout && !androidService(ua, path)) {
-    const notice = gate === "update" ? UPDATE_MESSAGE : "Open DropX One from Google Play to continue.";
+  if (gate === "update" && !logout) {
+    const notice = UPDATE_MESSAGE;
     return NextResponse.json({ ok:false, error:notice, notice, code:"app_"+gate+"_required", playListing },
       {status:426, headers:{"Cache-Control":"private, no-store"}});
   }

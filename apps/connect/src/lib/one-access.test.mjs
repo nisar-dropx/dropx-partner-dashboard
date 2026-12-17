@@ -7,10 +7,10 @@ const current = old + " DropXBuild/43";
 const desktop = "Mozilla/5.0 (Macintosh; Intel Mac OS X) Safari";
 const service = "Dalvik/2.1.0 (Linux; Android 15; Pixel)";
 const base = "/api/connect/attendance/";
-test("Android web, installed web shortcuts and other WebViews require Play",()=>{
+test("Android web, installed web shortcuts and other WebViews offer Play without blocking workspace access",()=>{
   for(const ua of [phone, "Linux; Android 12 Chrome",phone+" DropXBuild/43"])
-    assert.equal(oneAccess(ua,null,0),"install");
-  assert.equal(oneAccess("Chrome",'"Android"',43),"install");
+    assert.equal(oneAccess(ua,null,0),"prompt");
+  assert.equal(oneAccess("Chrome",'"Android"',43),"prompt");
 });
 test("only apply mandatory update when released and accept subsequent builds",()=>{
   assert.equal(oneAccess(old,null,0),null);
