@@ -127,7 +127,10 @@ public class LocationTrackingService extends Service {
     locationModeReceiver = new BroadcastReceiver() {
       @Override
       public void onReceive(Context context, Intent intent) {
-        if (verified) refreshLocationEnabledAlert();
+        if (verified && (!PunchPolicy.people(activeType) || PunchSync.allowed(context))) {
+          try { refreshLocationEnabledAlert(); }
+          catch (SecurityException revoked) { pauseReadings(); stopSelf(); }
+        }
       }
     };
     registerReceiver(locationModeReceiver, new IntentFilter(LocationManager.MODE_CHANGED_ACTION));
@@ -297,8 +300,14 @@ public class LocationTrackingService extends Service {
    * less often than this loop runs.
    */
   private void runIntegrityCheck() {
-    refreshLocationEnabledAlert();
-    refreshInternetEnabledAlert();
+    try {
+      refreshLocationEnabledAlert();
+      refreshInternetEnabledAlert();
+    } catch (SecurityException revoked) {
+      pauseReadings();
+      stopSelf();
+      return;
+    }
     // Some OEMs (reproduced on a Motorola/MTK device) let the worker swipe away the ongoing
     // "Active" tracking notification from the shade even with setOngoing(true) — the
     // foreground service itself keeps running underneath (Android doesn't tie the two

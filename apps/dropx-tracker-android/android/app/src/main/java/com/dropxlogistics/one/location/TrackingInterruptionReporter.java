@@ -97,7 +97,7 @@ public final class TrackingInterruptionReporter {
 
   private static String readStream(InputStream in) {
     if (in == null) return "";
-    try (Scanner scanner = new Scanner(in, StandardCharsets.UTF_8).useDelimiter("\\A")) {
+    try (Scanner scanner = new Scanner(in, "UTF-8").useDelimiter("\\A")) {
       return scanner.hasNext() ? scanner.next() : "";
     } catch (Exception e) {
       return "";

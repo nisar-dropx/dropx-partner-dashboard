@@ -31,7 +31,7 @@ const config: CapacitorConfig = {
     // UA token lets the server (see apps/connect's WorkspaceLayout) detect the native app
     // DEFINITIVELY via a header, before rendering anything, and omit that link's markup
     // entirely for native-app requests rather than just hiding it after the fact.
-    appendUserAgent: "DropXOneNative/1"
+    appendUserAgent: "DropXOneNative/1 DropXBuild/43"
   }
 };
 
