@@ -1,0 +1,55 @@
+.page {
+  min-height: 100dvh;
+  display: grid;
+  place-items: center;
+  padding: max(18px, env(safe-area-inset-top)) 14px max(18px, env(safe-area-inset-bottom));
+  color: #191b36;
+  background: radial-gradient(ellipse at top, #fff0e6, transparent 54%), #f3f4fa;
+}
+.card {
+  width: min(100%, 390px);
+  text-align: center;
+  background: white;
+  border-radius: 26px;
+  overflow: hidden;
+  box-shadow: 0 20px 55px #26234314, 0 2px 5px #29224008;
+  border: 1px solid #fff;
+}
+.hero {
+  background: linear-gradient(165deg, #fff8f1, #fff0e9 55%, #fff);
+  padding-top: 23px;
+}
+.brand { display: flex; gap: 5px; align-items: center; justify-content: center }
+.brand img { object-fit: contain }
+.brand b { font-size: 11px; letter-spacing: .05em; background: #1b203a; color: white; padding: 4px 6px; border-radius: 6px }
+.art { display: block; margin: 14px auto 0; width: 100%; height: clamp(114px, 24dvh, 190px) }
+.body { padding: 17px clamp(16px, 6vw, 28px) 22px }
+.body h1 { margin: 0; letter-spacing: -.045em; font-size: clamp(24px, 6.9vw, 29px); line-height: 1.15; font-weight: 730 }
+.body p { margin: 11px auto 22px; color: #565d77; font-size: 15px; line-height: 1.5; max-width: 310px; text-wrap: balance }
+.download {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 52px;
+  gap: 7px;
+  border-radius: 14px;
+  text-decoration: none;
+  font-size: 15px;
+  font-weight: 660;
+  color: #fff;
+  background: linear-gradient(110deg, #cf400e, #c62852);
+  box-shadow: 0 6px 15px #ce391c26;
+}
+.download:active { transform: translateY(1px) }
+.download:focus-visible { outline: 3px solid #282c6b; outline-offset: 3px }
+.body .hint { margin: 15px auto 0; font-size: 13px; color: #626981 }
+.hint strong { color: #242b49 }
+.links { display: flex; gap: 22px; justify-content: center; border-top: 1px solid #eef0f6 }
+.links a { padding: 17px 0; font-size: 12px; font-weight: 500; color: #58617b; text-decoration: none }
+.links a:hover { text-decoration: underline }
+@media (max-height: 590px) {
+  .hero { padding-top: 12px }
+  .art { margin-top: 3px; height: 86px }
+  .body { padding-block: 9px 13px }
+  .body p { margin: 8px auto 13px }
+}

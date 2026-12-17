@@ -7,7 +7,7 @@ export function minimumBuild() {
 }
 
 export function nativeOne(ua: string) {
-  return /\bAndroid\b/i.test(ua) && /\bDropXOneNative\/\d+\b/.test(ua)
+  return /\bAndroid\b/i.test(ua) && /; wv\b/i.test(ua) && /\bDropXOneNative\/\d+\b/.test(ua)
     && !/Windows|Macintosh|CrOS|X11/i.test(ua);
 }
 
@@ -19,7 +19,7 @@ export function oneAccess(ua: string, platform: string | null, minimum: number) 
   if (/^Dart\//.test(ua)) return minimum ? "update" : null;
   // Native HTTP calls from the Android foreground service use Dalvik. This
   // exception grants no access to the workspace or to unauthenticated data.
-  if (/\bAndroid\b/i.test(ua) || /^"?Android"?$/i.test(platform ?? "")) return "prompt";
+  if (/\bAndroid\b/i.test(ua) || /^"?Android"?$/i.test(platform ?? "")) return "install";
   return null;
 }
 
