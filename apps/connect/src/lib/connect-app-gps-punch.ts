@@ -1,4 +1,5 @@
 import "server-only";
+import { suspectMorningReversal } from "@/lib/biometric/night-window";
 
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import type { ConnectAttendanceWorker } from "@/lib/connect-attendance-worker";
@@ -454,16 +455,18 @@ export async function loadConnectPunchStatus(worker: ConnectAttendanceWorker) {
   const stationSettings = await resolveStationAttendanceSettings(shift.locationId ?? worker.locationId);
   const people = worker.profileType==="employee" || worker.profileType==="contractor";
   // Tracking follows the last labelled punch, independently of payroll first/last treatment.
-  const {data:latest} = people ? await supabaseAdmin.from("attendance_punches")
-    .select("punch_time,punch_label,location_id,calculated")
+  const {data:recent} = people ? await supabaseAdmin.from("attendance_punches")
+    .select("punch_time,punch_date,punch_label,location_id,calculated")
     .eq("company_id",worker.companyId).eq("profile_type",worker.profileType).eq("account_id",worker.profileId)
     .or("calculated.eq.true,is_flagged.eq.true")
-    .gte("punch_time",new Date(Date.now()-86400000).toISOString()).lte("punch_time",new Date().toISOString())
-    .order("punch_time",{ascending:false}).order("punch_order",{ascending:false}).limit(1).maybeSingle() : {data:null};
+    .gte("punch_time",new Date(Date.now()-2*86400000).toISOString()).lte("punch_time",new Date().toISOString())
+    .order("punch_time",{ascending:false}).order("punch_order",{ascending:false}).limit(3) : {data:null};
+  const latest=recent?.[0];
   const {data:policy}=people ? await supabaseAdmin.from("hr_company_settings")
     .select("maximum_daily_minutes,location_integrity_enabled,outside_station_tracking_enabled,overnight_shift_pairing_enabled")
     .eq("company_id",worker.companyId).maybeSingle() : {data:null};
   const trackingOpen=people ? Boolean(latest?.calculated && latest.location_id && policy?.location_integrity_enabled &&
+    !suspectMorningReversal(recent??[],Number(policy.maximum_daily_minutes??600)) &&
     policy.outside_station_tracking_enabled!==false && /^in\d*$/i.test(latest.punch_label) &&
     (policy.overnight_shift_pairing_enabled!==false || istDate(new Date(latest.punch_time))===istDate(new Date())) &&
     Date.now()-Date.parse(latest.punch_time)<Math.min(1440,Number(policy.maximum_daily_minutes??600))*60000 &&

@@ -1,4 +1,5 @@
 import "server-only";
+import { suspectMorningReversal } from "./night-window";
 import { cookies } from "next/headers";
 import { createHash } from "node:crypto";
 import type { ConnectAttendanceWorker } from "@/lib/connect-attendance-auth";
@@ -16,15 +17,16 @@ export async function phoneDuty(request:Request, worker:ConnectAttendanceWorker,
   const [duty,policy]=await Promise.all([
     db.from("attendance_punches").select("punch_label,punch_date,punch_time,location_id,enrolment_id,calculated")
       .eq("company_id",worker.companyId).eq("profile_type",worker.profileType).eq("account_id",worker.profileId)
-      .gte("punch_time",new Date(now-86400000).toISOString()).lte("punch_time",new Date(now).toISOString())
-      .or("calculated.eq.true,is_flagged.eq.true").order("punch_time",{ascending:false}).order("punch_order",{ascending:false}).limit(1).maybeSingle(),
+      .gte("punch_time",new Date(now-2*86400000).toISOString()).lte("punch_time",new Date(now).toISOString())
+      .or("calculated.eq.true,is_flagged.eq.true").order("punch_time",{ascending:false}).order("punch_order",{ascending:false}).limit(3),
     db.from("hr_company_settings").select("location_integrity_enabled,outside_station_tracking_enabled,maximum_daily_minutes,overnight_shift_pairing_enabled,dropx_one_device_binding_enabled")
       .eq("company_id",worker.companyId).maybeSingle()
   ]);
   if(duty.error || policy.error) throw new Error("Unable to check mobile attendance policy.");
-  const p=duty.data, c=policy.data;
+  const p=duty.data?.[0], c=policy.data;
   if(!p?.calculated || !p.location_id || !c?.location_integrity_enabled || c.outside_station_tracking_enabled===false ||
     (c.overnight_shift_pairing_enabled===false && p.punch_date!==istDate(new Date(now))) ||
+    suspectMorningReversal(duty.data??[], Number(c.maximum_daily_minutes??600)) ||
     !activeWindow(p.punch_label,Date.parse(p.punch_time),captured,now,Number(c.maximum_daily_minutes??600))) return null;
   if(c.dropx_one_device_binding_enabled){
     const binding=await db.from("connect_account_devices").select("device_id").eq("company_id",worker.companyId)

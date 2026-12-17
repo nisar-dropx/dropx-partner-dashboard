@@ -410,10 +410,10 @@ test("daily rebuild keeps padded evidence when canonical spelling hits a physica
 
   assert.match(conflictFallback, /code === "23505"/);
   const retainedMutation = conflictFallback.slice(
-    conflictFallback.indexOf('.update({ punch_order: order, punch_label: punchLabel(order) })'),
+    conflictFallback.indexOf('.update({ punch_order: order, punch_label: closingId === group.keeper.id ? punchLabel(order + 1) : punchLabel(order) })'),
     conflictFallback.indexOf('.eq("company_id", companyId)')
   );
-  assert.match(retainedMutation, /punch_order: order, punch_label: punchLabel\(order\)/);
+  assert.match(retainedMutation, /punch_order: order, punch_label: closingId === group\.keeper\.id \? punchLabel\(order \+ 1\) : punchLabel\(order\)/);
   assert.doesNotMatch(retainedMutation, /enrolment_id\s*:/);
   assert.match(conflictFallback, /\.eq\("company_id", companyId\)/);
   assert.match(conflictFallback, /\.eq\("id", group\.keeper\.id\)/);

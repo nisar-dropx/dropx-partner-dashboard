@@ -722,6 +722,7 @@ export async function POST(request: NextRequest) {
     const active = enrolment.status === "Active"
       || await isWithinConfirmedLastWorkingDay(device.company_id, enrolment.profile_type, enrolment.employee_id, enrolment.account_id);
     const punchDate = await resolveAttendanceWorkDate({
+      biometric: true,
       accountId: enrolment.account_id,
       companyId: device.company_id,
       employeeId: enrolment.employee_id,
@@ -836,12 +837,18 @@ export async function POST(request: NextRequest) {
       });
     }
 
+    let recordedLabel = punchLabel(nextOrder);
+    if (nextOrder === 3 && punchDate !== istDate(punchTime)) {
+      const saved = await supabaseAdmin.from("attendance_punches").select("punch_label")
+        .eq("company_id", device.company_id).eq("id", punchResult.data.id).maybeSingle();
+      recordedLabel = saved.data?.punch_label ?? recordedLabel;
+    }
     return Response.json({
       ok: true,
       enrolmentId: canonicalEnrolmentId,
       punchDate,
       punchOrder: nextOrder,
-      punchLabel: punchLabel(nextOrder)
+      punchLabel: recordedLabel
     });
   } catch (error) {
     console.error("Biometric punch webhook failed:", error);

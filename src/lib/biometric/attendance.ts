@@ -1,3 +1,4 @@
+import { rosterNight, closesOddNight } from "./night-window";
 import { supabaseAdmin } from "../supabase-admin";
 import {
   buildHistoricalBiometricOwnershipWindows,
@@ -382,7 +383,7 @@ export async function loadWorkerShiftWindow({
   if (!supabaseAdmin) return null;
   const admin = supabaseAdmin;
   const isEmployee = profileType === "employee" || Boolean(employeeId);
-  const workerId = isEmployee ? employeeId : (accountId ?? fieldExecutiveId);
+  const workerId = isEmployee ? (employeeId ?? accountId) : (accountId ?? fieldExecutiveId);
   if (!workerId) return null;
 
   const roster = await admin
@@ -466,6 +467,7 @@ export async function loadWorkerShiftWindow({
  * overnight and maximum-work-span limits both allow it.
  */
 export async function resolveAttendanceWorkDate({
+  biometric = false,
   accountId,
   companyId,
   employeeId,
@@ -480,6 +482,7 @@ export async function resolveAttendanceWorkDate({
   enrolmentId: string;
   fieldExecutiveId?: string | null;
   profileType?: string | null;
+  biometric?: boolean;
   punchTime: Date;
 }) {
   if (!supabaseAdmin) return istDate(punchTime);
@@ -504,21 +507,21 @@ export async function resolveAttendanceWorkDate({
 
   const previousPunches = await supabaseAdmin
     .from("attendance_punches")
-    .select("punch_time")
+    .select("punch_time,account_id,employee_id,profile_type,source")
     .eq("company_id", companyId)
     .in("enrolment_id", biometricIdVariants([enrolmentId]))
     .eq("punch_date", previousDate)
     .eq("calculated", true)
     .order("punch_time", { ascending: true });
-  if (previousPunches.error || !previousPunches.data?.length) {
-    return calendarDate;
-  }
-
-  const firstPunch = new Date(previousPunches.data[0].punch_time);
-  const elapsedMinutes = (punchTime.getTime() - firstPunch.getTime()) / 60000;
+  if (previousPunches.error) return calendarDate;
+  const previous = previousPunches.data ?? [];
   const maximumDailyMinutes = Math.max(1, Number(settings.data?.maximum_daily_minutes ?? 960));
-  if (elapsedMinutes <= 0 || elapsedMinutes > maximumDailyMinutes) return calendarDate;
-
+  // No prior scan can be a late arrival after midnight. Only apply this
+  // exception to People profiles within the early hours of a night shift.
+  const owner = accountId ?? employeeId;
+  const people = biometric && owner && (profileType === "employee" || profileType === "contractor");
+  if (people && previous.some(row => (row.account_id ?? row.employee_id) !== owner || row.profile_type !== profileType)) return calendarDate;
+  if (!previous.length && (!people || punchTime.getTime() >= istDateTime(calendarDate, "03:00").getTime())) return calendarDate;
   const shift = await loadWorkerShiftWindow({
     accountId,
     companyId,
@@ -535,6 +538,14 @@ export async function resolveAttendanceWorkDate({
   let shiftEnd = istDateTime(previousDate, shift.endTime);
   if (shiftEnd <= shiftStart) shiftEnd = istDateTime(calendarDate, shift.endTime);
   const pairingWindowMinutes = Math.max(0, Number(settings.data?.overnight_pairing_window_minutes ?? 180));
+  if (people && previous.every(row => row.source === "biometric")) {
+    const night = rosterNight(previousDate, shift.startTime, shift.endTime, punchTime.getTime(),
+      previous.map(row => Date.parse(row.punch_time)), maximumDailyMinutes, pairingWindowMinutes);
+    if (night !== null) return night ? previousDate : calendarDate;
+  }
+  if (!previous.length) return calendarDate;
+  const elapsedMinutes = (punchTime.getTime() - Date.parse(previous[0].punch_time)) / 60000;
+  if (elapsedMinutes <= 0 || elapsedMinutes > maximumDailyMinutes) return calendarDate;
   const latestScheduledCheckout = shiftEnd.getTime() + pairingWindowMinutes * 60000;
   return punchTime.getTime() <= latestScheduledCheckout ? previousDate : calendarDate;
 }
@@ -1113,6 +1124,15 @@ export async function rebuildAttendanceDay(companyId: string, enrolmentId: strin
   // punch or review evidence is deleted or reassigned.
   const punchTimes = punches.map((punch) => punch.punch_time).filter(Boolean) as string[];
   const calculatedOrderById = new Map(punches.map((punch, index) => [punch.id, index + 1]));
+  let closingId: string | undefined;
+  const tail = punches.at(-1);
+  if (tail?.account_id && punches.length === 3 && istDate(new Date(tail.punch_time)) !== punchDate &&
+      (tail.profile_type === "employee" || tail.profile_type === "contractor") &&
+      punches.every(row => row.source === "biometric" && row.account_id === tail.account_id && row.profile_type === tail.profile_type)) {
+    const window = await loadWorkerShiftWindow({ companyId, accountId: tail.account_id, employeeId: tail.employee_id,
+      profileType: tail.profile_type, workDate: punchDate });
+    if (window && closesOddNight(punchDate, window.startTime, window.endTime, punchTimes)) closingId = tail.id;
+  }
   // Canonicalize only when no retained canonical row already occupies the
   // physical unique key, while still refreshing calculated punch order.
   for (const group of mergeGroups) {
@@ -1124,7 +1144,7 @@ export async function rebuildAttendanceDay(companyId: string, enrolmentId: strin
       .from("attendance_punches")
       .update({
         ...(shouldCanonicalize ? { enrolment_id: canonicalEnrolmentId } : {}),
-        ...(order ? { punch_order: order, punch_label: punchLabel(order) } : {})
+        ...(order ? { punch_order: order, punch_label: closingId === group.keeper.id ? punchLabel(order + 1) : punchLabel(order) } : {})
       })
       .eq("company_id", companyId)
       .eq("id", group.keeper.id)
@@ -1149,7 +1169,7 @@ export async function rebuildAttendanceDay(companyId: string, enrolmentId: strin
       const retainedKeeper = order
         ? await supabaseAdmin
           .from("attendance_punches")
-          .update({ punch_order: order, punch_label: punchLabel(order) })
+          .update({ punch_order: order, punch_label: closingId === group.keeper.id ? punchLabel(order + 1) : punchLabel(order) })
           .eq("company_id", companyId)
           .eq("id", group.keeper.id)
           .eq("punch_date", punchDate)
@@ -1685,6 +1705,7 @@ async function backfillResolvedHistoricalPunches({
     const rawEventIdsByPunchDate = new Map<string, string[]>();
     for (const rawPunch of rawPunchesByCalendarDate.get(calendarDate) ?? []) {
       const punchDate = await resolveAttendanceWorkDate({
+        biometric: true,
         accountId,
         companyId,
         employeeId,
