@@ -204,3 +204,40 @@ export async function loadOpsScopedManagerReviewChain(companyId: string, station
     error: null
   };
 }
+
+/** Advance-only fallback. Generic portal visibility or company-wide access is not approval authority. */
+export async function loadPayAdvanceStation(companyId: string, stationId: string) {
+  if (!supabaseAdmin || !stationId) throw Error("A station is required to route this advance.");
+  const graph = await loadPeopleHierarchyGraph(companyId);
+  if (graph.error) throw Error(graph.error);
+  const roots = await loadStationResponsibilityRoots(companyId, [stationId], graph.assignments);
+  const station = resolvePeopleOperationalHierarchy([stationId], graph.assignments, graph.relationships, roots).get(stationId)!;
+
+  // Resolve only on demand, against the same dated People snapshot used for the station.
+  async function scopedHead() {
+    const people = [...new Set(graph.assignments.filter(a => a.designationCode?.trim().toUpperCase() === "HLM")
+      .map(a => a.personId))];
+    if (!people.length) return null;
+    const links = await readAllRows(supabaseAdmin!.from("hr_user_person_links").select("person_id,user_id")
+      .eq("company_id", companyId).eq("status", "active").in("person_id", people).order("id"));
+    if (links.error) throw Error(links.error.message);
+    const ids = [...new Set((links.data || []).map(l => l.user_id).filter(Boolean))];
+    if (!ids.length) return null;
+    const [memberships, profiles, location] = await Promise.all([
+      supabaseAdmin!.from("company_product_memberships").select("user_id")
+        .eq("company_id", companyId).eq("product_code", "operations").eq("is_active", true)
+        .eq("has_all_location_access", false).in("user_id", ids).contains("location_scope_ids", [stationId]),
+      supabaseAdmin!.from("profiles").select("id").eq("company_id", companyId).eq("is_active", true).in("id", ids),
+      supabaseAdmin!.from("stations").select("id").eq("company_id", companyId).eq("id", stationId).eq("is_active", true).maybeSingle(),
+    ]);
+    if (memberships.error || profiles.error || location.error) throw Error("Could not verify station approval access. Please retry.");
+    if (!location.data) return null;
+    const active = new Set((profiles.data || []).map(p => p.id));
+    const scoped = new Set((memberships.data || []).map(m => m.user_id));
+    const matches = (links.data || []).filter(l => active.has(l.user_id) && scoped.has(l.user_id));
+    if (matches.length > 1) throw Error("Multiple Heads of Last Mile have access to this station. Ask People to confirm the advance approver.");
+    const match = matches[0];
+    return match ? { personId: match.person_id, userId: match.user_id } : null;
+  }
+  return { station, scopedHead };
+}

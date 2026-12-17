@@ -26,7 +26,7 @@ function fixture({ssa=true, cm=true}={}) {
   const db={from(table){
     state.calls.push(table);
     let rows=[...(state.tables[table]??[])];
-    const q={select(){return q},eq(k,v){rows=rows.filter(r=>r[k]===v);return q},in(k,vs){rows=rows.filter(r=>vs.includes(r[k]));return q},
+    const q={contains(k,vs){rows=rows.filter(r=>vs.every(v=>r[k]?.includes(v)));return q},select(){return q},eq(k,v){rows=rows.filter(r=>r[k]===v);return q},in(k,vs){rows=rows.filter(r=>vs.includes(r[k]));return q},
       lte(k,v){rows=rows.filter(r=>r[k]!=null&&r[k]<=v);return q},gte(k,v){rows=rows.filter(r=>r[k]!=null&&r[k]>=v);return q},
       or(text){const clauses=text.split(',').map(c=>c.split('.'));rows=rows.filter(r=>clauses.some(([k,op,...parts])=>op==='is'?r[k]==null:op==='gte'&&r[k]!=null&&r[k]>=parts.join('.')));return q},
       order(k,{ascending=true}={}){rows.sort((a,b)=>String(a[k]).localeCompare(String(b[k]))*(ascending?1:-1));return q},
@@ -408,4 +408,61 @@ test('evenly split Cluster Managers fall through to the station Head of Operatio
   const result = await f.manager();
   assert.equal(result.personId, 'aom');
   assert.equal(result.stepName, 'Head of Operations approval');
+});
+
+function advanceFixture() {
+  const f = fixture({ cm:false });
+  f.state.tables.designations.find(d=>d.code==='AOM').code='HLM';
+  const tables=f.state.tables;
+  tables.stations=[{company_id:'company',id:'remote',is_active:true}];
+  tables.company_product_memberships=[{company_id:'company',product_code:'operations',user_id:'aom-login',
+    location_scope_ids:['remote'],has_all_location_access:false,is_active:true}];
+  tables.hr_user_person_links=[{company_id:'company',person_id:'aom',user_id:'aom-login',status:'active'}];
+  const resolve=f.load('src/lib/payment-advance-approval.ts').resolvePayAdvanceManagerApprover;
+  return {tables,run:(options={})=>resolve({companyId:'company',profileType:'workforce',accountId:'worker',locationId:'remote',...options})};
+}
+
+test('advances route a contractor lead and a station workforce account independently, including a direct head', async()=>{
+  const {tables,run}=advanceFixture();
+  Object.assign(tables.hr_engagements.find(e=>e.person_id==='tl'),{worker_type:'contractor',contractor_id:'lead'});
+  const lead=await run({profileType:'contractor',accountId:'lead',locationId:'station'});
+  assert.equal(lead.personId,'aom');
+  assert.equal(lead.resolvedVia,'reporting_manager');
+  assert.equal((await run({locationId:'station'})).stepName,'Head of Operations approval');
+  assert.equal((await run()).stepName,'Head of Last Mile approval');
+});
+
+test('advance scope requires an active, explicitly scoped HLM seat and excludes the worker',async()=>{
+  for (const invalidate of [
+    t=>t.company_product_memberships[0].location_scope_ids=['different'],
+    t=>t.company_product_memberships[0].has_all_location_access=true,
+    t=>t.company_product_memberships[0].is_active=false,
+    t=>t.company_product_memberships[0].company_id='other',
+    t=>t.company_product_memberships[0].product_code='finance',
+    t=>t.hr_user_person_links[0].status='inactive',
+    t=>t.profiles.find(p=>p.id==='aom-login').is_active=false,
+    t=>t.hr_work_assignments.find(a=>a.id==='a-aom').effective_to='2021-01-01',
+    t=>t.stations[0].is_active=false,
+    t=>t.designations.find(d=>d.code==='HLM').code='NH',
+    t=>t.workforce=[{company_id:'company',id:'worker',source_profile_type:'employee',source_profile_id:'aom'}],
+  ]) {
+    const {tables,run}=advanceFixture();
+    invalidate(tables);
+    await assert.rejects(run(),/No reporting manager/);
+  }
+  await assert.rejects(advanceFixture().run({excludePersonIds:new Set(['aom'])}),/No reporting manager/);
+});
+
+test('advance never chooses between competing heads or bypasses a valid station manager', async()=>{
+  const {tables,run}=advanceFixture();
+  tables.hr_work_assignments.find(a=>a.id==='a-hr').designation_id='AOM';
+  tables.company_product_memberships.push({...tables.company_product_memberships[0],user_id:'hr-login'});
+  tables.hr_user_person_links.push({...tables.hr_user_person_links[0],user_id:'hr-login',person_id:'hr'});
+  await assert.rejects(run(),/Multiple Heads/);
+  const f=fixture();
+  const route=f.load('src/lib/payment-advance-approval.ts').resolvePayAdvanceManagerApprover;
+  const input={companyId:'company',profileType:'workforce',accountId:'worker',locationId:'station'};
+  assert.equal((await route(input)).personId,'cm');
+  f.state.logins.delete('cm');
+  assert.equal((await route(input)).personId,'aom');
 });
