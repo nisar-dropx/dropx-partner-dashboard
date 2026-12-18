@@ -291,9 +291,7 @@
 .performance-review-desk :is(.performance-action-item,.review-vehicle,.review-followups) > .review-details-close-row { padding: 4px 10px; }
 .review-scorecard-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; padding: 0 12px; }
 .review-scorecard-toolbar .review-details-close-row { position: static; }
-.review-scorecard-empty { padding: 0 12px 12px; font-size: 12px; color: #64748b; }
-.performance-review-desk .review-scorecard .performance-review-metrics { grid-template-columns: repeat(auto-fill,minmax(135px,1fr)); }
-.performance-review-desk .review-history-hint { margin: 4px 12px 8px; font-size: 11px; }
+.performance-review-desk .review-scorecard .performance-review-metrics { grid-template-columns: repeat(auto-fit,minmax(135px,1fr)); }
 .performance-review-desk .review-station-updates { margin: 10px 12px; grid-template-columns: minmax(0,1fr); gap: 8px; }
 .performance-review-desk .review-vehicles .review-station-times { grid-template-columns: repeat(3,minmax(0,1fr)); padding: 10px; }
 .performance-review-desk .review-vehicles .review-station-times button { justify-self: start; }

@@ -34,7 +34,33 @@ assert.ok(css.includes('position: static; width: auto; max-width: 100%'),'drilld
 assert.ok(css.includes('min-height: 44px')&&css.includes('overflow-x: auto'),'touch targets and contained mobile scrolling');
 assert.ok(!read('src/lib/ops-pulse/review-trends-data.ts').includes('Last station clearance'));
 const scorecard=compile('src/components/review-scorecard.tsx',{'@/components/review-details':details,'@/components/performance-trends':{TrendButton:()=>null}});
-const scorecardHtml=renderToStaticMarkup(React.createElement(scorecard.ReviewScorecard,{metrics:[{key:'pass',short:'Passing metric',actual:.98,target:.95,direction:'higher',severity:'green'},{key:'miss',short:'Missed metric',actual:.8,target:.95,direction:'higher',severity:'red'}]}));
+const renderScorecard = rows => {
+  const { metrics, misses } = scorecard.buildReviewScorecard(rows);
+  return renderToStaticMarkup(React.createElement(scorecard.ReviewScorecard, { metrics, missCount: misses.length }));
+};
+const missing = { key:'blank', short:'Unavailable', actual:null, target:.95, direction:'higher', severity:'neutral' };
+const scorecardHtml = renderScorecard([
+  {key:'pass',short:'Passing metric',actual:.98,target:.95,direction:'higher',severity:'green'},
+  {key:'miss',short:'Missed metric',actual:.0237,target:.01,direction:'lower',severity:'red'},
+  {key:'zero',short:'Zero reference',actual:0,target:null,direction:'higher',severity:'neutral'},
+  missing
+]);
+assert.equal(renderScorecard([missing, {...missing,actual:NaN}]), '', 'no empty panel for a day without values');
+assert.ok(scorecardHtml.includes('1 miss · 3 metrics') && !scorecardHtml.includes('Unavailable'));
+assert.ok(scorecardHtml.includes('0.0%') && scorecardHtml.includes('Target ≤ 1.0%'));
+const hawkeye = compile('src/lib/ops-pulse/hawkeye.ts');
+const policy = compile('src/lib/ops-pulse/performance-source-policy.ts');
+const trends = compile('src/lib/ops-pulse/review-trends.ts', {'./hawkeye':hawkeye,'./performance-source-policy':policy});
+const dates = ['2026-09-01','2026-09-02','2026-09-03','2026-09-04'];
+const facts = [
+  {'Invalid Scans%':2.37,'AFN Std DEA%':98,'AFN Prem DEA%':0,'EMD%':' '},
+  {'Invalid Scans%':1},
+  {'Invalid Scans%':null,'EMD%':''}
+].map((metrics,i)=>({report_date:dates[i],source_type:policy.ACTIVE_DAILY_PERFORMANCE_SOURCE,values_json:{metrics}}));
+const invalidKey = hawkeye.hawkeyeTargetKey(hawkeye.hawkeyeMetricDefinitions.find(d=>d.short==='Invalid scans'));
+const series = trends.performanceTrendSeries(dates,facts,[{metricKey:invalidKey,target:.01,direction:'lower'}]);
+assert.deepEqual(series.find(s=>s.key==='metric_health').points.map(p=>p.value),[2,1,null,null],
+  'health uses only imported values, keeps zeros, respects the maximum and leaves gaps');
 assert.ok(scorecardHtml.includes('Passing metric')&&scorecardHtml.includes('Missed metric'),'one scorecard shows passing metrics and misses together');
 assert.ok(!scorecardHtml.includes('Needs attention')&&!scorecardHtml.includes('Scorecard view'),'no redundant scorecard switch');
 const action=read('src/app/ops-pulse/performance/actions.ts').split('export async function savePerformanceConnection')[1].split('/** Explicit exception')[0];

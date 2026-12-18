@@ -54,7 +54,7 @@ export function hawkeyeMetrics(valuesJson: unknown) {
   if (!metrics || typeof metrics !== "object" || Array.isArray(metrics)) return null;
   const result = new Map<string, number | null>();
   Object.entries(metrics as Record<string, unknown>).forEach(([label, value]) => {
-    const number = value == null || value === "" ? null : Number(value);
+    const number = typeof value === "number" ? value : typeof value === "string" && value.trim() ? Number(value) : null;
     result.set(normalized(label), number != null && Number.isFinite(number) ? number : null);
   });
   return result;

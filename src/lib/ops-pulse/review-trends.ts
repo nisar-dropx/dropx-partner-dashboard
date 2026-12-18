@@ -126,25 +126,21 @@ export function performanceTrendSeries(
     key: "metric_health",
     label: "Metric health",
     unit: "number",
-    note: "Matches the scorecard: total metrics minus off-target metrics. Reference-only metrics are included in the total; missing reports remain gaps.",
-    points: dates.map((date) => {
+    note: "Imported metrics without a miss, including reference-only metrics. Days without values remain gaps.",
+    points: dates.map((date, index) => {
       if (!latest.has(date))
         return { date, value: null, note: "No Hawkeye report" };
-      const configured = result.filter(
-        (series) =>
-          series.target != null &&
-          series.points.find((p) => p.date === date)?.value != null,
-      );
+      const imported = result.filter((series) => Number.isFinite(series.points[index].value));
+      if (!imported.length) return { date, value: null, note: "No imported metrics" };
+      const misses = imported.filter(({ points, target, direction }) => {
+        const actual = points[index].value;
+        if (actual == null || target == null) return false;
+        return direction === "lower" ? actual > target : actual < target;
+      });
       return {
         date,
-        value:
-          result.length -
-          configured.filter((s) =>
-            s.direction === "lower"
-              ? s.points.find((p) => p.date === date)!.value! > s.target!
-              : s.points.find((p) => p.date === date)!.value! < s.target!,
-          ).length,
-        note: `${configured.length} available target metrics`,
+        value: imported.length - misses.length,
+        note: `${imported.length} imported metrics`,
       };
     }),
   });
