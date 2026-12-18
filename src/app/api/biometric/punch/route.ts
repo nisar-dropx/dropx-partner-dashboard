@@ -375,7 +375,7 @@ async function storeReviewPunch({
     account_id: enrolment?.account_id ?? null,
     employee_id: enrolment?.employee_id ?? null,
     field_executive_id: enrolment?.field_executive_id ?? null,
-    location_id: enrolment?.location_id ?? device.location_id,
+    location_id: device.location_id ?? enrolment?.location_id,
     device_serial: deviceSerial,
     punch_time: punchTime.toISOString(),
     punch_date: istDate(punchTime),
@@ -746,6 +746,7 @@ export async function POST(request: NextRequest) {
     );
     const nextOrder = (existingPunches.data?.length ?? 0) + 1;
 
+    const punchLocationId = device.location_id ?? enrolment.location_id;
     const punchPayload = {
       company_id: device.company_id,
       raw_event_id: rawEventId,
@@ -756,7 +757,7 @@ export async function POST(request: NextRequest) {
       account_id: enrolment.account_id,
       employee_id: enrolment.employee_id,
       field_executive_id: enrolment.field_executive_id,
-      location_id: enrolment.location_id ?? device.location_id,
+      location_id: punchLocationId,
       device_serial: deviceSerial,
       punch_time: punchTime.toISOString(),
       punch_date: punchDate,
@@ -808,7 +809,7 @@ export async function POST(request: NextRequest) {
         enrolmentId: canonicalEnrolmentId,
         punchId: String(punchResult.data.id),
         punchDate,
-        locationId: enrolment.location_id ?? device.location_id,
+        locationId: punchLocationId,
         profileType: enrolment.profile_type,
         profileId: enrolment.account_id,
         accountId: enrolment.account_id ?? enrolment.employee_id ?? enrolment.field_executive_id
