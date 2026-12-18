@@ -1,6 +1,6 @@
 
 import { ReviewDetails, ReviewDetailsClose } from "@/components/review-details";
-import { ReviewScorecard } from "@/components/review-scorecard";
+import { buildReviewScorecard, ReviewScorecard } from "@/components/review-scorecard";
 import { PerformanceCarriedActions } from "@/components/performance-carried-actions";
 import {PerformanceTrendProvider,TrendButton} from "@/components/performance-trends";
 import { PerformanceVanFuel } from "@/components/performance-van-fuel";
@@ -161,7 +161,7 @@ function BelowMinimumAllocationBreakdown({ rows, target, date }: { rows: Perform
 }
 
 export function PerformanceReviewDesk(props: Props) {
-  const { canAdd, canCompleteStep, canEdit, canEditConnections, canComment, programManager, reviewerEditReopened, isOriginalReviewer, connections, updates, reviewChain, date, error, items, locations, metrics, notice, previousReviews, review, reviews, selectedLocation, snapshot, sourceBatchId, sourceType, sourceWeek, steps } = props;
+  const { canAdd, canCompleteStep, canEdit, canEditConnections, canComment, programManager, reviewerEditReopened, isOriginalReviewer, connections, updates, reviewChain, date, error, items, locations, notice, previousReviews, review, reviews, selectedLocation, snapshot, sourceBatchId, sourceType, sourceWeek, steps } = props;
   const selectedCode = selectedLocation.station_code;
   const deliveryAvailable = snapshot.deliveryDataAvailable !== false;
   const belowMinimumAllocation = snapshot.associateDeliveries.filter((person) => person.delivered > MINIMUM_ALLOCATION_EXCEPTION_DELIVERIES && person.delivered < props.allocationTarget);
@@ -188,7 +188,7 @@ export function PerformanceReviewDesk(props: Props) {
   // Store Health (Dark Store) reviews do not gate completion on Vehicle 1 / noon EMD.
   const requiresVehicleAndEmd = sourceType !== STORE_HEALTH_DAILY_SOURCE;
   const missingReasons = missingDisciplineReasons(disciplineRows, currentItems);
-  const metricMisses = metrics.filter((metric) => metric.severity === "red" || metric.severity === "amber");
+  const { metrics, misses: metricMisses } = buildReviewScorecard(props.metrics);
   const misses = [...metricMisses, ...disciplineRows, ...codRows];
   // Saved RCA must remain visible even when a later source refresh makes its metric green or unavailable.
   const savedOnlyRows: ReviewMetric[] = currentItems
@@ -305,7 +305,7 @@ export function PerformanceReviewDesk(props: Props) {
           <PerformanceOpeningCard snapshot={snapshot}/>
           <PerformanceEddClearanceCard key={`${selectedCode}-${date}`} data={props.eddClearance} stationCode={selectedCode}/>
           <PerformanceUtrDisciplineCard data={props.utrDiscipline} date={date}/>
-          <article><span>Metric health</span><strong>{metrics.length - metricMisses.length}/{metrics.length}</strong><small>Within configured range</small></article>
+          {metrics.length > 0 && <article><span>Metric health</span><strong>{metrics.length - metricMisses.length}/{metrics.length}</strong><small>On target or reference only</small></article>}
           <ReviewAttendanceExceptionsCard/>
         </div>
         {previousReview?.review_summary ? (
@@ -317,7 +317,7 @@ export function PerformanceReviewDesk(props: Props) {
             <p>{previousReview.review_summary}</p>
           </div>
         ) : null}
-        <ReviewScorecard key={`${selectedCode}-${date}`} metrics={metrics}/>
+        <ReviewScorecard key={`${selectedCode}-${date}`} metrics={metrics} missCount={metricMisses.length}/>
         {props.stationTargetsError ? <p role="alert">{props.stationTargetsError}</p> : null}
         <div className="review-station-updates" id="review-station-updates">
           <PerformanceConnections key={`${selectedCode}-${date}`} connections={connections} date={date} stationCode={selectedCode} canEdit={canEditConnections} shipmentCount={snapshot.deliveryDataAvailable ? snapshot.deliveredCount : null}/>
