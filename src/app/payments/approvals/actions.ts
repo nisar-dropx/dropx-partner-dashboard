@@ -624,14 +624,14 @@ export async function approvePaymentRequest(formData: FormData) {
       remarks: comments,
       requestId: request.id
     });
-    if (!emailResult.sent) console.error("Payment approval email not sent:", emailResult.reason);
+    if (!emailResult.sent && emailResult.reason !== "Station receives its own final approval notice.") console.error("Payment approval email not sent:", emailResult.reason);
     const finalState = await admin
       .from("payment_requests")
       .select("approval_status,current_approver_user_id")
       .eq("company_id", companyId)
       .eq("id", request.id)
       .single();
-    if (!finalState.error && String(finalState.data?.approval_status ?? "").toUpperCase() === "FINAL_APPROVED" && !finalState.data?.current_approver_user_id) {
+    if (!finalState.error && ["FINAL_APPROVED", "APPROVED"].includes(String(finalState.data?.approval_status ?? "").toUpperCase()) && !finalState.data?.current_approver_user_id) {
       await sendPaymentLocationNotification({
         companyId,
         eventType: "payment_details_required",

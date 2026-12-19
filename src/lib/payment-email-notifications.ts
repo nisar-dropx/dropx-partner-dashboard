@@ -499,14 +499,21 @@ export async function sendPaymentNotification({
       ? emailsForApprovalPhase(template.custom_cc_emails, approvalPhase)
       : template.custom_cc_emails ?? [];
     const actorEmail = normalizeEmail(actor?.email);
+    // A separate station message includes the correct payment-details action.
+    // Keep the other configured recipients, even when the station was the only To.
+    const stationRecipient = eventType === "payment_approve" && approvalPhase === "final"
+      && ["FINAL_APPROVED", "APPROVED"].includes(request.approval_status)
+      ? normalizeEmail(locationResult.data?.station_email) : null;
     const to = excludeFinanceRecipients(uniqueEmails([
       ...(await resolveRecipientEmails({ actor, currentApprover, finalApprovers, location: locationResult.data, requester, selected: selectedToRecipients })),
       ...selectedCustomToEmails
-    ]).filter((email) => email !== actorEmail), financeEmails);
+    ]).filter((email) => email !== actorEmail && email !== stationRecipient), financeEmails);
     const cc = excludeFinanceRecipients(uniqueEmails([
       ...(await resolveRecipientEmails({ actor, currentApprover, finalApprovers, location: locationResult.data, requester, selected: selectedCcRecipients })),
       ...selectedCustomCcEmails
-    ]).filter((email) => email !== actorEmail && !to.includes(email)), financeEmails);
+    ]).filter((email) => email !== actorEmail && email !== stationRecipient && !to.includes(email)), financeEmails);
+    if (stationRecipient && !to.length && cc.length) to.push(cc.shift()!);
+    if (stationRecipient && !to.length) return skipped("Station receives its own final approval notice.");
 
     if (!to.length) return skipped("No To recipients were resolved for this payment email.");
     const subjectTemplate = eventType === "payment_approve"
@@ -561,7 +568,7 @@ export async function sendPaymentLocationNotification({
       .select(`
         id, request_no, location_id, location_code, amount, amount_requested,
         payment_mode, payment_portal, payment_reference, bank_account_no, ifsc, account_holder_name,
-        status, approval_status, utr_cin, bank_processing_remarks,
+        status, approval_status, utr_cin, bank_status, station_mail_due_at,
         details_required_email_sent_at, processed_email_sent_at,
         email_send_count, email_root_message_id, email_last_message_id,
         current_approver_user_id, payment_heads ( name, code )
@@ -571,15 +578,14 @@ export async function sendPaymentLocationNotification({
       .maybeSingle();
     if (requestError || !request) throw new Error(requestError?.message ?? "Payment request not found.");
     if (!request.location_id) return skipped("Payment location is missing.");
-    if (eventType === "payment_details_required") {
-      if (String(request.approval_status ?? "").toUpperCase() !== "FINAL_APPROVED") {
-        return skipped("Payment details are not currently required.");
-      }
-      if (hasSubmittedPaymentDetails(request)) return skipped("Payment details have already been submitted.");
-      if (request.details_required_email_sent_at) return skipped("Payment details email was already sent.");
+    const paid = eventType === "payment_processed";
+    const needsDetails = !paid && request.approval_status === "FINAL_APPROVED" && !hasSubmittedPaymentDetails(request);
+    if (!paid) {
+      if (request.status !== "approved" || request.current_approver_user_id ||
+          !["FINAL_APPROVED","APPROVED"].includes(request.approval_status)) return skipped("Payment is not finally approved.");
+      if (request.details_required_email_sent_at) return skipped("Station approval email was already sent.");
     } else {
-      const processed = String(request.status ?? "").toUpperCase() === "PROCESSED" || String(request.approval_status ?? "").toUpperCase() === "PROCESSED";
-      if (!processed || !clean(request.utr_cin || request.bank_processing_remarks)) return skipped("Payment is not completed with a reference.");
+      if (request.status !== "processed" || request.bank_status !== "Paid" || !clean(request.utr_cin)) return skipped("Payment is not completed with a reference.");
       if (request.processed_email_sent_at) return skipped("Payment completion email was already sent.");
     }
 
@@ -593,7 +599,7 @@ export async function sendPaymentLocationNotification({
     ]);
     if (locationError) throw new Error(locationError.message);
     const stationEmail = normalizeEmail(location?.station_email);
-    if (!stationEmail) return skipped("The location email is not configured.");
+    if (!stationEmail || !/^[^@,;\s]+@[^@,;\s]+$/.test(stationEmail)) return skipped("A valid station mailbox is required.");
 
     const paymentHead = firstRelation(request.payment_heads);
     const locationCode = clean(request.location_code || location?.station_code || "-");
@@ -602,23 +608,24 @@ export async function sendPaymentLocationNotification({
     const requestNo = clean(request.request_no || "-");
     const paymentHeadName = clean(paymentHead?.name || paymentHead?.code || "-");
     const companyName = clean(company?.name || "DropX");
-    const paid = eventType === "payment_processed";
-    const reference = clean(request.utr_cin || request.bank_processing_remarks || "-");
+    const reference = clean(request.utr_cin);
     const heading = `${requestNo} · ${locationCode}`;
     const body = paid
       ? `${requestNo} has been paid. Amount: ${amount}. UTR/CIN: ${reference}.`
-      : `${requestNo} is finally approved. Submit the actual payable amount and bank, UPI or payment portal details in OpsPulse so Finance can process it.`;
+      : !needsDetails ? `${requestNo} is approved. Amount: ${amount}. Payment details are on file. Finance has not yet confirmed payment.`
+      : `${requestNo} is approved. Amount: ${amount}. Submit the actual payable amount and bank, UPI or payment portal details in OpsPulse so Finance can process it.`;
     const html = approvalEmailCard({
-      eyebrow: paid ? "PAYMENT COMPLETED" : "PAYMENT DETAILS REQUIRED",
+      eyebrow: paid ? "PAYMENT COMPLETED" : needsDetails ? "PAYMENT APPROVED · DETAILS REQUIRED" : "PAYMENT APPROVED",
       heading,
       introduction: paid
         ? `${companyName} has completed this payment. UTR/CIN: ${reference}.`
+        : !needsDetails ? "This request is approved. Payment details are on file. Finance has not yet confirmed payment."
         : "This request is finally approved and is waiting for the location to submit payout details.",
       infoLabel: paymentHeadName,
       infoValue: `${amount} · ${locationCode}`,
-      ctaLabel: paid ? "View payment" : "Submit payment details",
+      ctaLabel: needsDetails ? "Submit payment details" : "View payment",
       ctaUrl: PAYMENT_REQUESTS_URL,
-      steps: paid ? [] : [
+      steps: !needsDetails ? [] : [
         `Open OpsPulse: ${PAYMENT_REQUESTS_URL}`,
         `Open request ${requestNo}.`,
         "Enter the actual amount and the required bank, UPI or portal details, then submit."
@@ -628,16 +635,17 @@ export async function sendPaymentLocationNotification({
         : "This message is part of the location's monthly payment email thread."
     });
     const messageId = `<dropx.payment.${request.id}.${(request.email_send_count ?? 0) + 1}@partner.dropxlogistics.com>`;
-    const result = await deliverPaymentMail({
+    return await deliverPaymentMail({
       companyId,
       requestId,
       expectedApprover: request.current_approver_user_id,
+      station: { id: request.location_id, dueAt: request.station_mail_due_at, reference },
       eventType,
       mail: {
         body,
         html,
         companyId,
-        subject: paid ? `Payment completed · ${requestNo}` : `Payment details required · ${requestNo}`,
+        subject: paid ? `Payment completed · ${requestNo}` : `Payment approved · ${requestNo}`,
         to: [stationEmail],
         cc: [],
         messageId,
@@ -647,16 +655,6 @@ export async function sendPaymentLocationNotification({
           : undefined
       }
     });
-    if (result.sent) {
-      const sentColumn = eventType === "payment_processed" ? "processed_email_sent_at" : "details_required_email_sent_at";
-      const update = await supabaseAdmin.from("payment_requests")
-        .update({ [sentColumn]: new Date().toISOString() })
-        .eq("company_id", companyId)
-        .eq("id", requestId)
-        .is(sentColumn, null);
-      if (update.error) throw new Error(update.error.message);
-    }
-    return result;
   } catch (error) {
     console.error("Payment location email failed", error);
     return skipped(error instanceof Error ? error.message : "Payment location email failed.");
