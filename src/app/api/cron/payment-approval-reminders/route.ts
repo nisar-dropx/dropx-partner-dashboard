@@ -6,7 +6,6 @@ import { isPendingPaymentApproval } from "@/lib/payment-stage-policy";
 import { isPaymentProcessingStage } from "@/lib/payment-mail-delivery";
 import { reconcilePendingPaymentApprovers } from "@/lib/payment-approver-reconciliation";
 import { reconcilePendingRosterApprovers } from "@/lib/roster-approver-reconciliation";
-import { hasSubmittedPaymentDetails } from "@/lib/payment-details";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 300;
@@ -54,28 +53,16 @@ async function processReminders(request: Request, catchUp: boolean) {
   const recovery = await supabaseAdmin.rpc("reconcile_adhoc_da_recoveries");
   if (recovery.error) console.error("Adhoc DA recovery reconciliation failed", recovery.error.message);
 
-  const [paymentDue, detailsDue, processedDue] = await Promise.all([
+  const [paymentDue, stationDue] = await Promise.all([
     supabaseAdmin.from("payment_requests").select("id, company_id, status, approval_status, current_approver_role_id, current_approver_role_ids, payment_process_role_ids")
       .not("current_approver_user_id", "is", null)
       .not("status", "in", "(approved,processed,processing,returned,rejected,cancelled)")
       .or(`email_next_reminder_at.is.null,email_next_reminder_at.lte.${new Date().toISOString()}`)
       .order("email_next_reminder_at", { ascending: true, nullsFirst: true }).limit(200),
-    supabaseAdmin.from("payment_requests")
-      .select("id,company_id,amount,payment_mode,payment_portal,payment_reference,bank_account_no,ifsc,account_holder_name")
-      .in("approval_status", ["FINAL_APPROVED", "final_approved"])
-      .is("details_required_email_sent_at", null)
-      .order("updated_at", { ascending: true })
-      .limit(100),
-    supabaseAdmin.from("payment_requests")
-      .select("id,company_id")
-      .in("status", ["processed", "PROCESSED"])
-      .not("utr_cin", "is", null)
-      .is("processed_email_sent_at", null)
-      .order("updated_at", { ascending: true })
-      .limit(100)
+    supabaseAdmin.rpc("due_station_payment_mail")
   ]);
-  if (paymentDue.error || detailsDue.error || processedDue.error) {
-    return NextResponse.json({ error: paymentDue.error?.message ?? detailsDue.error?.message ?? processedDue.error?.message }, { status: 500 });
+  if (paymentDue.error || stationDue.error) {
+    return NextResponse.json({ error: paymentDue.error?.message ?? stationDue.error?.message }, { status: 500 });
   }
 
   // Advance reminders are owned by the shared People approval mail queue.
@@ -84,19 +71,17 @@ async function processReminders(request: Request, catchUp: boolean) {
   const payments = (paymentDue.data ?? []).filter(row =>
     isPendingPaymentApproval(row.status, row.approval_status) && !isPaymentProcessingStage(row)
   );
-  const detailRequests = (detailsDue.data ?? []).filter((row) => !hasSubmittedPaymentDetails(row));
-  const processedRequests = processedDue.data ?? [];
-  const maxLength = Math.max(payments.length, detailRequests.length, processedRequests.length);
-  for (let index = 0; index < maxLength; index += 1) {
+  const stationRequests: { kind: "details" | "processed"; company_id: string; id: string }[] = stationDue.data ?? [];
+  for (let index = 0; index < Math.max(payments.length, stationRequests.length); index += 1) {
+    const station = stationRequests[index];
+    if (station) queue.push({ kind: station.kind, companyId: station.company_id, requestId: station.id });
     if (payments[index]) queue.push({ kind: "payment", companyId: payments[index].company_id, requestId: payments[index].id });
-    if (detailRequests[index]) queue.push({ kind: "details", companyId: detailRequests[index].company_id, requestId: detailRequests[index].id });
-    if (processedRequests[index]) queue.push({ kind: "processed", companyId: processedRequests[index].company_id, requestId: processedRequests[index].id });
   }
 
   let sent = 0;
   let skipped = 0;
   const results: { requestId: string; sent: boolean; reason?: string }[] = [];
-  const deadline = Date.now() + 45_000; // Leave headroom under maxDuration for the response itself.
+  const deadline = Date.now() + 225_000; // Leave headroom under maxDuration for the response itself.
   for (const item of queue) {
     if (Date.now() > deadline) break;
     const result = item.kind === "payment"
@@ -111,5 +96,5 @@ async function processReminders(request: Request, catchUp: boolean) {
   }
 
   console.info("Payment reminders completed", JSON.stringify({ sent, skipped, queued: queue.length, catchUp, reconciliation, rosterReconciliation, results }));
-  return NextResponse.json({ sent, skipped, queued: queue.length, total: payments.length + detailRequests.length + processedRequests.length, reconciliation, rosterReconciliation, recovery: recovery.error ? { error: recovery.error.message } : recovery.data, results });
+  return NextResponse.json({ sent, skipped, queued: queue.length, total: queue.length, reconciliation, rosterReconciliation, recovery: recovery.error ? { error: recovery.error.message } : recovery.data, results });
 }
