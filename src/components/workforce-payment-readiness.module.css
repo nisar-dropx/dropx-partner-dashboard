@@ -1,0 +1,23 @@
+.panel { margin: 8px 16px; border: 1px solid #d7e0ea; border-radius: 10px; color: #1c3049; font-size: 13px; background: #fff; min-width: 0; }
+.toggle { width: 100%; background: #f6f9fc; padding: 11px 14px; color: inherit; border: 0; border-radius: inherit; font: inherit; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 20px; cursor: pointer; text-align: left; }
+.toggle strong:first-child { font-size: 15px; }
+.toggle strong:last-child { margin-left: auto; color: #14568a; }
+.toggle b, .scroll b { color: #934114; }
+.body { padding: 0 12px 10px; }
+.note { margin: 8px 0; color: #485d76; line-height: 1.5; }
+.tools { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 8px; }
+.tools > button, .scroll button, .tools > input, .tools > select { font: inherit; border: 1px solid #cad6e5; border-radius: 6px; padding: 7px 9px; color: inherit; background: white; min-height: 34px; }
+.tools > div { width: 174px; min-width: 0; }
+.tools button, .scroll button { cursor: pointer; }
+.tools > button[aria-pressed=true] { background: #183657; color: #fff; border-color: #183657; }
+.scroll { overflow: auto; max-height: min(52vh, 520px); }
+.scroll table { width: 100%; min-width: 860px; border-spacing: 0; font: inherit; text-align: left; }
+.scroll th { position: sticky; top: 0; background: #edf3f8; text-align: left; }
+.scroll td, .scroll th { padding: 7px 10px; border-bottom: 1px solid #e2e8f0; vertical-align: top; line-height: 1.5; white-space: normal; max-width: 340px; overflow-wrap: anywhere; }
+.scroll small { display: block; font-size: 12px; color: #465c77; }
+.scroll a { margin-left: 6px; color: #115991; text-decoration: underline; }
+.scroll tr:hover { background: #f7faff; }
+@media (max-width: 640px) {
+  .panel { margin: 6px; }
+  .tools > div, .tools > input { width: 100%; }
+}

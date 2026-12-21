@@ -136,6 +136,8 @@ export type WorkforcePayoutLoadScope = {
   providerDailyCostBasis?: "delivery_days";
   /** Read-only shipment evidence for the Worked ID review. */
   includeReviewShipments?: boolean;
+  /** Extra evidence only on the interactive monthly worksheet. */
+  includeReadiness?: boolean;
 };
 
 export async function loadWorkforcePayoutRows(
@@ -2107,6 +2109,28 @@ export async function loadWorkforcePayoutRows(
   if (lossPeriod && !scope.providerCostSegmentsOnly) {
     try { await applyWorkforcePaidAdvances(companyId, fromDate, toDate, rowsWithPayoutValues); }
     catch (error) { return { rows: [] as WorkforcePayoutRow[], error: error instanceof Error ? error.message : "Unable to verify advances." }; }
+  }
+  if (scope.includeReadiness) {
+    const reports = new Map(rowsWithPayoutValues.map(row => [row.id, row]));
+    for (const [key, group] of reportOnlyGroups) {
+      const row = reports.get("provider-report-" + encodeURIComponent(key));
+      if (!row) continue;
+      row.readinessDates = [...new Set(group.rows.map(item => String(item.work_date)))].sort();
+      row.reportUnits = group.rows.reduce((total, item) => total + Number(item.total_activity ?? item.total_delivery ?? 0), 0);
+    }
+    const pending = new Map<string, Set<string>>();
+    for (const { worker, station_id, day } of stationCheck.data) {
+      if (!needsStationReview(worker, station_id, day)) continue;
+      const key = payoutSubjectLocationKey(worker, station_id);
+      const dates = pending.get(key) ?? new Set<string>();
+      dates.add(day);
+      pending.set(key, dates);
+    }
+    for (const row of rowsWithPayoutValues) {
+      if (!row.reviewSubjectId || !row.locationId || row.status !== "Configuration incomplete" && row.mappingStatus !== "Payment setup conflict") continue;
+      const dates = pending.get(payoutSubjectLocationKey(row.reviewSubjectId, row.locationId));
+      if (dates) row.readinessDates = [...dates].sort();
+    }
   }
   return {
     rows: scopeEnabled

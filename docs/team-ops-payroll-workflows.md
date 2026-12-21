@@ -930,16 +930,26 @@ approval to drop the unused one-step function.
 
 ## Workforce payout cross-checks (Payments → Workforce payouts)
 
-Files: `src/lib/workforce-payout-checks.ts`, `src/components/workforce-payout-checks.tsx`.
+Monthly Workforce uses the advisory Payment readiness panel in
+`src/components/workforce-payment-readiness.tsx` and `src/lib/workforce-payment-readiness.ts`.
+Helpers retain the original monthly checks. Worked ID Review, publication, calculations and bank
+approval operate independently of the advisory panel.
 
-Monthly view only. The checks run on the rows the page already loaded (no extra queries):
-
-- **Critical:** pay changed after associate review, pay without work days, bank details missing.
-- **To review:** deductions above gross, gross per day above `DAY_RATE_CEILING` (₹2,500), work without
-  pay.
-
-Bank-file generation separately recalculates every selected amount from live inputs with a dependency
-hash, so a stale amount can never be paid.
+- Payouts follow all worksheet filters before pagination. A row with several reasons contributes its
+  net once. Flagged net includes negative balances and is neither exposure nor an amount to recover.
+- Verified production days use payable quantity × rate from daily lines, excluding distance, and
+  require a full gross and base match. Exclusions count only for manually restored lines.
+  Other pay uses attendance. The ₹2,500 check uses the average over the applicable days.
+- Compare published and live net in paise. Display payment restrictions, processing and settlements
+  from the existing bank preview. Missing evidence or failed previews leave checks incomplete.
+- Source checks cover all permitted active, visible stations through yesterday in India, including
+  stations with no worksheet rows. The server calls `workforce_payout_readiness_sources` once per
+  monthly load. Apply migration `20261221093000_workforce_readiness_sources.sql` before release.
+  Its result is an independent snapshot. Refresh after imports or corrections.
+- Reconcile daily delivered TIDs without an Amazon feed, prior-month feeds missing this month,
+  and excluded quantities net of worked shares. These signals can overlap. Confirm station changes,
+  separate payments and documented exclusions before assigning units. A present feed can still
+  be partial. A bank file still requires the existing live revalidation.
 
 ## COD cash position (COD → COD Reports)
 
