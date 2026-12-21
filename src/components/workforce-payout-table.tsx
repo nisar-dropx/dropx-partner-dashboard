@@ -1,4 +1,6 @@
 "use client";
+import { PaymentReadiness } from "./workforce-payment-readiness";
+import type { ReadinessOptions } from "@/lib/workforce-payment-readiness";
 import { facetRows } from "@/lib/dependent-filters";
 import { validPayoutPublicationPeriod, validPayoutSelectionPeriod, payoutPublicationPeriodLabel } from "@/lib/payout-publication-period";
 import { ReportTable } from "@/components/report-table";
@@ -91,6 +93,8 @@ export type WorkforcePayoutAttendanceRange = {
 };
 
 export type WorkforcePayoutRow = {
+  readinessDates?: string[];
+  reportUnits?: number;
   whatsappPublicationId?: string | null; whatsappStatus?: "Sent" | "Skipped" | null; whatsappCanResend?: boolean;
   id: string; dropxId: string; dropxStatus: string; name: string; designation: string; designationCode?: string; providerMemberId: string; providerMemberName: string; locationId: string | null;
   reviewSubjectType?: "workforce" | "helper"; reviewSubjectId?: string | null; reviewToken?: string | null; publicationDependencyHash?: string | null;
@@ -457,7 +461,7 @@ function PayoutActionMenu({ children, label }: { children: ReactNode; label: str
   </details>;
 }
 
-export function WorkforcePayoutTable({ audience = "workforce", banks = [], canDeductAdvances = false, canEdit = false, canManageMappingLocks = false, canProcessPayments = false, canPublishNotifications = false, hasAllLocationAccess = false, initialSearch = "", locations: controlledLocations, mappingUnlocks = [], onLocationsChange, periodEnd, periodStart, rows: sourceRows }: { audience?: "workforce" | "helpers"; banks?: WorkforcePayoutBankOption[]; canDeductAdvances?: boolean; canEdit?: boolean; canManageMappingLocks?: boolean; canProcessPayments?: boolean; canPublishNotifications?: boolean; hasAllLocationAccess?: boolean; initialSearch?: string; locations?: string[]; mappingUnlocks?: WorkforcePayoutMappingUnlock[]; onLocationsChange?: (locations: string[]) => void; periodStart: string; periodEnd: string; rows: WorkforcePayoutRow[] }) {
+export function WorkforcePayoutTable({ readiness: readinessOptions, audience = "workforce", banks = [], canDeductAdvances = false, canEdit = false, canManageMappingLocks = false, canProcessPayments = false, canPublishNotifications = false, hasAllLocationAccess = false, initialSearch = "", locations: controlledLocations, mappingUnlocks = [], onLocationsChange, periodEnd, periodStart, rows: sourceRows }: { readiness?: ReadinessOptions; audience?: "workforce" | "helpers"; banks?: WorkforcePayoutBankOption[]; canDeductAdvances?: boolean; canEdit?: boolean; canManageMappingLocks?: boolean; canProcessPayments?: boolean; canPublishNotifications?: boolean; hasAllLocationAccess?: boolean; initialSearch?: string; locations?: string[]; mappingUnlocks?: WorkforcePayoutMappingUnlock[]; onLocationsChange?: (locations: string[]) => void; periodStart: string; periodEnd: string; rows: WorkforcePayoutRow[] }) {
   const router = useRouter();
   const paymentStatus = useWorkforcePaymentStatus(sourceRows, audience, periodStart, periodEnd);
   const [rowOverrides, setRowOverrides] = useState<Map<string, Partial<WorkforcePayoutRow>>>(() => new Map());
@@ -1198,6 +1202,19 @@ export function WorkforcePayoutTable({ audience = "workforce", banks = [], canDe
   }
 
   return <>
+    {readinessOptions && <PaymentReadiness rows={filtered} options={readinessOptions} month={periodStart.slice(0, 7)}
+      Filter={PayoutMultiFilter} loading={paymentStatus.loading} failed={paymentStatus.error}
+      onOpen={id => {
+        const index = filtered.findIndex(row => row.id === id);
+        if (index < 0) return;
+        setPage(Math.floor(index / pageSize) + 1);
+        setExpandedId(id);
+        requestAnimationFrame(() => {
+          const detail = document.getElementById("payout-breakup-" + id.replace(/[^a-zA-Z0-9_-]/g, "-"));
+          detail?.closest(".payout-table-wrap")?.scrollTo({ left: 0 });
+          detail?.scrollIntoView({ block: "center" });
+        });
+      }} />}
     <div className="payout-search-strip">
       <div className="payout-search-area">
         <label>

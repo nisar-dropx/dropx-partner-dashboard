@@ -30,6 +30,8 @@ import {
 } from "@/lib/stable-payout-worksheet";
 import { workforcePayoutDependencyHash } from "@/lib/workforce-payout-dependency";
 import { loadWorkforcePayoutRows } from "@/lib/workforce-payout-loader";
+import { providerMappingPageCodeForCurrentHost } from "@/lib/provider-mapping-access";
+import type { SourceChecks } from "@/lib/workforce-payment-readiness";
 import { WorkforcePayoutChecks } from "@/components/workforce-payout-checks";
 import {
   mergeWorkforcePayoutPaymentState,
@@ -259,13 +261,26 @@ export default async function WorkforcePayoutsPage({ searchParams = {} }: { sear
     impactedWorkforceIds: new Set<string>(),
     error: null as string | null
   };
-  const [loaded, mappingLocks, bankResult] = await Promise.all([
+  const withReadiness = audience === "workforce" && period.mode === "monthly";
+  const mappingPage = withReadiness ? providerMappingPageCodeForCurrentHost() : null;
+  const canMap = Boolean(mappingPage && hasPermission(authorization, mappingPage, "access"));
+  async function checkSources(): Promise<SourceChecks | null> {
+    if (!withReadiness || !supabaseAdmin) return null;
+    const { data, error } = await supabaseAdmin.rpc("workforce_payout_readiness_sources", {
+      p_company: companyId, p_month: period.fromDate,
+      p_stations: authorization.hasAllLocationAccess ? null : authorization.locationScopeIds
+    });
+    if (error) throw new Error(error.message);
+    if (!Array.isArray(data?.gaps) || typeof data.clearanceOff !== "boolean") return null;
+    return data as SourceChecks;
+  }
+  const [loaded, mappingLocks, bankResult, sources] = await Promise.all([
     settleEnrichment(
       audience === "helpers"
         ? loadHelperPayoutRows(companyId, authorization, period.fromDate, period.toDate)
           .then((result) => ({ ...result, dependencyHash: "" as string | null }))
         : loadStablePayoutWorksheet({
-          loadRows: () => loadWorkforcePayoutRows(companyId, authorization, period.fromDate, period.toDate),
+          loadRows: () => loadWorkforcePayoutRows(companyId, authorization, period.fromDate, period.toDate, { includeReadiness: withReadiness }),
           loadDependency: () => workforcePayoutDependencyHash(companyId, period.fromDate, period.toDate),
           allowProvisionalOnChurn: true
         }),
@@ -283,7 +298,8 @@ export default async function WorkforcePayoutsPage({ searchParams = {} }: { sear
       loadWorkforcePayoutBanks(companyId, canProcessPayments),
       { banks: [] as Awaited<ReturnType<typeof loadWorkforcePayoutBanks>>["banks"], error: null as string | null },
       "Bank catalogue"
-    )
+    ),
+    settleEnrichment(checkSources(), null, "Readiness sources", 12000)
   ]);
   const provisional = audience === "workforce"
     && isProvisionalPayoutDependencyHash(loaded.dependencyHash);
@@ -424,9 +440,10 @@ export default async function WorkforcePayoutsPage({ searchParams = {} }: { sear
             </section> : null}
             <section className="panel">
               <WorkforcePayoutPeriodFilter audience={audience} mode={period.mode} month={period.month} day={period.day} from={period.from} to={period.to} title={period.title} />
-              {period.mode === "monthly" ? <div style={{ padding: "0 16px" }}><WorkforcePayoutChecks rows={rows} /></div> : null}
+              {period.mode === "monthly" && audience === "helpers" ? <div style={{ padding: "0 16px" }}><WorkforcePayoutChecks rows={rows} /></div> : null}
               <WorkforcePayoutTable key={`${audience}-${period.fromDate}-${period.toDate}`}
                 audience={audience}
+                readiness={withReadiness ? { sources, canMap, limited: Boolean(lifecycleWarning || provisional || loadError) } : undefined}
                 banks={bankResult.banks}
                 canDeductAdvances={false && canDeductAdvances}
                 canEdit={canEdit}
