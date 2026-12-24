@@ -1,7 +1,7 @@
 'use client';
 import {useMemo,useState} from 'react';
 import {LossFinalResponseFile,type FinalResponseFile} from './loss-final-response-file';
-import {outcomeStateError,parseFinalOutcomeRows,finalOutcomeError,type FinalOutcome} from '@/lib/ops-pulse/loss-final-outcome';
+import {isLaterApproval,outcomeStateError,parseFinalOutcomeRows,finalOutcomeError,type FinalOutcome} from '@/lib/ops-pulse/loss-final-outcome';
 import type {RedisputeWindow} from './loss-redispute-desk';
 import type {NlCase} from '@/lib/ops-pulse/nl-loss-policy';
 import styles from './nl-loss.module.css';
@@ -9,9 +9,9 @@ import {redisputeStatus} from '@/lib/ops-pulse/loss-redispute-queue';
 import {submitOutcomeBatches} from '@/lib/ops-pulse/loss-outcome-batches';
 type Item=FinalOutcome & {
  sourceRow:number; tid:string; month:string; station:string; hasStation:boolean; rawOutcome:string;
- case_key:string; version:number; serverError?:string; uncertain?:boolean;
+ case_key:string; version:number; serverError?:string; uncertain?:boolean; later_approval?:boolean;
 };
-type Checked=Item & {error:string; amount?:number|null};
+type Checked=Item & {error:string; amount?:number|null; rejectionDate?:string};
 const key=(w:{month:string;case_key:string})=>`${w.month}|${w.case_key}`;
 const money=new Intl.NumberFormat('en-IN',{style:'currency',currency:'INR'});
 const focusEditor=(node:HTMLFieldSetElement|null)=>{if(node)node.scrollIntoView({block:'nearest'});};
@@ -54,6 +54,8 @@ export function LossFinalOutcomeBatch({selected,windows,rows,onSaved,canExport}:
   const d={...p,station:p.hasStation?p.station:expected,note:sharedNote.trim()||p.note,response_attachment_id:responseFile?.id};
   const sameRow=!editing||resolved.some(v=>v.sourceRow===p.sourceRow&&key(v)===key(p));
   const duplicate=(counts.get(key(p))||0)>(sameRow?1:0);
+  const rejectionDate=w && isLaterApproval(w,row?.report,d,today)?w.outcome_on:undefined;
+  const stateError=w && (rejectionDate?'':outcomeStateError(w));
   const error=p.serverError||
    (!/^\d{4}-(0[1-9]|1[0-2])$/.test(p.month)?'Enter the original loss month as YYYY-MM.':
    !p.tid?'Enter the shipment ID, including any leading zeros.':
@@ -62,8 +64,10 @@ export function LossFinalOutcomeBatch({selected,windows,rows,onSaved,canExport}:
    duplicate?'Duplicate TID for this month. Correct the ID or skip the extra row.':
    p.hasStation&&(!p.station||p.station.toUpperCase()!==expected.toUpperCase())?`Station mismatch. Check this TID against ${expected} before correcting it.`:
    !open&&byTid.get(`${p.month}|${p.tid}`)?.length!==1?'Multiple matches. Check the shipment ID.':
-   outcomeStateError(w)||(p.tt_reference&&w.tt_reference!==p.tt_reference?'Ticket does not match this shipment. Check the ticket ID.':finalOutcomeError(d,today)));
-  return {...d,error,amount:row?.amount};
+   stateError||(p.tt_reference&&w.tt_reference!==p.tt_reference?'Ticket does not match this shipment. Check the ticket ID.':finalOutcomeError(d,today)));
+  const confirmed=!!rejectionDate && p.later_approval===true;
+  return {...d,error:error||(rejectionDate&&!confirmed?'Verify the later approval below.':''),
+    later_approval:confirmed||undefined,rejectionDate:error?undefined:rejectionDate,amount:row?.amount};
  }
  const reviewed=resolved.map(p=>check(p)),ready=reviewed.filter(p=>!p.error);
  const errors=reviewed.length-ready.length;
@@ -103,6 +107,7 @@ export function LossFinalOutcomeBatch({selected,windows,rows,onSaved,canExport}:
   if(!edit)return;
   const next={...edit,...patch,serverError:undefined};
   const original=resolved.find(p=>p.sourceRow===edit.sourceRow)!;
+  next.later_approval=undefined;
   setEdit(next.month===original.month&&next.tid===original.tid?{...next,version:original.version,case_key:original.case_key}:bind(next));
  }
  function skip(row:number){
@@ -117,8 +122,8 @@ export function LossFinalOutcomeBatch({selected,windows,rows,onSaved,canExport}:
    const body=await submitOutcomeBatches<Checked,RedisputeWindow>(ready,async batch=>{
     const first=submitted+1;submitted+=batch.length;
     setProgress(`Submitting rows ${first}–${submitted} of ${ready.length}. Keep this page open while OpsPulse saves the outcomes.`);
-    const payload=batch.map(({month,case_key,station,version,action,outcome_on,note,tt_reference,recovery_month})=>
-     ({month,case_key,station,version,action,outcome_on,note,tt_reference,recovery_month}));
+    const payload=batch.map(({month,case_key,station,version,action,outcome_on,note,tt_reference,recovery_month,later_approval})=>
+     ({month,case_key,station,version,action,outcome_on,note,tt_reference,recovery_month,later_approval}));
     const res=await fetch('/api/ops-pulse/losses/case-response',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'bulk_outcome',rows:payload,response_attachment_id:responseFile?.id,shared_response_note:sharedNote.trim()})});
     const data=await res.json();if(!res.ok)throw Error(data.error||'Unable to save.');return data;
    },onSaved);
@@ -172,7 +177,7 @@ export function LossFinalOutcomeBatch({selected,windows,rows,onSaved,canExport}:
    </div>
    {manualChanged?<strong role="alert">Selection changed. Preview the selected TIDs again.</strong>:null}
    {errors&&!open?<span className={styles.rowIssue}>{ready.length?'Only ready rows will be submitted. Flagged rows will stay here for correction.':'No rows ready. Resolve the errors below before submitting.'}</span>:null}
-   <small>Value is the original shipment amount. Earlier deductions stay unchanged. Only the outstanding balance can be scheduled.</small>
+   <small>Value is the original shipment amount. For a later Amazon approval, upload or paste a Non-recoverable row and confirm the replacement below. Earlier deductions stay unchanged. Only the outstanding balance can be scheduled.</small>
   </div>:null}
   {open||preview.length?<details open={open||!!sharedNote||!!responseFile||reviewed.some(p=>p.error.startsWith('Enter the final Amazon response'))}>
    <summary>{open?'Shared response and optional attachment':'Shared remark or attachment (optional)'}</summary>
@@ -205,7 +210,14 @@ export function LossFinalOutcomeBatch({selected,windows,rows,onSaved,canExport}:
     <td>{p.month||'—'}</td><td>{outcomeLabel(p.action)||p.rawOutcome||'Choose outcome'}
      {p.action?<small>{p.action==='lost'?p.recovery_month||'Latest open NL month':'Recovery stopped'}</small>:null}
     </td><td>{p.outcome_on||'Missing date'}</td>
-    <td>{p.error?<strong role="alert" className={styles.rowIssue}>{p.error}</strong>:p.note}</td>
+    <td>{p.error?<strong role="alert" className={styles.rowIssue}>{p.error}</strong>:null}
+     {!p.error||p.rejectionDate?<div>{p.note}</div>:null}
+     {p.rejectionDate?<label><input type="checkbox" disabled={locked||!!edit} checked={!!p.later_approval}
+      onChange={e=>{
+       const confirmed=e.currentTarget.checked;
+       setPreview(resolved.map(v=>v.sourceRow===p.sourceRow?{...v,later_approval:confirmed}:v));
+      }}/> Replace rejection dated {p.rejectionDate} with approval dated {p.outcome_on}. Stop recovery for {p.tid}.</label>:null}
+    </td>
     <td>{open||p.uncertain?null:<button type="button" className={styles.button} disabled={locked||!!edit} aria-label={`${p.error?'Fix':'Edit'} row ${p.sourceRow}`} onClick={()=>{setEdit(resolved[i]);setMessage('');}}>{p.error?'Fix row':'Edit'}</button>}</td>
    </tr>)}</tbody>
   </table></div>:null}

@@ -93,6 +93,15 @@ function load(file){file=path.resolve(file);if(!path.extname(file))file+='.ts';c
  btn('Fix row 3').props.onClick();btn('Skip this row').props.onClick();
  assert.equal(btn('Confirm final outcomes for 1 TIDs').props.disabled,false);
  cases[0].version++;assert.ok(btn('Submit 0 ready only').props.disabled);
+ cases[4].outcome_on='2025-01-01';records[4].report='nl';
+ await loadFile([input('0005','Non-recoverable')]);
+ assert.ok(btn('Submit 0 ready only').props.disabled);
+ const approval=nodes().find(n=>n.type==='input'&&n.props.type==='checkbox');
+ assert.equal(approval.props.checked,false);
+ approval.props.onChange({currentTarget:{checked:true}});
+ btn('Confirm final outcomes for 1 TIDs').props.onClick();await flush();
+ assert.equal(sent[1][0].later_approval,true);
+ assert.equal(sent[1][0].station,'PEUA');
  await loadFile([input('0001')]);global.fetch=async()=>{throw Error('Connection lost');};
  btn('Confirm final outcomes for 1 TIDs').props.onClick();await flush();
  assert.ok(btn('Submit 0 ready only').props.disabled);assert.ok(!btn('Fix row 2'));
