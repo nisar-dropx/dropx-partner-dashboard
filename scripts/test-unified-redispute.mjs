@@ -124,6 +124,40 @@ await submitted('future');await assert.rejects(()=>act('future','lost',{...final
 assert.equal((await db.query("select count(*)::int n from nl_case_response_windows where workflow_status='awaiting_review' and reviewed_by is not null")).rows[0].n,0);
 await submitted('locked-proof');
 await assert.rejects(()=>act('locked-proof','won',finalDetails),/closed/);
+// A later approval never reopens the case or changes an existing recovery.
+await db.exec('create table nl_loss_recovery_events(company_id uuid,month text,case_key text)');
+const correctionSql=fs.readFileSync('supabase/migrations/20261224105539_redispute_later_approval.sql','utf8');
+await db.exec(correctionSql);await db.exec(correctionSql);
+const oldDate=dates.prior+'-01',newDate=dates.current+'-01';
+await submitted('later');
+await act('later','lost',{...finalDetails,outcome_on:oldDate});
+const correct=async(extra={},who=actor,version=1,action='won')=>(await db.query(
+ "select nl_redispute_transition($1,$2,'later',$3,$4,$5,$6,'Reviewer') w",
+ [company,dates.loss,version,action,{note:'Amazon approved the appeal',station:'A',outcome_on:newDate,later_approval:true,...extra},who])).rows[0].w;
+await assert.rejects(()=>correct({later_approval:false}),/not active/);
+await assert.rejects(()=>correct({}),/Recovery record/);
+await db.exec("delete from nl_loss_recoveries where case_key='later'; update nl_case_response_windows set recovery_month=null where case_key='later'");
+await assert.rejects(()=>correct({outcome_on:oldDate}),/approval date/);
+await assert.rejects(()=>correct({outcome_on:'2099-01-01'}),/future/);
+await assert.rejects(()=>correct({station:'B'}),/station/);
+await assert.rejects(()=>correct({},person),/Another authorised/);
+await assert.rejects(()=>correct({},actor,1,'lost'),/Only a reviewed/);
+await assert.rejects(()=>correct({},actor,0),/changed/);
+await db.query("insert into nl_loss_recovery_events values ($1,$2,'later')",[company,dates.loss]);
+await assert.rejects(()=>correct(),/Recovery record/);
+await db.exec("delete from nl_loss_recovery_events");
+const amended=await correct();
+assert.equal(amended.workflow_status,'won');assert.equal(amended.enabled,false);
+assert.equal(amended.version,2);assert.equal(amended.recovery_cycle_month,null);
+assert.equal(amended.recovery_month,null);assert.equal(amended.outcome_on,newDate);
+assert.deepEqual(amended.response_details,evidence);
+await assert.rejects(()=>correct(),/changed/);
+await assert.rejects(()=>correct({},actor,2),/Only a reviewed/);
+const log=(await db.query("select action,tracking from nl_case_response_events where case_key='later' order by action")).rows;
+assert.deepEqual(log.map(e=>e.action),['lost','won']);
+assert.equal(log[1].tracking.before.outcome_on,oldDate);
+assert.equal(log[1].tracking.after.outcome_on,newDate);
+assert.equal(log[1].tracking.details.later_approval,true);
 for(const role of ['anon','authenticated','service_role']){
  assert.equal((await db.query("select has_function_privilege($1,'nl_redispute_transition(uuid,text,text,integer,text,jsonb,uuid,text)','execute') allowed",[role])).rows[0].allowed,role==='service_role');
 }

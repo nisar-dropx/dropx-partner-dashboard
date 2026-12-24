@@ -1,3 +1,16 @@
+## Later Amazon approval after rejection — 24 December 2026
+
+In Redispute, select the original loss month, then paste or upload the newer Non-recoverable
+outcome with its date and reason. Verify the previous rejection and tick the replacement for
+each matching shipment before confirming. Only scoped reviewers other than the station
+submitter may correct a reviewed NL rejection. The case stays closed. The new event retains
+the previous decision, evidence and original ticket. Existing recovery history, closed periods,
+wrong stations, stale versions, future dates and repeated decisions remain blocked.
+Finance must review any existing allocation or deduction separately.
+
+Migration `20261224105539_redispute_later_approval.sql`. Tests in test-unified-redispute,
+test-redispute-template and test-lsc-bulk-api.
+
 ## Direct redispute outcomes — 16 December 2026
 
 A scoped loss reviewer can close a submitted response with a final Amazon decision in one action from

@@ -3,7 +3,7 @@ let auth,calls=[],refreshes=0,attachmentReads=0;
 function load(file){file=path.resolve(file);if(!path.extname(file))file+='.ts';const m={exports:{}};new Function('require','module','exports',ts.transpileModule(fs.readFileSync(file,'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText)(id=>{
  if(id.endsWith('/loss-payroll-refresh'))return{refreshLossPayroll:async()=>{refreshes++;}};
  if(id.endsWith('/authorization'))return{getAuthorization:async()=>auth,hasPermission:a=>!a.denied};
- if(id.endsWith('/nl-recovery-context'))return{recoveryContext:async(month,key)=>{if(key==='outside'||auth.readOnly||auth.denied)throw Error('Case unavailable');return{auth,scope:{company:'C'},caseKey:key};}};
+ if(id.endsWith('/nl-recovery-context'))return{recoveryContext:async(month,key)=>{if(key==='outside'||auth.readOnly||auth.denied)throw Error('Case unavailable');return{auth,scope:{company:'C'},station:{source_code:'A'},caseKey:key};}};
  if(id.endsWith('/supabase-admin'))return{supabaseAdmin:{from:()=>{const filters={};const q={select(){return q},eq(k,v){filters[k]=v;return q},async maybeSingle(){attachmentReads++;return {data:filters.id==='00000000-0000-0000-0000-000000000099'&&filters.created_by==='actor'&&filters.company_id==='C'?{id:filters.id,file_name:'response.png',content_type:'image/png',storage_path:'C/nl-redispute/id/final-response/response.png'}:null,error:null}}};return q;},rpc:async(name,args)=>{calls.push({name,args});return args.p_case==='stale'?{error:{code:'P0001',message:'This shipment changed. Reload before continuing.'}}:{data:{month:args.p_month,case_key:args.p_case,version:args.p_version+1,workflow_status:'with_vendor',tt_reference:args.p_details.tt_reference},error:null};}}};
  if(id.startsWith('@/'))return load('src/'+id.slice(2));if(id.startsWith('.'))return load(path.join(path.dirname(file),id));return require(id);
 },m,m.exports);return m.exports;}
@@ -41,5 +41,10 @@ function load(file){file=path.resolve(file);if(!path.extname(file))file+='.ts';c
  for(const c of calls.slice(beforeShared)){assert.equal(c.args.p_details.response_attachment_id,attachment);assert.equal(c.args.p_details.response_file_name,'response.png');assert.equal(c.args.p_details.note,'Amazon confirmed this outcome');}
  const bad=await(await post({action:'bulk_outcome',response_attachment_id:'00000000-0000-0000-0000-000000000098',rows:[finalRow]})).json();assert.equal(bad.results[0].ok,false);assert.equal(calls.length,beforeShared+2,'Unowned attachment cannot be associated with a case');
  const noteOnly=await(await post({action:'bulk_outcome',shared_response_note:'SLP reviewed the shared Amazon reply',rows:[{...finalRow,note:''},{...finalRow,case_key:'T2',note:''}]})).json();assert.deepEqual(noteOnly.results.map(r=>r.ok),[true,true]);assert.equal(calls.at(-1).args.p_details.note,'SLP reviewed the shared Amazon reply');
+ const changed={...finalRow,action:'won',station:'A',later_approval:true};
+ const checked=await(await post({action:'bulk_outcome',rows:[changed,{...changed,case_key:'T2',station:'B'}]})).json();
+ assert.deepEqual(checked.results.map(r=>r.ok),[true,false]);
+ assert.equal(calls.at(-1).args.p_details.later_approval,true);
+ assert.equal(calls.at(-1).args.p_details.station,'A');
  console.log('PASS: shared tickets, role/access/read-only/origin guards, validation before writes, scoped partial failures, concurrency, forced tracking action and ticket-free approval');
 })().catch(e=>{console.error(e);process.exitCode=1;});

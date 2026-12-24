@@ -53,3 +53,10 @@ export function outcomeStateError(w:{enabled:boolean;workflow_status?:string}) {
   default: return 'Wait for the station to submit its evidence.';
  }
 }
+
+// Do not infer consent to reverse an existing decision from a workbook.
+export function isLaterApproval(w:{enabled:boolean;workflow_status?:string;outcome_on?:string;recovery_month?:string},
+  report:string|undefined, value:FinalOutcome,today:string) {
+ return report==='nl' && !w.enabled && w.workflow_status==='lost' && !w.recovery_month &&
+  !!w.outcome_on && value.action==='won' && value.outcome_on>w.outcome_on && value.outcome_on<=today;
+}

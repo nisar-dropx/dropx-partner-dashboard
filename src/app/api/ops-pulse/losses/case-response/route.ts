@@ -110,7 +110,11 @@ async function transition(b: Record<string, any>, attachments = new Map<string, 
     if (result.error || !result.data || !result.data.storage_path.includes('/nl-redispute/')) throw Error("Upload the response screenshot again before saving.");
     responseFile = result.data;
   }
+  if (b.later_approval === true && (b.action !== 'won' || !b.outcome_on ||
+      !ctx.station?.source_code || ctx.station.source_code !== b.station || ctx.caseKey !== b.case_key))
+    throw Error("Verify the original station, shipment and later Amazon approval date.");
   const details = {
+    ...(b.later_approval === true ? {later_approval:true, station:b.station} : {}),
     note: String(b.note || "").trim(),
     reason: String(b.reason || "").trim(),
     evidence_url: String(b.evidence_url || "").trim(),
