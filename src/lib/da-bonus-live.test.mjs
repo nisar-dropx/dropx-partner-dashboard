@@ -36,3 +36,11 @@ test('individual day and flat rewards preserve the existing pay calculation',()=
   assert.equal(project({...a,method,rules:{...a.rules,reward:'monthly',bonus:50000}}).earned,50000);
  }
 });
+test('valid exits display in IST, including overnight, without changing awards',()=>{
+ const first=punches[0], baseline=project();
+ for(const [outTime,expected] of [['2027-01-01T12:45Z','18:15'],['2027-01-01T19:12Z','00:42 +1'],['2027-01-01T01:25Z',null],['bad',null],['2027-01-03T12:00Z',null]]){
+   const b=project(a,[{...first,outTime},...punches.slice(1)]);
+   assert.equal(b.log[0].punchOut,expected);
+   assert.equal(b.earned,baseline.earned);
+ }
+});

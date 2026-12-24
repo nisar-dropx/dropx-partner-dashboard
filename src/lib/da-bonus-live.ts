@@ -39,8 +39,9 @@ export function assignedTerms(a:Assignment,today:string):AttendancePlan|undefine
     ...config,month:today.slice(0,7),asOf:today,closed:false,days:[]
   }));
 }
-type Punch={date:string;time?:string|null;source?:string|null;manual?:unknown;location?:string|null};
-export function evaluateAssignment(a:Assignment,month:string,today:string,punches:Punch[],production:{date:string;units:number;resolvedBase?:number}[]) {
+type Punch={date:string;outTime?:string|null;time?:string|null;source?:string|null;manual?:unknown;location?:string|null};
+export function bonusActivity(a:Assignment,month:string,today:string,punches:Punch[],production:{date:string;units:number;resolvedBase?:number}[]) {
+  const exits=new Map<string,number>();
   const days=new Map<string,BonusDay>();
   for(let i=1;i<=31;i++){
     const date=month+'-'+String(i).padStart(2,'0');
@@ -58,6 +59,13 @@ export function evaluateAssignment(a:Assignment,month:string,today:string,punche
     if(local.slice(0,10)!==p.date){row.needsReview=true;continue;}
     const clock=local.slice(11,16);
     if(!row.punch||clock<row.punch)row.punch=clock;
+    // The last verified exit is informational only. Keep the work date for overnight shifts.
+    const out=Date.parse(p.outTime??'');
+    if(out>=time && out-time<=86400000 && out>(exits.get(p.date)??0)){
+      exits.set(p.date,out);
+      const end=new Date(out+19800000).toISOString();
+      row.punchOut=end.slice(11,16)+(end.slice(0,10)>p.date?' +1':'');
+    }
   }
   for(const item of production){
     const row=days.get(item.date);
@@ -66,7 +74,10 @@ export function evaluateAssignment(a:Assignment,month:string,today:string,punche
     row.deliveries+=item.units;
     row.resolvedBase=(row.resolvedBase??0)+(item.resolvedBase??0);
   }
-  return previewAttendanceBonus({...configuration(a),month,asOf:today,closed:today.slice(0,7)>month,days:[...days.values()]});
+  return [...days.values()];
+}
+export function evaluateAssignment(a:Assignment,month:string,today:string,punches:Punch[],production:{date:string;units:number;resolvedBase?:number}[]) {
+  return previewAttendanceBonus({...configuration(a),month,asOf:today,closed:today.slice(0,7)>month,days:bonusActivity(a,month,today,punches,production)});
 }
 export function bonusLine(a:Assignment,b:BonusResult):WorkforceIncentivePlanResult {
   const amount=b.earned/100;

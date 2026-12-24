@@ -111,6 +111,7 @@ type PunchState = {
 };
 
 type WorkforcePaymentSummary = {
+  bonusLabel?: string;
   period: string;
   mapping: Array<unknown>;
   summary: { deliveries: number; earnings: number; workingDays: number; latestDate: string | null };
@@ -404,8 +405,16 @@ export function ConnectDashboard({
       .then(async ([paymentsResponse, earningsResponse]) => {
         if (!paymentsResponse.ok || !earningsResponse.ok) throw new Error("Earnings unavailable");
         const payments = await paymentsResponse.json() as WorkforcePaymentSummary;
-        const earnings = await earningsResponse.json() as { summary?: { grossAmount?: number } };
-        return { ...payments, summary: { ...payments.summary, earnings: earnings?.summary?.grossAmount ?? payments.summary.earnings } };
+        const earnings = await earningsResponse.json() as {
+          summary?: { grossAmount?: number };
+          attendanceBonuses?: Array<{station:string; data:{mapped:boolean;present:number;required:number;eligible:boolean}}>;
+          upcomingBonuses?: Array<{station:string; plan:{mapped:boolean;scheduled:boolean;start:string}}>;
+        };
+        const current=earnings.attendanceBonuses?.find(b=>b.data.mapped);
+        const upcoming=earnings.upcomingBonuses?.find(b=>b.plan.mapped && b.plan.scheduled);
+        const bonusLabel=current ? current.station+' · '+(current.data.eligible?current.data.present+' of '+current.data.required+' days':'Enrolment pending')
+          : upcoming ? upcoming.station+' · Starts '+new Date(upcoming.plan.start+'T00:00Z').toLocaleDateString('en-GB',{day:'numeric',month:'short',timeZone:'UTC'}) : undefined;
+        return { ...payments, bonusLabel, summary: { ...payments.summary, earnings: earnings?.summary?.grossAmount ?? payments.summary.earnings } };
       })
       .then((payments) => { if (!cancelled) { setPaymentSummary(payments); setPaymentState("ready"); } })
       .catch(() => { if (!cancelled) { setPaymentSummary(null); setPaymentState("unavailable"); } })
@@ -626,6 +635,10 @@ export function ConnectDashboard({
     </section> : null}
 
     {workforce && pageAccess.includes("earnings") ? <section className="dx-dashboard-card dx-workforce-dashboard-pay">
+      {paymentState==='ready' && paymentSummary?.bonusLabel && <header>
+        <div><small>{paymentSummary.bonusLabel}</small><h2>Attendance bonus</h2></div>
+        <button onClick={event=>{event.stopPropagation();onPayments();}}>View calendar <ChevronRight /></button>
+      </header>}
       <header><div><small>My pay · {paymentSummary?.period || "This month"}</small><h2>Live earnings</h2></div><button onClick={(event) => { event.stopPropagation(); onPayments(); }}>View all <ChevronRight /></button></header>
       {paymentState === "idle" || paymentState === "loading" ? <div className="dx-workforce-dashboard-pay-loading" role="status"><span /><p><strong>Updating your earnings…</strong><small>You can continue using the app.</small></p></div> : paymentSummary?.mapping.length ? <div className="dx-dashboard-metrics"><Metric icon={<IndianRupee />} label="Estimated earnings" value={`₹${paymentSummary.summary.earnings.toLocaleString("en-IN", { maximumFractionDigits: 2 })}`} tone="orange" /><Metric icon={<Route />} label="Deliveries" value={paymentSummary.summary.deliveries.toLocaleString("en-IN")} tone="purple" /><Metric icon={<CalendarDays />} label="Active days" value={paymentSummary.summary.workingDays} tone="green" /></div> : <p className="dx-workforce-dashboard-pay-empty">{paymentState === "unavailable" ? "Earnings are taking longer than usual. Please check again shortly." : "No earnings are available for this month yet."}</p>}
     </section> : null}
