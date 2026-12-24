@@ -7,7 +7,8 @@ import { dashboardDateInputValue } from "@/lib/date-format";
 import Link from "next/link";
 import { AppShell } from "@/components/app-shell";
 import { PageHead } from "@/components/page-head";
-import { ProviderFirstMappingWorksheet, type ProviderFirstMappingRow, type ProviderFirstWorker } from "@/components/provider-first-mapping-worksheet";
+import { BonusMappingWorksheet as ProviderFirstMappingWorksheet } from '@/components/da-bonus-mapping';
+import type { ProviderFirstMappingRow, ProviderFirstWorker } from "@/components/provider-first-mapping-worksheet";
 import type { PaymentMethodOption } from "@/components/provider-mapping-worksheet";
 import { hasPermission, requirePagePermission } from "@/lib/authorization";
 import { requireCompanyId } from "@/lib/company-scope";
@@ -60,7 +61,7 @@ export default async function ProviderIdMappingPage({searchParams}: {searchParam
     // Load every authorized company station so those stored mappings do not
     // disappear from this historical reconciliation screen.
     supabaseAdmin.from("stations").select("id, station_code, station_name, provider_id, parent_station_id, is_active, hide_from_location_list, location_models(code)").eq("company_id", companyId).order("station_code"),
-    readAllRows(supabaseAdmin.from("workforce").select("id, dropx_id, full_name, location_id, date_of_join, onboarding_status, designation_id, designation, provider_employee_id").eq("company_id", companyId).is("deleted_at", null).order("id")),
+    readAllRows(supabaseAdmin.from("workforce").select("id, dropx_id, full_name, location_id, date_of_join, onboarding_status, is_active, designation_id, designation, provider_employee_id").eq("company_id", companyId).is("deleted_at", null).order("id")),
     supabaseAdmin.rpc("ops_cps_mapping_members", {p_company:companyId,p_station_ids:allLocations?null:authorization.locationScopeIds}),
     readAllRows(supabaseAdmin.from("field_executive_provider_mappings").select("id, workforce_id, provider_member_id, station_id, provider_id, payment_method_id, payment_values, production_threshold_config, effective_from, effective_to, status, reason, updated_at").eq("company_id", companyId).order("effective_from", { ascending: false }).order("created_at", { ascending: false }).order("id", { ascending: false })),
     supabaseAdmin.from("payment_methods").select("id, code, name, is_active, production_threshold_config, payment_method_components(component_code, component_type, label, sort_order, is_active)").eq("company_id", companyId).order("code"),
@@ -309,12 +310,22 @@ export default async function ProviderIdMappingPage({searchParams}: {searchParam
   if (hierarchy.error) console.error("[provider-id-mapping] People cluster filter unavailable", { companyId, error: hierarchy.error });
   const clusterKeysByStation = Object.fromEntries([...(clusters?.byStation ?? [])].map(([id, value]) => [id, value.clusterKeys]));
 
+  const [bonusPlans,bonusMembers]=canEdit?await Promise.all([
+    supabaseAdmin.from('da_bonus_plans').select('station_id,rules,enabled,starts_on,updated_at,designation_id').eq('company_id',companyId).eq('enabled',true),
+    readAllRows(supabaseAdmin.from('da_bonus_assignments').select('station_id,mapping_id,workforce_id,enabled,custom_rules,starts_on,updated_at,payment_method_id').eq('company_id',companyId).order('id'))
+  ]):[{data:[],error:null},{data:[],error:null}];
+  const plans=(bonusPlans.data??[]).filter(p=>currentStationIds.has(p.station_id));
+  const workerIds=new Set(workers.map(w=>w.id));
+  const bonus={plans,today,custom:!!authorization.permissions.payment_methods?.canEdit,
+    workers:(workersResult.data??[]).filter(w=>workerIds.has(w.id)&&w.is_active&&plans.some(p=>p.designation_id===w.designation_id)).map(w=>w.id),
+    members:(bonusMembers.data??[]).filter((m:any)=>currentStationIds.has(m.station_id)&&workerIds.has(m.workforce_id))};
   return <AppShell active="ID Mapping" pageCode={pageCode}>
     <div className={workspace.workspace}><PageHead eyebrow="Workforce" title="ID & pay mapping" subtitle="Map provider members to available DropX workforce IDs and payment rates." />
     <nav className={workspace.nav} aria-label="ID mapping views"><Link aria-current="page" href="/provider-id-mapping">ID & pay mapping</Link><Link href="/provider-id-mapping?view=days">Daily ID usage</Link><Link href="/provider-id-mapping?view=review">Worked ID review</Link><Link href="/provider-mapping/direct-pay">Direct pay allocations</Link>{canViewSummary?<Link href="/provider-id-mapping/summary">Mapping summary</Link>:null}</nav>
 
     {loadError ? <section className="panel message-panel error"><div className="panel-body"><strong>Action required</strong><p className="subtle">{loadError.message}</p></div></section> : null}
     {notice.error || notice.notice ? <section className={`panel message-panel ${notice.error ? "error" : "success"}`}><div className="panel-body"><strong>{notice.error ? "Action required" : "Completed"}</strong><p className="subtle">{notice.error ?? notice.notice}</p></div></section> : null}
-    {!loadError ? <ProviderFirstMappingWorksheet clusterOptions={clusters?.options ?? []} clusterKeysByStation={clusterKeysByStation} clusterFilterUnavailable={Boolean(hierarchy.error)} lookupEntries={lookupEntries} initialOutboundMonth={entryFilters.month} initialMappingStatus={entryFilters.mapping} shipmentMonths={[...shipmentMonths, today.slice(0, 7)]} initialQuery={searchParams?.q} initialStationId={initialStationId} canEdit={canEdit} mappings={mappings} paymentMethods={paymentMethods} workers={workers} /> : null}
+    {bonusPlans.error||bonusMembers.error?<p role="alert">Attendance bonus details unavailable. Refresh before updating assignments.</p>:null}
+    {!loadError ? <ProviderFirstMappingWorksheet bonus={bonus} clusterOptions={clusters?.options ?? []} clusterKeysByStation={clusterKeysByStation} clusterFilterUnavailable={Boolean(hierarchy.error)} lookupEntries={lookupEntries} initialOutboundMonth={entryFilters.month} initialMappingStatus={entryFilters.mapping} shipmentMonths={[...shipmentMonths, today.slice(0, 7)]} initialQuery={searchParams?.q} initialStationId={initialStationId} canEdit={canEdit} mappings={mappings} paymentMethods={paymentMethods} workers={workers} /> : null}
   </div></AppShell>;
 }

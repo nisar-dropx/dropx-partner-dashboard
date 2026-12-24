@@ -1,3 +1,4 @@
+import {assignedBonuses,evaluateAssignment,bonusLine,istToday,nextMonth} from './da-bonus-live';
 import { biometricAttendanceStation } from "./linked-station-attendance";
 import { hasWorkedIdFixedSalary, workedIdDeliveryRoles } from "./worked-id-review";
 import { indexPayoutNilMaps } from "@/lib/workforce-payout-nil-map";
@@ -1515,6 +1516,7 @@ export async function loadWorkforcePayoutRows(
       error: null
     };
   }
+  const bonusPunches=new Map<string,Array<{date:string;time:string|null;source?:string;manual?:unknown;location?:string}>>();
   const incentiveInputsByIdentity = new Map<string, {
     designationId: string | null;
     attendance: Array<{
@@ -1561,6 +1563,12 @@ export async function loadWorkforcePayoutRows(
           ?? (unlocatedAttendanceOwnerStationOn(String(worker.id), date) === String(location.id)
             ? unlocatedBiometricByWorkerDate.get(unlocatedKey)
             : null);
+        if(record?.workforce_id===worker.id && (record.location_id===mapping.station_id || (!record.location_id&&record.station_code===location.station_code))
+          && !absentDay(String(worker.id), date) && !paidDayForMapping(mapping,date)){
+          const punches=bonusPunches.get(mapping.id)??[];
+          punches.push({date,time:record.in_time,source:record.in_source,manual:record.manual_in_request_id,location:record.punch_in_location_id});
+          bonusPunches.set(mapping.id,punches);
+        }
         group.attendance.push({
           id: `${String(mapping.id)}:${date}`,
           workDate: date,
@@ -1604,6 +1612,25 @@ export async function loadWorkforcePayoutRows(
       attendance: input.attendance,
       sources: input.sources
     }));
+  }
+  // Only the complete monthly worksheet can settle this monthly bonus.
+  if(fromDate.endsWith('-01') && Date.parse(toDate)+86400000===Date.parse(nextMonth(fromDate))){
+    const today=istToday();
+    const assignments=await assignedBonuses(admin,companyId,{stations:locations.map(s=>s.id),from:fromDate,to:toDate});
+    for(const a of assignments){
+      const key=payoutSubjectLocationKey(a.workforce_id,a.station_id);
+      const incentive=incentiveByIdentity.get(key), group=incentiveInputsByIdentity.get(key);
+      const prefix=a.mapping_id+':';
+      if(!incentive || !group?.attendance.some(r=>r.id.startsWith(prefix)))continue;
+      const daily=group.sources.filter(s=>s.id.startsWith(prefix)).map(s=>({
+        date:s.workDate,units:Number(s.totalDelivery??0)||Number(s.amazonDelivery??0)+Number(s.swaDelivery??0)
+      }));
+      const b=evaluateAssignment(a,fromDate.slice(0,7),today,bonusPunches.get(a.mapping_id)??[],daily);
+      if(!b.mapped)continue;
+      const plan=bonusLine(a,b);
+      incentive.amount=Math.round((incentive.amount+plan.amount)*100)/100;
+      incentive.plans.push(plan);
+    }
   }
   const payoutDeductionContextByRowId = new Map<string, DeductionWorkerContext>();
   const providerRows: WorkforcePayoutRow[] = consolidatedProvider.rows.map(({ workforceId, categoryCode, panNumber, row }) => {

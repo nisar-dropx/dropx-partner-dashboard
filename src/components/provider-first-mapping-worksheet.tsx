@@ -240,7 +240,12 @@ function RowButton({ busy, canEdit, dirty, index, nameMatches, onSave }: {
   return <button className={`button compact mapping-row-save${dirty ? "" : " secondary"}`} disabled={!canEdit || !dirty || !nameMatches || busy} onClick={() => onSave(index)} type="button">{busy ? "Saving..." : dirty ? "Save" : "Saved"}</button>;
 }
 
-export function ProviderFirstMappingWorksheet({ initialQuery = "", initialStationId = "", initialOutboundMonth, initialMappingStatus = "unmapped", clusterOptions = [], clusterKeysByStation = {}, clusterFilterUnavailable = false, lookupEntries = [], canEdit, mappings, workers, paymentMethods, shipmentMonths }: {
+export function ProviderFirstMappingWorksheet({ bonusControls, initialQuery = "", initialStationId = "", initialOutboundMonth, initialMappingStatus = "unmapped", clusterOptions = [], clusterKeysByStation = {}, clusterFilterUnavailable = false, lookupEntries = [], canEdit, mappings, workers, paymentMethods, shipmentMonths }: {
+  bonusControls?: {
+    station?: (stationIds:string[])=>React.ReactNode;
+    member: (row:ProviderFirstMappingRow, saved:boolean)=>React.ReactNode;
+    validate?: (row:ProviderFirstMappingRow)=>string;
+  };
   clusterOptions?: { value: string; label: string }[];
   clusterKeysByStation?: Readonly<Record<string, readonly string[]>>;
   clusterFilterUnavailable?: boolean;
@@ -684,7 +689,8 @@ export function ProviderFirstMappingWorksheet({ initialQuery = "", initialStatio
       if (nextErrors[index]) continue;
       if (baselineRows[index].nilMapped && !rows[index].nilMapped && !rows[index].workforceId && !rows[index].mappingId) continue;
       const message = providerFirstRowIssue(rows[index], workerById.get(rows[index].workforceId), paymentMethodById.get(rows[index].paymentMethodId));
-      if (message) nextErrors[index] = message;
+      const incentiveError = !message && bonusControls?.validate?.(rows[index]);
+      if (message || incentiveError) nextErrors[index] = message || incentiveError || "";
     }
     setErrors((current) => ({ ...current, ...nextErrors }));
     if (!selected.length) return;
@@ -1171,6 +1177,7 @@ export function ProviderFirstMappingWorksheet({ initialQuery = "", initialStatio
         </div> : null}
       </div>
       <div className={workspace.toolbar}><span>{visibleIndexes.length} mappings · {hasDirty ? `${dirtyIndexes.length} unsaved` : "All changes saved"}</span>
+        {canEdit && bonusControls?.station ? bonusControls.station(stationFilters) : null}
         <button type="button" className="button secondary compact" onClick={()=>setExpandedMappings(new Set(paginatedIndexes.map(i=>providerMemberKey(rows[i].stationId,rows[i].providerMemberId))))}>Expand page</button>
         <button type="button" className="button secondary compact" onClick={()=>setExpandedMappings(new Set())}>Collapse all</button>
       </div>
@@ -1203,6 +1210,8 @@ export function ProviderFirstMappingWorksheet({ initialQuery = "", initialStatio
           ? baselineRows[index].effectiveTo
           : "";
         const rowKey = providerMemberKey(row.stationId,row.providerMemberId);
+        const bonusField = bonusControls && canEditRow && row.workforceId && !row.nilMapped
+          ? bonusControls.member(row,Boolean(row.mappingId && row.workforceId===baselineRows[index].workforceId && !dirtyRows[index])) : null;
         const rowStatus = providerFirstValidationStatus(row,selectedWorker,selectedPaymentMethod);
         const periodFrom = row.nilMapped ? row.nilFrom : row.effectiveFrom;
         const periodTo = row.nilMapped ? row.nilTo : row.effectiveTo;
@@ -1214,7 +1223,7 @@ export function ProviderFirstMappingWorksheet({ initialQuery = "", initialStatio
             <span><strong>{selectedPaymentMethod?.name || "No payment method"}</strong><small>{periodFrom ? `${formatDashboardDate(periodFrom)} – ${periodTo ? formatDashboardDate(periodTo) : "Ongoing"}` : "Dates not set"}</small></span>
             <span className={workspace.badge} data-tone={errors[index] || (rowStatus!=="ready" && rowStatus!=="nil_mapped") ? "warning" : dirtyRows[index] ? "" : "success"}>{errors[index] ? "Save failed" : dirtyRows[index] ? "Unsaved" : rowStatus==="nil_mapped" ? "Nill mapped" : rowStatus==="ready" ? "Ready" : rowStatus==="unmapped" ? "Not linked" : "Needs attention"}</span>
           </summary>
-        <div className={`mapping-row-card provider-first-row ${dirtyRows[index] ? "unsaved-row" : ""}`}>
+        <div className={`mapping-row-card provider-first-row ${bonusField ? workspace.bonusRow : ""} ${dirtyRows[index] ? "unsaved-row" : ""}`}>
 
           {dirtyRows[index] ? <span className="unsaved-badge mapping-unsaved-badge">Unsaved</span> : null}
           <div className="mapping-identity">
@@ -1233,6 +1242,7 @@ export function ProviderFirstMappingWorksheet({ initialQuery = "", initialStatio
               <input className="worksheet-input" disabled={!canEditRow || !row.workforceId} min="1" onChange={(event) => update(index, { productionThresholdMinimumUnits: event.target.value })} placeholder="Enter minimum units" step="1" type="number" value={row.productionThresholdMinimumUnits} />
               <span className="provider-first-selected-detail">Combined across {productionThresholdConfig.component_codes.map((code) => components.find((component) => component.code === code)?.label ?? code).join(" + ")}</span>
             </label> : null}
+            {bonusField}
             <div className="mapping-period-row"><label>Effective from<input aria-label="Effective from" className="worksheet-input" disabled={!canEditRow || (!row.workforceId && !row.nilMapped)} onChange={(event) => updateEffectivePeriod(index, { effectiveFrom: event.target.value })} required type="date" value={row.nilMapped ? row.nilFrom ?? "" : row.effectiveFrom} /></label><label>Effective to <span className="subtle">(optional)</span><input aria-label="Effective to" className="worksheet-input" disabled={!canEditRow || (!row.workforceId && !row.nilMapped)} onChange={(event) => updateEffectivePeriod(index, { effectiveTo: event.target.value })} type="date" min={row.nilMapped ? row.nilFrom || undefined : undefined} value={row.nilMapped ? row.nilTo ?? "" : row.effectiveTo} /></label><p className="mapping-period-help">{row.nilMapped ? "Nill Map starts on Effective from. Effective to is optional; leave it blank to keep Nill Map until you change the mapping." : <>{!baselineRows[index].workforceId && !row.paymentMethodId ? "Choose the payment method, rates and start date. Previous payment details are in History. " : ""}Set an end date to plan another payment method with + Add payment period. The final period can stay ongoing.</>}</p></div>
             {copiedPayment ? <div className="mapping-period-help" role="status"><strong>Previous payment details loaded.</strong> Method and rates copied from {paymentMethodById.get(copiedPayment.paymentMethodId)?.name ?? "previous payment method"} · {copiedPayment.locationLabel} · {copiedPayment.effectiveFrom} to {copiedPayment.effectiveTo || "Ongoing"}. Review the rates and choose dates for this assignment before saving. Previous dates were not copied.</div> : previousPayment ? <div className="mapping-period-help">Previous payment details are available from {previousPayment.effectiveFrom} to {previousPayment.effectiveTo || "Ongoing"}. Use them below to copy the method and rates; enter dates for this assignment.</div> : null}
             {resumePeriod ? <div className="mapping-period-help" role="status"><strong>Resuming this location.</strong> The previous exact mapping ran from {resumePeriod.previousEffectiveFrom} to {resumePeriod.previousEffectiveTo}. Effective from defaults to {resumePeriod.effectiveFrom}, the first available day (and never before date of join). Saving creates a new period; the earlier mapping and payout history stay unchanged.</div> : null}

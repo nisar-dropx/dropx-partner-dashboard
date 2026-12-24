@@ -1,3 +1,4 @@
+import * as bonuses from '../../../../src/lib/da-bonus-live.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {readFileSync} from 'node:fs';
@@ -135,6 +136,7 @@ function earningsRoute(db,authenticate=async()=>account,resolveMapping=()=>null,
  const output=ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;
  const module={exports:{}};
  const imports={
+  '../../../../../../src/lib/da-bonus-live':bonuses,
   '../../../../../../src/lib/workforce-route-distance-data':{loadRouteDistanceContext:async()=>routeContext},
   '../../../../../../src/lib/workforce-route-distance':{kilometreRate,isKilometreField},
   '@/lib/own-route-fuel':{ownRouteFuel},
@@ -392,4 +394,20 @@ test('legacy profile preview requests deductions for its resolved Workforce ID, 
   calls++;assert.deepEqual(args,['company','canonical','2026-09']);return 0;
  })(new Request('https://one.example/api/connect/earnings?accountId=legacy&profileType=field_executive&month=2026-09'));
  assert.equal(response.status,200,JSON.stringify(await response.json()));assert.equal(calls,1);
+});
+
+test('assigned attendance bonus reconciles once on the worker and mapping, without changing base pay',async()=>{
+ const mapping={id:'A',provider_member_id:'A',provider_id:'provider',station_id:'station',providers:{name:'Provider'},payment_methods:{name:'Fixed daily'}};
+ const source={id:'source',provider_employee_id:'A',work_date:from,station_code:'TEST',client:'Provider',total_delivery:17,total_activity:17,c_return:0,mfn:0,mfn_return:0};
+ const bonus={id:'bonus',mapping_id:'A',workforce_id:'person',station_id:'station',station_code:'TEST',starts_on:from,ends_on:null,enrolled_on:from,method:'PER_PACKET',payment_values:{DELIVERY:17},rules:{bonus:100,cutoff:'08:00',maxAbsent:31,maxLate:0,minimumDays:1,attendancePct:0,reward:'delivery'}};
+ const tables={workforce:{id:'person',designation_id:'DA'},field_executive_provider_mappings:[mapping],workforce_payout_shipment_facts:[source],stations:[{id:'station',station_code:'TEST'}],workforce_payout_attendance_facts:[{id:'p',workforce_id:'person',location_id:'station',punch_date:from,in_time:from+'T02:30:00Z'}],da_bonus_active:[bonus,{...bonus,mapping_id:'another'}]};
+ const db=database(q=>({data:tables[q.table]??[],error:null}));
+ const response=await earningsRoute(db,async()=>account,all=>all[0])(request()),body=await response.json();
+ assert.equal(response.status,200,JSON.stringify(body));
+ const query=db.calls.find(q=>q.table==='da_bonus_active');
+ assert.ok(operation(query,'eq','company_id','company'));assert.ok(operation(query,'eq','workforce_id','person'));
+ assert.equal(body.attendanceBonuses.length,1);assert.equal(body.summary.incentiveAmount,17);
+ assert.equal(body.earnings[0].daily[0].incentiveAmount,17);
+ assert.equal(body.summary.grossAmount,body.summary.baseAmount+17);
+ reconcileOwnProduction(body.earnings,body.summary);
 });

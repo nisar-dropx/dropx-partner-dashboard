@@ -4,6 +4,8 @@ import {CalendarDays,ChevronDown,ChevronLeft,ChevronRight,IndianRupee,ReceiptTex
 import {useCallback,useEffect,useMemo,useRef,useState} from 'react';
 import {useSearchParams} from 'next/navigation';
 import type {AppAccount} from './connect-profile-app';
+import {DaBonusProgress,DaBonusTerms,UpcomingBonus,hourLabel} from './da-bonus-progress';
+import type {BonusResult,AttendancePlan} from '../../../../src/lib/da-attendance-rate-card';
 import {ConnectAdvances} from './connect-advances';
 import {ConnectPayAdjustments} from './connect-pay-adjustments';
 import {ConnectPayIncentives} from './connect-pay-incentives';
@@ -23,7 +25,7 @@ import monthStyles from './payout-month-control.module.css';
 import styles from './connect-workforce-payments.module.css';
 
 type Daily=OwnProductionDay&{production:Array<{label:string;unit?:string;count:number;rate:number;amount:number}>};
-type EarningsData={month:string;routeFuel?:DailyRouteFuel[];summary:{workDays:number;grossAmount:number;netAmount:number;baseAmount:number;incentiveAmount:number;additions:number;deductionAmount:number;advanceRecoveryAmount?:number;lossRecoveryAmount?:number;lossRecoveryDeferred?:number};adjustments:OwnAdjustmentLedger;incentives:OwnIncentiveSummary;earnings:Array<{id:string;location:string;paymentMethod:string;daily:Daily[]}>};
+type EarningsData={month:string;upcomingBonuses?:Array<{mappingId:string;station:string;plan:AttendancePlan}>;attendanceBonuses?:Array<{mappingId:string;station:string;data:BonusResult}>;routeFuel?:DailyRouteFuel[];summary:{workDays:number;grossAmount:number;netAmount:number;baseAmount:number;incentiveAmount:number;additions:number;deductionAmount:number;advanceRecoveryAmount?:number;lossRecoveryAmount?:number;lossRecoveryDeferred?:number};adjustments:OwnAdjustmentLedger;incentives:OwnIncentiveSummary;earnings:Array<{id:string;location:string;paymentMethod:string;daily:Daily[]}>};
 type Tab='earnings'|'statements'|'advances'|'rate-card'|'disputes';
 const money=(n:number)=>new Intl.NumberFormat('en-IN',{style:'currency',currency:'INR',minimumFractionDigits:2,maximumFractionDigits:2}).format(n);
 const date=(d:string)=>new Date(`${d}T00:00:00`).toLocaleDateString('en-IN',{day:'numeric',month:'short'});
@@ -45,12 +47,12 @@ function WorkforcePayments({account,readOnly}:{account:AppAccount;readOnly:boole
  const paymentRequest=useRef(latestPaymentRead()),referenceRequest=useRef(latestPaymentRead());
  const latestPayoutMonthApplied=useRef(Boolean(requestedPayoutMonth));
  const routeCache=useRef(createRoutePreviewCache<RouteGeometry>());
- const load=useCallback(async(force=false)=>{
+ const load=useCallback(async(force=false,background=false)=>{
   const version=++generation.current,cached=monthCache.current.get(earningsMonth);
   const request=paymentRequest.current.start();
-  setError('');setExpandedDate('');
+  setError('');if(!background)setExpandedDate('');
   if(!force&&cached&&Date.now()-cached.at<60000){setCalculated(cached.data);setLoading(false);return;}
-  setCalculated(null);setLoading(true);
+  if(!background){setCalculated(null);setLoading(true);}
   try{
    const query=new URLSearchParams({accountId:account.id,profileType:account.profileType,month:earningsMonth});
    const result=await paymentRead<EarningsData>(`/api/connect/earnings?${query}`,{signal:request.signal});
@@ -78,6 +80,16 @@ function WorkforcePayments({account,readOnly}:{account:AppAccount;readOnly:boole
  useEffect(()=>()=>referenceRequest.current.cancel(),[]);
  useEffect(()=>{if(tab==='rate-card'&&!reference&&!referenceLoading&&!referenceError)void loadReference();},[tab,reference,referenceLoading,referenceError,loadReference]);
  const daily=useMemo(()=>calculated?reconcileOwnProduction(calculated.earnings,calculated.summary):[],[calculated]);
+ const bonuses=(calculated?.attendanceBonuses??[]).filter(b=>b.data.mapped && b.data.month===earningsMonth &&
+   calculated?.earnings.some(e=>e.id===b.mappingId && e.location===b.station));
+ const livePlan=bonuses.length>0 && earningsMonth===currentPayoutMonth();
+ useEffect(()=>{
+  if(!livePlan || tab!=='earnings' || !earningsAllowed || loading || error)return;
+  const refresh=()=>{if(document.visibilityState==='visible')void load(true,true);};
+  const timer=window.setInterval(refresh,60000);
+  document.addEventListener('visibilitychange',refresh);
+  return ()=>{window.clearInterval(timer);document.removeEventListener('visibilitychange',refresh);};
+ },[livePlan,tab,earningsAllowed,loading,error,load]);
  const fuels=calculated?.routeFuel??[],pending=fuels.some(f=>f.status==='pending');
  const changeTab=(next:Tab)=>{setTab(next);if(next==='statements')setPayoutVisited(true);};
  const visibleMonth=tab==='statements'?payoutMonth:earningsMonth;
@@ -106,15 +118,24 @@ function WorkforcePayments({account,readOnly}:{account:AppAccount;readOnly:boole
   {tab==='earnings'&&earningsAllowed?<>
    {loading||(!error&&calculated?.month!==earningsMonth)?<div className="dx-loader"><span/><small>Loading saved earnings…</small></div>:error?<div role="alert" className="dx-alert error">{error}<button onClick={()=>void load(true)}>Retry</button></div>:calculated?<>
     <section className="dx-workforce-payment-hero"><span><small>{payoutMonthLongLabel(earningsMonth)}</small><strong>{money(calculated.summary.netAmount)}</strong><em>{pending?'Known earnings · fuel pending':'Estimated live earnings'}</em></span><button onClick={()=>changeTab('rate-card')}>View rate card <ChevronRight/></button></section>
-    <details className={styles.totalDetails}><summary>View earnings summary</summary><p>Base pay and allowances {money(calculated.summary.baseAmount)} · Incentives {money(calculated.summary.incentiveAmount)} · Adjustments {money(calculated.summary.additions-calculated.summary.deductionAmount+(calculated.summary.lossRecoveryAmount||0)+(calculated.summary.advanceRecoveryAmount||0))}</p><p>Loss recovery {money(calculated.summary.lossRecoveryAmount||0)} · Advance deduction {money(calculated.summary.advanceRecoveryAmount||0)}</p></details>
+    <details className={styles.totalDetails}><summary>View earnings summary</summary><p>Base pay and allowances {money(calculated.summary.baseAmount)}{calculated.summary.incentiveAmount || calculated.incentives.campaigns.length ? <> · Incentives {money(calculated.summary.incentiveAmount)}</> : null} · Adjustments {money(calculated.summary.additions-calculated.summary.deductionAmount+(calculated.summary.lossRecoveryAmount||0)+(calculated.summary.advanceRecoveryAmount||0))}</p><p>Loss recovery {money(calculated.summary.lossRecoveryAmount||0)} · Advance deduction {money(calculated.summary.advanceRecoveryAmount||0)}</p></details>
     <section className="dx-workforce-payment-stats"><article><CalendarDays/><span><strong>{calculated.summary.workDays}</strong><small>Eligible work days</small></span></article>{fuels.length?<><article><Route/><span><strong>{fuels.filter(f=>f.status==='ready').reduce((n,f)=>n+(f.km??0),0).toLocaleString('en-IN',{maximumFractionDigits:2})} km</strong><small>Recorded fuel distance</small></span></article><article><IndianRupee/><span><strong>{money(fuels.reduce((n,f)=>n+(f.amount??0),0))}</strong><small>Known KM fuel allowance</small></span></article></>:<article><Route/><span><strong>{daily.reduce((n,d)=>n+d.deliveries,0)}</strong><small>Recorded deliveries</small></span></article>}</section>
-    <ConnectPayAdjustments ledger={calculated.adjustments}/><ConnectPayIncentives incentives={calculated.incentives}/>
+    {earningsMonth===currentPayoutMonth() && calculated.upcomingBonuses?.map(b=>
+      b.plan.scheduled && b.plan.start.slice(0,7)>earningsMonth && !bonuses.some(a=>a.mappingId===b.mappingId) &&
+      calculated.earnings.some(e=>e.id===b.mappingId && e.location===b.station)
+      ? <UpcomingBonus key={b.mappingId} station={b.station} plan={b.plan}/> : null)}
+    {bonuses.map(b=><DaBonusProgress key={b.mappingId} data={b.data} station={b.station}/>)}
+    <ConnectPayAdjustments ledger={calculated.adjustments}/>{calculated.incentives.campaigns.length>0?<ConnectPayIncentives incentives={calculated.incentives}/>:null}
     <section className={`dx-workforce-ledger ${styles.ledger}`}><header><h2>Daily earnings</h2><button type="button" onClick={()=>void load(true)} aria-label="Refresh earnings"><RefreshCw/></button></header>
      {daily.length?<div>{daily.map(day=>{
       const dayFuels=fuels.filter(f=>f.date===day.date),dayMappings=calculated.earnings.filter(e=>e.daily.some(d=>d.date===day.date));
       const salary=dayMappings.some(e=>e.daily.some(d=>d.date===day.date&&['provider_attendance','direct_allocation'].includes(d.calculationSource)));
       return <article key={day.date} className={expandedDate===day.date?'expanded':''}><button type="button" className="dx-workforce-day" aria-expanded={expandedDate===day.date} onClick={()=>setExpandedDate(d=>d===day.date?'':day.date)}><span><strong>{date(day.date)}</strong><small>{salary?`Attendance pay${day.deliveries?` · ${day.deliveries} deliveries`:''}`:`${day.deliveries} deliveries`}{dayFuels.length?` · ${dayFuels.some(f=>f.status==='pending')?'Fuel pending':`${dayFuels.reduce((n,f)=>n+(f.km??0),0).toFixed(2)} km`}`:''}</small></span><b>{money(day.amount)}<ChevronDown/></b></button>
        {expandedDate===day.date?<div className={styles.dayDetail}>
+        {bonuses.map(b=>{
+          const row=b.data.log.find(entry=>entry.date===day.date);
+          return row?<p className={styles.note} key={b.mappingId}>{b.station} · {row.punch?hourLabel(row.punch)+' IST · ':''}{row.status}</p>:null;
+        })}
         {dayMappings.map(e=><section className={styles.dayLines} key={e.id}><header><strong>{e.paymentMethod}</strong><small>{e.location}</small></header>{e.daily.filter(d=>d.date===day.date&&!d.production?.length).map(d=><div key={d.id}><span>{d.payType==='fixed_monthly'?'Monthly salary · daily share':d.payType==='fixed_daily'?'Daily guaranteed pay':'Pay under your assigned rate card'}</span><strong>{money(d.baseAmount)}</strong></div>)}{e.daily.filter(d=>d.date===day.date).flatMap(d=>d.production??[]).filter(l=>(l.amount!==0||l.count>0)&&l.unit!=='km'&&!/fuel allowance.*km/i.test(l.label)).map((l,i)=><div key={i}><span>{l.label}<small className={styles.lineBasis}>{l.unit==='monthly'?`Monthly rate ${money(l.rate)} · eligible attendance`:l.unit?`${l.count.toLocaleString('en-IN',{maximumFractionDigits:4})} ${l.unit} × ${money(l.rate)}`:'Calculated under your assigned rate card'}</small></span><strong>{money(l.amount)}</strong></div>)}</section>)}
         {day.incentiveAmount>0?<p className={styles.dayTotal}><span>Incentives</span><strong>{money(day.incentiveAmount)}</strong></p>:null}
         <ConnectRouteFuel account={account} fuels={dayFuels} cache={routeCache.current}/>
@@ -130,7 +151,7 @@ function WorkforcePayments({account,readOnly}:{account:AppAccount;readOnly:boole
    <header><div><small>YOUR AGREED RATES</small><h2>My rate card</h2><p>Salary, activity pay and allowances assigned to you.</p></div><button type="button" aria-label="Refresh rate card" disabled={referenceLoading} onClick={()=>void loadReference()}><RefreshCw/></button></header>
    {referenceLoading?<p role="status">Loading your assigned rates…</p>:referenceError?<p role="alert">{referenceError}<button onClick={()=>void loadReference()}>Retry</button></p>:reference?<>
     <p className={styles.note}>Active on {date(reference.asOf)}. Completed payouts keep the rates used for that period.</p>
-    {!reference.cards.length?<p>Your rates are not available yet. Please check again later or contact your station team.</p>:reference.cards.map(card=><article className={styles.rateAllocation} key={card.id}><header><div><h3>{card.name}</h3><span>{card.station}</span></div><small>{date(card.from)}{card.to?` – ${date(card.to)}`:' onward'}</small></header><div className={styles.rateGrid}>{card.lines.map((line,i)=><div className={styles.rateTile} key={`${line.code}:${i}`}><small>{line.label}</small><strong>{money(line.rate)}</strong><span>{line.unit}</span>{line.overrideFrom?<em>Updated rate: {date(line.overrideFrom)} – {date(line.overrideTo!)}</em>:null}{line.rate===0?<em>No separate payment under this head</em>:null}</div>)}</div></article>)}
+    {!reference.cards.length?<p>Your rates are not available yet. Please check again later or contact your station team.</p>:reference.cards.map(card=><article className={styles.rateAllocation} key={card.id}><header><div><h3>{card.name}</h3><span>{card.station}</span></div><small>{date(card.from)}{card.to?` – ${date(card.to)}`:' onward'}</small></header><div className={styles.rateGrid}>{card.lines.map((line,i)=><div className={styles.rateTile} key={`${line.code}:${i}`}><small>{line.label}</small><strong>{money(line.rate)}</strong><span>{line.unit}</span>{line.overrideFrom?<em>Updated rate: {date(line.overrideFrom)} – {date(line.overrideTo!)}</em>:null}{line.rate===0?<em>No separate payment under this head</em>:null}</div>)}</div>{card.attendancePlan?.mapped && (card.attendancePlan.scheduled ? card.attendancePlan.start>reference.asOf : card.attendancePlan.start<=reference.asOf) && card.attendancePlan.end>=reference.asOf && (!card.to || card.to>=card.attendancePlan.start) ? <DaBonusTerms plan={card.attendancePlan}/>:null}</article>)}
    </>:null}
   </section>:null}
  </section>;
