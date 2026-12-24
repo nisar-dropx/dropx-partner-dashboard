@@ -1,4 +1,5 @@
 import {ownLossRecoveryEstimate} from "@/lib/own-loss-recovery";
+import {assignedBonuses,assignedTerms,evaluateAssignment,bonusLine} from '../../../../../../src/lib/da-bonus-live';
 import { loadRouteDistanceContext } from '../../../../../../src/lib/workforce-route-distance-data';
 import { kilometreRate, isKilometreField } from '../../../../../../src/lib/workforce-route-distance';
 import { ownRouteFuel } from '@/lib/own-route-fuel';
@@ -104,7 +105,7 @@ export async function GET(request: Request) {
       db().from("workforce_rate_cards").select("id,provider_id,station_id,designation_id,pay_type,effective_from,effective_to,delivery_rate,return_rate,mfn_rate,mfn_return_rate,fuel_rate,fixed_amount,guarantee_amount,status,approved_at").eq("company_id", account.companyId).neq("status", "draft").lte("effective_from", to).or(`effective_to.is.null,effective_to.gte.${from}`),
       loadOwnAdjustmentLedger(db(),account,from,to),
       db().from('workforce_incentive_campaigns').select('id,company_id,code,name,provider_id,location_model_id,station_id,designation_id,incentive_type,cycle_type,metric,calculation_type,threshold_value,rate_value,flat_amount,maximum_amount,minimum_activity,reporting_time,minimum_present_days,allowed_late_days,attendance_required,reporting_time_required,attendance_threshold_type,maximum_absent_days,attendance_reward_type,tiers,effective_from,effective_to,status,approved_at').eq('company_id',account.companyId).neq('status','draft').lte('effective_from',to).gte('effective_to',from),
-      workforce?.id && mappings.length ? db().from("workforce_payout_attendance_facts").select('id,location_id,station_code,punch_date,status,in_time,out_time,work_minutes').eq('company_id',account.companyId).or(attendanceIdentityFilter(workforce)).gte('punch_date',from).lte('punch_date',to).order('punch_date') : Promise.resolve({data:[],error:null})
+      workforce?.id && mappings.length ? db().from("workforce_payout_attendance_facts").select('id,workforce_id,in_source,manual_in_request_id,punch_in_location_id,location_id,station_code,punch_date,status,in_time,out_time,work_minutes').eq('company_id',account.companyId).or(attendanceIdentityFilter(workforce)).gte('punch_date',from).lte('punch_date',to).order('punch_date') : Promise.resolve({data:[],error:null})
     ]);
     const error = stationsResult.error?.message || metricsResult.error?.message || allocationsResult.error?.message || rateCardsResult.error?.message || attendanceResult.error?.message; if (error) throw new Error(error);
     if(campaignResult.error)throw new Error('Your incentive estimate could not be verified. Refresh before relying on earnings.');
@@ -240,6 +241,45 @@ export async function GET(request: Request) {
       const baseAmount=Math.round(days.reduce((sum,day)=>sum+day.amount,0)*100)/100;
       return [{id:allocation.id,location:allocation.station_code_snapshot??'-',provider:'Direct workforce',model:allocation.designation_name_snapshot??allocation.designation_code_snapshot??'-',paymentMethod:directMethods.get(allocation.payment_method_id)?.name??'-',workDays:days.filter(day=>day.workDayUnits>0).reduce((sum,day)=>sum+day.workDayUnits,0),production:[...productionByKey.values()],daily,baseAmount,additions:0,grossAmount:baseAmount}];
     });
+    const attendanceBonuses=[], upcomingBonuses=[];
+    const today=todayKolkata();
+    if(workforce?.id && providerEarnings.length){
+      for(const a of await assignedBonuses(db(),account.companyId,{worker:workforce.id})){
+        const e=providerEarnings.find(x=>x.id===a.mapping_id && x.location===a.station_code);
+        if(!e)continue;
+        const identity={mappingId:e.id,station:e.location};
+        if(a.starts_on>today && month===today.slice(0,7)){
+          const plan=assignedTerms(a,today);
+          if(plan?.scheduled)upcomingBonuses.push({...identity,plan});
+          continue;
+        }
+        if(a.starts_on>to || a.ends_on && a.ends_on<from)continue;
+        const punches=(attendanceResult.data??[]).filter(r=>r.workforce_id===a.workforce_id &&
+          (r.location_id?r.location_id===a.station_id:r.station_code===a.station_code))
+          .map(r=>({date:r.punch_date,time:r.in_time,location:r.punch_in_location_id,manual:r.manual_in_request_id,source:r.in_source}));
+        const data=evaluateAssignment(a,month,today,punches,e.daily.map(d=>({date:d.date,units:d.deliveries})));
+        if(!data.mapped)continue;
+        attendanceBonuses.push({...identity,data});
+        if(!data.earned)continue;
+        const plan=bonusLine(a,data);
+        // Assign each rupee once. Flat awards appear on the final attendance day.
+        const present=data.log.filter(d=>d.punch);
+        for(const day of present){
+          const amount=(data.rules.reward==='monthly'?Number(day===present.at(-1)):data.rules.reward==='day'?1:day.deliveries)*data.rules.bonus/100;
+          if(!amount)continue;
+          let line=e.daily.find(d=>d.date===day.date);
+          if(!line){
+            line={id:'bonus:'+a.id+':'+day.date,date:day.date,production:[],baseAmount:0,incentiveAmount:0,amount:0,deliveries:0,calculationSource:'provider_mapping',payType:'provider_mapping'};
+            e.daily.push(line);
+          }
+          line.incentiveAmount=Math.round((line.incentiveAmount+amount)*100)/100;
+          line.amount=Math.round((line.amount+amount)*100)/100;
+        }
+        e.additions+=plan.amount;e.grossAmount+=plan.amount;
+        incentives.summary.amount=Math.round((incentives.summary.amount+plan.amount)*100)/100;
+        incentives.summary.campaigns.push({id:plan.id,name:plan.name,amount:plan.amount,workDays:data.present,cycles:plan.cycles});
+      }
+    }
     const earnings=[...providerEarnings,...directEarnings];
     const summary = earnings.reduce((total, row) => ({ workDays: total.workDays + row.workDays, baseAmount: total.baseAmount + row.baseAmount, additions: total.additions + row.additions, grossAmount: total.grossAmount + row.grossAmount }), { workDays: 0, baseAmount: 0, additions: 0, grossAmount: 0 });
     summary.workDays=new Set(providerEarnings.flatMap(row=>row.daily.map(day=>day.date))).size
@@ -257,6 +297,6 @@ export async function GET(request: Request) {
       deductionAmount=Math.round((deductionAmount+advanceRecoveryAmount)*100)/100;
       netAmount=Math.round((netAmount-advanceRecoveryAmount)*100)/100;
     }
-    return NextResponse.json({ month, earnings, routeFuel, adjustments, incentives:incentives.summary,summary:{...summary,incentiveAmount:incentives.summary.amount,deductionAmount,netAmount,lossRecoveryAmount,lossRecoveryDeferred,advanceRecoveryAmount} }, { headers: { "Cache-Control": "private, no-store", "Vary":"Cookie" } });
+    return NextResponse.json({ month, earnings, attendanceBonuses, upcomingBonuses, routeFuel, adjustments, incentives:incentives.summary,summary:{...summary,incentiveAmount:incentives.summary.amount,deductionAmount,netAmount,lossRecoveryAmount,lossRecoveryDeferred,advanceRecoveryAmount} }, { headers: { "Cache-Control": "private, no-store", "Vary":"Cookie" } });
   } catch (error) { return NextResponse.json({ error: error instanceof Error ? error.message : "Unable to load earnings." }, { status: 400,headers:{"Cache-Control":"private, no-store","Vary":"Cookie"} }); }
 }

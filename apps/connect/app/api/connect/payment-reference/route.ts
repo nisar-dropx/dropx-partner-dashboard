@@ -3,6 +3,7 @@ import {requireConnectAccount,type ConnectAccount} from '@/lib/connect-auth';
 import {supabaseAdmin} from '@/lib/supabase-admin';
 import {resolveCanonicalPaymentWorker,loadDirectPaymentSetup} from '@/lib/direct-workforce-payment-data';
 import {assertNoProviderDirectOverlap} from '@/lib/direct-workforce-payment';
+import {assignedBonuses,assignedTerms} from '../../../../../../src/lib/da-bonus-live';
 import {paymentReference} from '@/lib/payment-reference';
 export const dynamic='force-dynamic';
 const headers={'Cache-Control':'private, no-store','Vary':'Cookie'};
@@ -24,6 +25,13 @@ export async function GET(request:Request){
     ]);
     if(mapping.error||overrides.error||(mapping.data??[]).length>=1000||(overrides.data??[]).length>=1000)throw new Error('Your assigned rates could not be verified. Please retry.');
     assertNoProviderDirectOverlap({allocations:direct.allocations,mappings:mapping.data??[],from:today,to:today});
-    return NextResponse.json(paymentReference(today,mapping.data??[],direct.allocations,direct.methods,overrides.data??[]),{headers});
+    const reference=paymentReference(today,mapping.data??[],direct.allocations,direct.methods,overrides.data??[]);
+    if(worker?.id && reference.cards.length){
+      for(const a of await assignedBonuses(supabaseAdmin,account.companyId,{worker:worker.id})){
+        const card=reference.cards.find(c=>c.id===a.mapping_id&&c.station===a.station_code);
+        if(card)card.attendancePlan=assignedTerms(a,today);
+      }
+    }
+    return NextResponse.json(reference,{headers});
   }catch(error){return NextResponse.json({error:error instanceof Error?error.message:'Unable to load rate card.'},{status:400,headers});}
 }

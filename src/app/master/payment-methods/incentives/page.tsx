@@ -1,4 +1,6 @@
 
+import {StationBonuses} from '@/components/da-bonus-mapping';
+import {istToday} from '@/lib/da-bonus-live';
 import { ReportTable } from "@/components/report-table";
 import { AppShell } from "@/components/app-shell";
 import { PageHead } from "@/components/page-head";
@@ -38,12 +40,15 @@ export default async function IncentivePlansPage({ searchParams }: { searchParam
     supabaseAdmin.from("designations").select("id,code,name").eq("company_id", companyId).eq("is_active", true).order("name"),
     supabaseAdmin.from("workforce_incentive_campaigns").select("id,code,name,provider_id,location_model_id,station_id,designation_id,incentive_type,cycle_type,metric,calculation_type,minimum_activity,reporting_time,minimum_present_days,allowed_late_days,attendance_required,reporting_time_required,attendance_threshold_type,maximum_absent_days,attendance_reward_type,rate_value,flat_amount,tiers,effective_from,effective_to,status,providers(name),location_models(code,name),stations(station_code),designations(code,name)").eq("company_id", companyId).order("effective_from", { ascending: false }).order("code")
   ]);
+  const allowed=(id:string)=>authorization.hasAllLocationAccess||authorization.isMasterOwner||authorization.roleCode==='OWNER'||authorization.locationScopeIds.includes(id);
+  const bonus=await supabaseAdmin.from('da_bonus_plans').select('station_id,rules,enabled,starts_on,updated_at').eq('company_id',companyId);
   const databaseError = providers.error?.message || models.error?.message || stations.error?.message || designations.error?.message || plans.error?.message;
   const error = databaseError || searchParams?.error;
   return <AppShell active="Payment Methods" pageCode="payment_methods">
     <PageHead eyebrow="Workforce master" title="Incentive plans" subtitle="Build one policy, choose its scope and qualification, then activate it. The same result appears in payouts and DropX One." action={<PendingLink className="button secondary" href="/master/payment-methods">Payment methods</PendingLink>} />
     {error ? <section className="message-panel error">{error}</section> : null}
     {searchParams?.saved ? <section className="message-panel success">Plan saved. Published payouts remain unchanged.</section> : null}
+    {bonus.error?<p role="alert">DA attendance bonus unavailable. Refresh to retry.</p>:<StationBonuses today={istToday()} plans={(bonus.data??[]).filter(p=>allowed(p.station_id))} stations={(stations.data??[]).filter(s=>allowed(s.id)).map(s=>({id:s.id,station_code:s.station_code}))} add={permission.canAdd} edit={permission.canEdit}/>}
     {permission.canAdd && !databaseError ? <section className="panel">
       <div className="panel-head"><div><h2>New incentive plan</h2><p className="subtle">Only fields relevant to the selected incentive are shown.</p></div></div>
       <IncentivePlanForm providers={providers.data ?? []} models={models.data ?? []} stations={stations.data ?? []} designations={designations.data ?? []} />

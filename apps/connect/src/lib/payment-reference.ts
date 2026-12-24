@@ -4,7 +4,7 @@ type Row = Record<string, any>;
 const first = (value: any) => Array.isArray(value) ? value[0] : value;
 export type PaymentReference = {
   asOf: string;
-  cards: Array<{id:string;name:string;station:string;providerId:string|null;from:string;to:string|null;lines:Array<{code:string;label:string;rate:number;unit:string;overrideFrom:string|null;overrideTo:string|null}>}>;
+  cards: Array<{attendancePlan?:import('../../../../src/lib/da-attendance-rate-card').AttendancePlan;id:string;name:string;station:string;providerId:string|null;from:string;to:string|null;lines:Array<{code:string;label:string;rate:number;unit:string;overrideFrom:string|null;overrideTo:string|null}>}>;
 };
 
 /** Only dated, assigned components become a rate card. No payroll calculation. */

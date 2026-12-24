@@ -210,3 +210,7 @@
     padding: 9px 12px;
   }
 }
+
+@media(min-width:1181px) {
+  .mapping .bonusRow:global(.provider-first-row) {grid-template-columns:minmax(170px,200px) minmax(0,1fr) 155px}
+}

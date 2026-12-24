@@ -7,6 +7,19 @@ import { requirePagePermission } from "@/lib/authorization";
 import { requireCompanyId } from "@/lib/company-scope";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 
+async function preventDuplicateAttendance(company:string,provider:string,model:string|null,station:string|null,designation:string,end:string){
+  if(!supabaseAdmin)throw new Error('Database connection unavailable.');
+  let query=supabaseAdmin.from('stations').select('id').eq('company_id',company).eq('provider_id',provider);
+  if(station)query=query.eq('id',station);
+  if(model)query=query.eq('location_model_id',model);
+  const stations=await query;
+  if(stations.error)throw new Error('Could not verify incentive scope.');
+  const bonus=await supabaseAdmin.from('da_bonus_plans').select('station_id').eq('company_id',company)
+    .eq('designation_id',designation).eq('enabled',true).lte('starts_on',end);
+  if(bonus.error||bonus.data.some(b=>stations.data.some(s=>s.id===b.station_id)))
+    throw new Error('Check assigned DA attendance plans to avoid paying the same bonus twice.');
+}
+
 const path = "/master/payment-methods/incentives";
 function text(value: FormDataEntryValue | null) { return String(value ?? "").trim(); }
 function optional(value: FormDataEntryValue | null) { return text(value) || null; }
@@ -163,6 +176,7 @@ export async function createIncentivePlan(formData: FormData) {
       && String(plan.metric) === payload.metric);
     if (overlaps) throw new Error("An overlapping plan already exists for the same provider, model, station, designation and metric.");
 
+    if(status==='active'&&incentiveType==='attendance')await preventDuplicateAttendance(companyId,providerId,modelId,stationId,designationId,effectiveTo);
     const saved = await supabaseAdmin.from("workforce_incentive_campaigns").insert({
       company_id: companyId,
       code,
@@ -205,6 +219,7 @@ export async function updateIncentivePlanStatus(formData: FormData) {
         .maybeSingle();
       if (current.error || !current.data) throw new Error(current.error?.message || "The incentive plan is unavailable.");
       const currentPlan = current.data;
+      if(currentPlan.incentive_type==='attendance')await preventDuplicateAttendance(companyId,currentPlan.provider_id,currentPlan.location_model_id,currentPlan.station_id,currentPlan.designation_id,currentPlan.effective_to);
 
       const overlapping = await supabaseAdmin.from("workforce_incentive_campaigns")
         .select("id,location_model_id,station_id")
