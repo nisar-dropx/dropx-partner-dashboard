@@ -316,7 +316,7 @@ export default async function ProviderIdMappingPage({searchParams}: {searchParam
   ]):[{data:[],error:null},{data:[],error:null}];
   const plans=(bonusPlans.data??[]).filter(p=>currentStationIds.has(p.station_id));
   const workerIds=new Set(workers.map(w=>w.id));
-  const bonus={plans,today,custom:!!authorization.permissions.payment_methods?.canEdit,
+  const bonus={plans,today,custom:hasPermission(authorization,'payment_methods','edit'),
     workers:(workersResult.data??[]).filter(w=>workerIds.has(w.id)&&w.is_active&&plans.some(p=>p.designation_id===w.designation_id)).map(w=>w.id),
     members:(bonusMembers.data??[]).filter((m:any)=>currentStationIds.has(m.station_id)&&workerIds.has(m.workforce_id))};
   return <AppShell active="ID Mapping" pageCode={pageCode}>

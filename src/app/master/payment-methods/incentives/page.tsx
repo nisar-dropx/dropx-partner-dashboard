@@ -7,7 +7,7 @@ import { PageHead } from "@/components/page-head";
 import { PendingLink } from "@/components/pending-link";
 import { StatusPill } from "@/components/status-pill";
 import { SubmitButton } from "@/components/submit-button";
-import { requirePagePermission } from "@/lib/authorization";
+import { hasPermission, requirePagePermission } from "@/lib/authorization";
 import { requireCompanyId } from "@/lib/company-scope";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { updateIncentivePlanStatus } from "./actions";
@@ -31,7 +31,7 @@ function attendanceSummary(plan: any) {
 export default async function IncentivePlansPage({ searchParams }: { searchParams?: { saved?: string; error?: string } }) {
   const authorization = await requirePagePermission("payment_methods", "access");
   const companyId = requireCompanyId(authorization);
-  const permission = authorization.permissions.payment_methods;
+  const permission = {canEdit:hasPermission(authorization,'payment_methods','edit'),canAdd:hasPermission(authorization,'payment_methods','add')};
   if (!supabaseAdmin) return <AppShell active="Payment Methods" pageCode="payment_methods"><PageHead eyebrow="Master Data" title="Incentive plans" subtitle="Database connection is unavailable." /></AppShell>;
   const [providers, models, stations, designations, plans] = await Promise.all([
     supabaseAdmin.from("providers").select("id,code,name").eq("company_id", companyId).eq("is_active", true).order("name"),

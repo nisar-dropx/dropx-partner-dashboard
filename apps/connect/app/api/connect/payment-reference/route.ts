@@ -32,7 +32,9 @@ export async function GET(request:Request){
     if(worker?.id && reference.cards.length){
       for(const a of await assignedBonuses(supabaseAdmin,account.companyId,{worker:worker.id})){
         const card=reference.cards.find(c=>c.id===a.mapping_id&&c.station===a.station_code);
-        if(card)card.attendancePlan=assignedTerms(a,today);
+        if(!card || a.ends_on && a.ends_on<today)continue;
+        const terms=assignedTerms(a,today);
+        if(terms && (!card.attendancePlan || !terms.scheduled))card.attendancePlan=terms;
       }
     }
     return NextResponse.json(reference,{headers});
