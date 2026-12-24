@@ -15,7 +15,7 @@ export async function assignedBonuses(db:any,company:string,scope:{worker:string
   if ('worker' in scope) query=query.eq('workforce_id',scope.worker);
   else query=query.in('station_id',scope.stations).lte('starts_on',scope.to).or('ends_on.is.null,ends_on.gte.'+scope.from);
   const rows:Assignment[]=[];
-  query=query.order('id');
+  query=query.order('id').order('starts_on');
   for(let offset=0;offset<50000;offset+=500){
     const {data,error}=await query.range(offset,offset+499);
     if(error||!data)throw new Error('Could not verify attendance bonuses. Retry before confirming payment.');

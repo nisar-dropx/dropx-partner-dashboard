@@ -1,0 +1,18 @@
+.box{grid-column:1/-1;min-width:0;padding:10px 12px;border:1px solid #dbe5f2;border-radius:10px;background:#f5f8fc;color:#172d4e;font-size:13px;line-height:1.5}
+.head,.modes,.actions,.box button{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.head{justify-content:space-between}
+.info{font-size:12px;color:#536780}
+.pill{margin-left:4px;padding:2px 7px;border-radius:10px;color:#24548b;background:#e4eefb;font-size:11px;font-weight:600}
+.box button{background:white;color:#254265;border:1px solid #cedbea;padding:7px 12px;border-radius:7px;font:inherit;font-weight:600;cursor:pointer;justify-content:center}
+.box button:disabled{opacity:.52;cursor:default}
+.box button:not(:disabled):hover{border-color:#335f94}
+.box .edit{color:#144c95;border-color:#acc7e7}
+.box .primary,.box button[aria-pressed=true]{background:#19385d;color:white;border-color:#19385d}
+.box .panel,.box .fields{margin:0;border:0;padding:0;min-width:0}
+.box .panel{border-top:1px solid #dbe5f2;margin-top:10px;padding-top:10px}
+.box .fields{display:grid;gap:10px;grid-template-columns:repeat(auto-fit,minmax(min(145px,100%),1fr));margin:12px 0}
+.box .fields label,.master label{display:grid;align-content:end;gap:4px;font-size:12px;text-transform:none;letter-spacing:normal;color:#445777;font-weight:600;min-width:0}
+.box .fields input,.box .fields select,.master input,.master select{box-sizing:border-box;width:100%;min-width:0;background:white;border:1px solid #cbd8e9;color:#152844;border-radius:7px;padding:7px 8px;font:inherit;font-size:14px;height:37px}
+.impact{border-left:3px solid #21816a;padding-left:9px;margin:10px 0}
+.box [role=alert]{color:#a42e1a;font-weight:600}
+.actions{justify-content:flex-end}
