@@ -12,7 +12,7 @@ export type BonusMember = {
   base: number; mode: 'station' | 'custom' | 'off'; custom?: BonusRules;
 };
 export type BonusDay = {
-  resolvedBase?: number; date: string; deliveries: number; punch: string | null; needsReview?: boolean;
+  resolvedBase?: number; date: string; deliveries: number; punch: string | null; punchOut?: string | null; needsReview?: boolean;
 };
 export type BonusInput = {
   policy: BonusPolicy; member: BonusMember; month: string; asOf: string;
@@ -110,7 +110,7 @@ export function previewAttendanceBonus(input: BonusInput) {
       else status='On time';
     }
     units+=deliveries;
-    log.push({date,punch,deliveries,status});
+    log.push({date,punch,punchOut:row?.punchOut??null,deliveries,status});
   }
   const openToday = log.at(-1)?.status==='Awaiting punch';
   const short = Math.max(0,required-present);

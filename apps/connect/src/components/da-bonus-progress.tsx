@@ -1,6 +1,6 @@
 import { CalendarDays, ChevronDown, CircleCheck, Clock3, Info, PackageCheck } from 'lucide-react';
 import {useState} from 'react';
-import { bonusAmount, bonusTarget, type AttendancePlan, type BonusResult } from '../../../../src/lib/da-attendance-rate-card';
+import { bonusAmount, bonusTarget, type AttendancePlan, type BonusDay, type BonusResult } from '../../../../src/lib/da-attendance-rate-card';
 import styles from './da-bonus-progress.module.css';
 
 export const rupees=(v:number)=>'₹'+(v/100).toLocaleString('en-IN',{maximumFractionDigits:2});
@@ -32,10 +32,61 @@ export function bonusMessage(b:BonusResult) {
         (b.lateLimit>b.late?' You have '+(b.lateLimit-b.late)+' late '+(b.lateLimit-b.late===1?'arrival':'arrivals')+' left.':' Be on time for every remaining day.');
   }
 }
+const monthLabel=(month:string)=>new Date(month+'-01T00:00Z').toLocaleDateString('en-GB',{month:'long',year:'numeric',timeZone:'UTC'});
+
+function MonthView({plan,result,activity}:{plan:AttendancePlan;result?:BonusResult;activity?:BonusDay[]}) {
+  const [history,setHistory]=useState(false);
+  const [selected,select]=useState('');
+  const past=history && activity?.length ? activity : undefined;
+  const month=past?past[0].date.slice(0,7):plan.start.slice(0,7);
+  const first=new Date(month+'-01T00:00Z');
+  const days=new Date(Date.UTC(first.getUTCFullYear(),first.getUTCMonth()+1,0)).getUTCDate();
+  const focus=selected.startsWith(month)?selected:past?.at(-1)?.date??result?.log.at(-1)?.date??plan.start;
+  const entries=Array.from({length:days},(_,i)=>{
+    const date=month+'-'+String(i+1).padStart(2,'0');
+    const log=result?.log.find(d=>d.date===date);
+    const row:BonusDay|undefined=past?past.find(d=>d.date===date):log;
+    const status=past?(!row?'—':row.needsReview?'Check data':row.punch?'Recorded':'No punch')
+      :date<plan.start||date>plan.end?'Outside plan':log?.status??(plan.scheduled||date>(result?.asOf??'')?'Upcoming':'Enrolment pending');
+    const tone=status==='On time'||status==='Recorded'?'ok':status==='Late'?'late':
+      ['Missing punch','Check data','Absent'].includes(status)?'review':'neutral';
+    return {date,row,status,tone};
+  });
+  const current=entries.find(d=>d.date===focus)??entries[0];
+  const {row,status}=current;
+  const out=row?.punchOut;
+  const estimated=result?.state==='tracking'||result?.state==='review';
+  const daily=!row||past?'—':plan.rules.reward==='monthly'?'Monthly':
+    ['Missing punch','Check data','Awaiting punch'].includes(status)?'Pending':
+    rupees(result && (result.state==='earned'||estimated && (result.state==='review'||result.late<=result.lateLimit && result.short<=result.remaining))
+      ?bonusAmount(plan.rules,row.deliveries,Number(Boolean(row.punch))):0);
+  return <div className={styles.calendar}>
+    {activity?.length && activity[0].date.slice(0,7)!==plan.start.slice(0,7)?<div className={styles.switcher}>
+      <button type="button" aria-pressed={!past} onClick={()=>setHistory(false)}>{monthLabel(plan.start.slice(0,7)).split(' ')[0]} preview</button>
+      <button type="button" aria-pressed={!!past} onClick={()=>setHistory(true)}>{monthLabel(activity[0].date.slice(0,7)).split(' ')[0]} activity</button>
+    </div>:null}
+    <div className={styles.row}><strong>{monthLabel(month)}</strong><small>Tap a day · IST</small></div>
+    {past && <div className={styles.rule}>Before the scheme · These days don’t count towards the bonus.</div>}
+    <div className={styles.grid}>
+      {['Mo','Tu','We','Th','Fr','Sa','Su'].map(day=><span key={day}>{day}</span>)}
+      {entries.map(({date,status,tone},i)=><button type="button" key={date} style={!i?{gridColumnStart:1+(first.getUTCDay()+6)%7}:undefined}
+        aria-label={dayLabel(date)+' · '+status} aria-pressed={current.date===date} data-tone={tone} onClick={()=>select(date)}>{i+1}</button>)}
+    </div>
+    {result?.eligible && <div className={styles.legend}><span>On time {result.present-result.late}</span><span>Late {result.late}</span><span>Absent {result.absent}{result.review?' · Review '+result.review:''}</span></div>}
+    <div className={styles.detail} aria-live="polite">
+      <div className={styles.row}><b>{dayLabel(current.date)}</b><span className={current.tone==='review'||current.tone==='late'?styles.warn:current.tone==='ok'?styles.badge:styles.rule}>{status==='—'?'No record':status}</span></div>
+      <div className={styles.fields}>
+        <div>Punch in<b>{row?.punch?hourLabel(row.punch):'—'}</b></div>
+        <div>Punch out<b>{out?hourLabel(out.slice(0,5))+(out.endsWith('+1')?' (+1 day)':''):'—'}</b></div>
+        <div>Deliveries<b>{row?.deliveries??'—'}</b></div>
+        <div>{estimated?'Potential':'Bonus'}<b>{daily}</b></div>
+      </div>
+    </div>
+  </div>
+}
+
 export function DaBonusProgress({data:b,station}:{data:BonusResult;station:string}) {
   if (!b.mapped) return null;
-  if (!b.eligible) return <section className={styles.card} aria-label="Attendance bonus"><DaBonusTerms plan={b}/></section>;
-  const latest=b.log.at(-1);
   const good=b.state==='earned', blocked=b.state==='missed'||b.state==='review'||b.late>b.lateLimit||b.short>b.remaining;
   const heading=good?'Bonus earned':b.state==='review'?'Under review':b.state==='missed'?'Not earned':
     b.state==='tracking'?blocked?'Target missed':'In progress':b.state==='unenrolled'?'Enrolment pending':b.state==='off'?'Off':b.state==='inactive'?'Inactive':'No deliveries';
@@ -45,10 +96,6 @@ export function DaBonusProgress({data:b,station}:{data:BonusResult;station:strin
     <>
       <div className={styles.amount}>{rupees(forecast?b.potential:b.earned)} <small>{forecast?'potential bonus':good?'in gross pay':'bonus'}</small></div>
       <div className={styles.line}><PackageCheck size={15}/>{b.rules.reward==='monthly'?'Flat monthly bonus':(b.rules.reward==='day'?b.present+' attended days':b.units.toLocaleString('en-IN')+' deliveries')+' × '+rupees(b.rules.bonus)}</div>
-      {latest && <div className={styles.punch}>
-        <div><small>{dayLabel(latest.date)} · First punch</small><strong>{latest.punch?hourLabel(latest.punch)+' IST':latest.status}</strong></div>
-        <div><small>By {hourLabel(b.rules.cutoff)}</small><strong className={latest.status==='On time'?styles.ok:styles.issue}>{latest.punch?latest.status:'—'}</strong></div>
-      </div>}
       <div className={styles.metrics}>
         <div><span><CalendarDays size={14}/>Attendance</span><b>{b.present} <small>/ {b.required} days</small></b><progress value={b.present} max={Math.max(1,b.required)}/></div>
         <div><span><Clock3 size={14}/>Late arrivals</span><b>{b.late} <small>/ {b.lateLimit} allowed</small></b><progress value={b.late} max={Math.max(1,b.lateLimit,b.late)}/></div>
@@ -56,25 +103,26 @@ export function DaBonusProgress({data:b,station}:{data:BonusResult;station:strin
     </>
     <div className={blocked?styles.attention:styles.hint}>{good?<CircleCheck size={16}/>:<Info size={16}/>}<span>{bonusMessage(b)}</span></div>
     <div className={styles.rule}><b>{station}</b> · {baseLabel(b)} · +{rupees(b.rules.bonus)} / {rewardUnit(b.rules)} if eligible</div>
+    <MonthView key={b.month} plan={b} result={b}/>
     <>
       <details className={styles.log}><summary>Rules &amp; bonus calculator <ChevronDown size={16}/></summary>
         <DaBonusTerms plan={b} units={b.units}/>
-      </details>
-      <details className={styles.log}><summary>Daily punches &amp; deliveries <ChevronDown size={16}/></summary>
-        <div>{b.log.slice().reverse().sort((a,c)=>Number(['Check data','Missing punch'].includes(c.status))-Number(['Check data','Missing punch'].includes(a.status))).map(day=><div className={styles.day} key={day.date}>
-          <span>{dayLabel(day.date)}</span><span>{day.punch?hourLabel(day.punch):'—'}</span><span>{day.deliveries} del.</span>
-          <b className={day.status==='On time'?styles.ok:styles.issue}>{day.status}</b>
-        </div>)}</div>
       </details>
     </>
   </section>;
 }
 
-export function UpcomingBonus({plan,station}:{plan:AttendancePlan;station:string}){
+export function UpcomingBonus({plan,station,activity}:{plan:AttendancePlan;station:string;activity?:BonusDay[]}){
   if(!plan.scheduled || !plan.mapped)return null;
   return <section className={styles.card} aria-label="Upcoming scheme">
     <div className={styles.row}><strong>Attendance bonus</strong><span className={styles.badge}>From {dayLabel(plan.start)} {plan.start.slice(0,4)}</span></div>
     <div className={styles.rule}>{station} · +{rupees(plan.rules.bonus)} / {rewardUnit(plan.rules)} · {plan.required} of {plan.scheduledDays} days · By {hourLabel(plan.rules.cutoff)} IST</div>
+    <div className={styles.metrics}>
+      <div><span>Bonus so far</span><b>₹0 <small>· upcoming</small></b></div>
+      <div><span>Late days allowed</span><b>{plan.lateLimit} <small>per month</small></b></div>
+    </div>
+    <div className={plan.eligible?styles.hint:styles.attention}>{plan.eligible?'Enrolled. Tracking starts '+dayLabel(plan.start)+'. Bonus confirmed at month end.':'Biometric enrolment pending. Check with your station lead. Earlier days won’t count against you.'}</div>
+    <MonthView plan={plan} activity={activity}/>
     <details className={styles.log}><summary>See upcoming rules &amp; calculator <ChevronDown size={16}/></summary>
       <DaBonusTerms plan={plan}/>
     </details>

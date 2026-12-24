@@ -1,5 +1,5 @@
 import {ownLossRecoveryEstimate} from "@/lib/own-loss-recovery";
-import {assignedBonuses,assignedTerms,evaluateAssignment,bonusLine} from '../../../../../../src/lib/da-bonus-live';
+import {assignedBonuses,assignedTerms,bonusActivity,evaluateAssignment,bonusLine} from '../../../../../../src/lib/da-bonus-live';
 import { loadRouteDistanceContext } from '../../../../../../src/lib/workforce-route-distance-data';
 import { kilometreRate, isKilometreField } from '../../../../../../src/lib/workforce-route-distance';
 import { ownRouteFuel } from '@/lib/own-route-fuel';
@@ -92,6 +92,9 @@ export async function GET(request: Request) {
     const columns:Record<string,string>={contractor:"contractor_id",employee:"employee_id",field_executive:"field_executive_id"};
     const filters=account.profileType==="workforce" ? [`workforce_id.eq.${account.id}`] : columns[account.profileType] ? [`and(workforce_id.is.null,${columns[account.profileType]}.eq.${account.id})`] : [];
     if(account.profileType==="workforce"&&workforce?.source_profile_id&&workforce.source_profile_type&&columns[workforce.source_profile_type])filters.push(`and(workforce_id.is.null,${columns[workforce.source_profile_type]}.eq.${workforce.source_profile_id})`);
+    // Only the server-resolved workforce record for this exact company and source identity.
+    if(account.profileType!=='workforce' && columns[account.profileType] && workforce?.id &&
+      workforce.source_profile_type===account.profileType && workforce.source_profile_id===account.id)filters.push(`workforce_id.eq.${workforce.id}`);
     const identityFilter=filters.length ? filters.join(","):"id.eq.00000000-0000-0000-0000-000000000000";
     const mappingResult = await db().from("field_executive_provider_mappings").select("id,provider_member_id,station_id,provider_id,workforce_id,contractor_id,employee_id,field_executive_id,payment_method_id,payment_values,production_threshold_config,pay_type,effective_from,effective_to,status,providers(name,code),stations(station_code),payment_methods(id,name,production_threshold_config,payment_method_components(component_code,component_type,label,pay_schedule,sort_order,is_active,payment_fields(code,label,field_type,pay_schedule,calculation_type,calculation_source)))").eq("company_id", account.companyId).neq("status", "cancelled").lte("effective_from",to).or(`effective_to.is.null,effective_to.gte.${from}`).or(identityFilter);
     if (mappingResult.error) throw new Error(mappingResult.error.message);
@@ -105,7 +108,7 @@ export async function GET(request: Request) {
       db().from("workforce_rate_cards").select("id,provider_id,station_id,designation_id,pay_type,effective_from,effective_to,delivery_rate,return_rate,mfn_rate,mfn_return_rate,fuel_rate,fixed_amount,guarantee_amount,status,approved_at").eq("company_id", account.companyId).neq("status", "draft").lte("effective_from", to).or(`effective_to.is.null,effective_to.gte.${from}`),
       loadOwnAdjustmentLedger(db(),account,from,to),
       db().from('workforce_incentive_campaigns').select('id,company_id,code,name,provider_id,location_model_id,station_id,designation_id,incentive_type,cycle_type,metric,calculation_type,threshold_value,rate_value,flat_amount,maximum_amount,minimum_activity,reporting_time,minimum_present_days,allowed_late_days,attendance_required,reporting_time_required,attendance_threshold_type,maximum_absent_days,attendance_reward_type,tiers,effective_from,effective_to,status,approved_at').eq('company_id',account.companyId).neq('status','draft').lte('effective_from',to).gte('effective_to',from),
-      workforce?.id && mappings.length ? db().from("workforce_payout_attendance_facts").select('id,workforce_id,in_source,manual_in_request_id,punch_in_location_id,location_id,station_code,punch_date,status,in_time,out_time,work_minutes').eq('company_id',account.companyId).or(attendanceIdentityFilter(workforce)).gte('punch_date',from).lte('punch_date',to).order('punch_date') : Promise.resolve({data:[],error:null})
+      workforce?.id && mappings.length ? db().from("workforce_payout_attendance_facts").select('id,workforce_id,in_source,manual_in_request_id,punch_in_location_id,location_id,station_code,punch_date,status,in_time,out_time,manual_out_request_id,out_source,punch_out_location_id,work_minutes').eq('company_id',account.companyId).or(attendanceIdentityFilter(workforce)).gte('punch_date',from).lte('punch_date',to).order('punch_date') : Promise.resolve({data:[],error:null})
     ]);
     const error = stationsResult.error?.message || metricsResult.error?.message || allocationsResult.error?.message || rateCardsResult.error?.message || attendanceResult.error?.message; if (error) throw new Error(error);
     if(campaignResult.error)throw new Error('Your incentive estimate could not be verified. Refresh before relying on earnings.');
@@ -248,16 +251,25 @@ export async function GET(request: Request) {
         const e=providerEarnings.find(x=>x.id===a.mapping_id && x.location===a.station_code);
         if(!e)continue;
         const identity={mappingId:e.id,station:e.location};
+        const punches=(attendanceResult.data??[]).filter(r=>r.workforce_id===a.workforce_id &&
+          (r.location_id?r.location_id===a.station_id:r.station_code===a.station_code))
+          .map(r=>({date:r.punch_date,time:r.in_time,
+            outTime:r.manual_out_request_id||r.out_source?.startsWith('manual')||(r.punch_out_location_id && r.punch_out_location_id!==a.station_id)?null:r.out_time,
+            location:r.punch_in_location_id,manual:r.manual_in_request_id,source:r.in_source}));
+        const production=e.daily.map(d=>({date:d.date,units:d.deliveries}));
         if(a.starts_on>today && month===today.slice(0,7)){
           const plan=assignedTerms(a,today);
-          if(plan?.scheduled)upcomingBonuses.push({...identity,plan});
+          if(plan?.scheduled){
+            const mapping=mappings.find(m=>m.id===a.mapping_id);
+            const activity=bonusActivity(a,month,today,punches,production)
+              .filter(d=>mapping && (!mapping.effective_from||d.date>=mapping.effective_from) && (!mapping.effective_to||d.date<=mapping.effective_to))
+              .map(({date,punch,punchOut,deliveries,needsReview})=>({date,punch,punchOut,deliveries,needsReview}));
+            upcomingBonuses.push({...identity,plan,activity});
+          }
           continue;
         }
         if(a.starts_on>to || a.ends_on && a.ends_on<from)continue;
-        const punches=(attendanceResult.data??[]).filter(r=>r.workforce_id===a.workforce_id &&
-          (r.location_id?r.location_id===a.station_id:r.station_code===a.station_code))
-          .map(r=>({date:r.punch_date,time:r.in_time,location:r.punch_in_location_id,manual:r.manual_in_request_id,source:r.in_source}));
-        const data=evaluateAssignment(a,month,today,punches,e.daily.map(d=>({date:d.date,units:d.deliveries})));
+        const data=evaluateAssignment(a,month,today,punches,production);
         if(!data.mapped)continue;
         attendanceBonuses.push({...identity,data});
         if(!data.earned)continue;

@@ -411,3 +411,19 @@ test('assigned attendance bonus reconciles once on the worker and mapping, witho
  assert.equal(body.summary.grossAmount,body.summary.baseAmount+17);
  reconcileOwnProduction(body.earnings,body.summary);
 });
+
+test('prelaunch month shows only own mapped punches with no bonus posted',async t=>{
+ t.mock.timers.enable({apis:['Date'],now:Date.parse('2026-09-24T14:00:00Z')});
+ const mapping={id:'A',provider_member_id:'A',provider_id:'provider',station_id:'station',effective_from:from,providers:{name:'Provider'},payment_methods:{name:'Per packet'}};
+ const bonus={id:'bonus',mapping_id:'A',workforce_id:'person',station_id:'station',station_code:'TEST',starts_on:'2026-10-01',ends_on:null,enrolled_on:from,method:'PER_PACKET',payment_values:{DELIVERY:17},rules:{bonus:100,cutoff:'08:00',maxAbsent:4,maxLate:4,minimumDays:26,attendancePct:85,reward:'delivery'}};
+ const punch={id:'p',workforce_id:'person',location_id:'station',punch_date:from,in_time:from+'T02:30:00Z',out_time:from+'T12:30:00Z'};
+ const tables={workforce:{id:'person',designation_id:'DA'},field_executive_provider_mappings:[mapping],stations:[{id:'station',station_code:'TEST'}],workforce_payout_attendance_facts:[punch,{...punch,id:'other',workforce_id:'other',in_time:from+'T01:00:00Z',out_time:from+'T14:00:00Z'}],da_bonus_active:[bonus]};
+ const db=database(q=>({data:tables[q.table]??[],error:null}));
+ const response=await earningsRoute(db,async()=>account,all=>all[0])(request()),body=await response.json();
+ assert.equal(response.status,200,JSON.stringify(body));
+ assert.equal(body.summary.incentiveAmount,0);
+ assert.equal(body.attendanceBonuses.length,0);
+ const [next]=body.upcomingBonuses;
+ assert.equal(next.activity.length,24);assert.equal(next.activity[0].punch,'08:00');assert.equal(next.activity[0].punchOut,'18:00');
+ assert.equal(next.plan.start,'2026-10-01');assert.equal(next.plan.required,27);
+});

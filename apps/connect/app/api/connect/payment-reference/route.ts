@@ -18,6 +18,9 @@ export async function GET(request:Request){
     const columns:Record<string,string>={employee:'employee_id',contractor:'contractor_id',field_executive:'field_executive_id'};
     const filters=account.profileType==='workforce'?[`workforce_id.eq.${account.id}`]:columns[account.profileType]?[`and(workforce_id.is.null,${columns[account.profileType]}.eq.${account.id})`]:[];
     if(account.profileType==='workforce'&&worker?.source_profile_id&&worker.source_profile_type&&columns[worker.source_profile_type])filters.push(`and(workforce_id.is.null,${columns[worker.source_profile_type]}.eq.${worker.source_profile_id})`);
+    // Only the server-resolved workforce record for this exact company and source identity.
+    if(account.profileType!=='workforce' && columns[account.profileType] && worker?.id &&
+      worker.source_profile_type===account.profileType && worker.source_profile_id===account.id)filters.push(`workforce_id.eq.${worker.id}`);
     const [mapping,direct,overrides]=await Promise.all([
       supabaseAdmin.from('field_executive_provider_mappings').select('id,station_id,provider_member_id,workforce_id,status,effective_from,effective_to,payment_values,stations(station_code),payment_methods(name,payment_method_components(component_code,component_type,label,pay_schedule,is_active,payment_fields(code,label,field_type,pay_schedule,calculation_type)))').eq('company_id',account.companyId).neq('status','cancelled').lte('effective_from',today).or(`effective_to.is.null,effective_to.gte.${today}`).or(filters.length?filters.join(','):'id.eq.00000000-0000-0000-0000-000000000000').limit(1000),
       loadDirectPaymentSetup({companyId:account.companyId,workforceId:worker?.id??null,from:today,to:today}),
