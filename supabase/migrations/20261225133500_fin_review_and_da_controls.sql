@@ -50,8 +50,8 @@ returns jsonb language sql stable set search_path = '' as $$
  select distinct w.id,w.full_name,w.dropx_id,d.code designation_code from public.workforce w join public.designations d on d.company_id=w.company_id and d.id=w.designation_id
  where w.company_id=p_company and w.deleted_at is null and w.is_active and coalesce(w.date_of_join,p_day)<=p_day and (w.last_working_date is null or w.last_working_date>=p_day)
  and (d.code='DR' or public.fin_da_evidence(p_company,w.id,p_station,p_day) @> '{"active":true}'
-   and (public.fin_da_evidence(p_company,w.id,p_station,p_day)->>'lastDay')::date >= greatest(p_day,(now() at time zone 'Asia/Kolkata')::date)-15)
- and d.code in ('DA','DCD','ODCD','DR') and (w.location_id=p_station
+   and (public.fin_da_evidence(p_company,w.id,p_station,p_day)->>'lastDay')::date >= greatest(p_day,(now() at time zone 'Asia/Kolkata')::date)-7)
+ and d.code in ('DA','DCD','DR') and (w.location_id=p_station
  or exists(select 1 from public.workforce_payment_allocations a where a.company_id=p_company and a.workforce_id=w.id and a.station_id=p_station and a.status in ('active','closed') and a.effective_from<=p_day and (a.effective_to is null or a.effective_to>=p_day))
  or exists(select 1 from public.field_executive_provider_mappings m where m.company_id=p_company and (m.workforce_id=w.id or coalesce(m.contractor_id,m.employee_id,m.field_executive_id)=w.source_profile_id or m.field_executive_id=w.id) and m.station_id=p_station and m.status in ('active','closed') and upper(btrim(coalesce(m.pay_type,''))) not in ('','NIL','NILL','NONE') and m.effective_from<=p_day and (m.effective_to is null or m.effective_to>=p_day)))) x),'[]'::jsonb),
  'vehicles',public.payment_vehicle_service_options(p_company,p_station,p_day));
@@ -268,8 +268,8 @@ $$;
 revoke all on function public.fin_odcd_people(uuid,text,date) from public,anon,authenticated;
 grant execute on function public.fin_odcd_people(uuid,text,date) to service_role;
 alter table public.payment_requests add column if not exists fin_absent_worker_id uuid;
-update public.payment_adhoc_driver_rules set designation_codes=array_append(designation_codes,'DA')
-where reason_key='dcd_leave' and not ('DA'=any(designation_codes));
+update public.payment_adhoc_driver_rules set designation_codes=array['DCD','DA']::text[]
+where reason_key='dcd_leave' and designation_codes is distinct from array['DCD','DA']::text[];
 
 alter table public.payment_requests add column if not exists fin_review_version bigint not null default 0;
 create table if not exists public.fin_payment_reviews (
@@ -326,8 +326,9 @@ begin
  elsif p.adhoc_reason_key='odcd_absent' and (od_worker is null or
    (p.fin_absent_worker_id is not null and p.fin_absent_worker_id<>od_worker)) then
     reason:='ODCD absence requires the mapped daily van rent and per-packet DA. Check Fleet and return for correction.';
- elsif driver->>'reason_key'='dcd_leave' and ((evidence->>'active')::boolean is not true or evidence->>'lastDay' is null)
-    then reason:='No eligible DA delivery evidence. Return for correction.';
+ elsif driver->>'reason_key'='dcd_leave' and ((evidence->>'active')::boolean is not true or evidence->>'role' not in ('DA','DCD') or evidence->>'lastDay' is null
+    or (evidence->>'lastDay')::date < (driver->>'work_date')::date-7)
+    then reason:='No eligible DA or DCD deliveries in the preceding 7 days. Return for correction.';
  elsif mismatch and p.remarks !~* 'volum|high load|excess|overload|extra load' then reason:='Return for the correct ODCD reason or verified volume details.';
  elsif p.amount is null or p.amount<=0 or (coalesce(p.payment_mode,'account_transfer')='account_transfer'
    and (nullif(trim(acct),'') is null or nullif(trim(coalesce(nullif(p.beneficiary_ifsc,''),p.ifsc)),'') is null
