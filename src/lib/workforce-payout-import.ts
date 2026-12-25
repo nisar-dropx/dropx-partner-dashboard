@@ -768,7 +768,7 @@ export function buildWorkforcePayoutImportTemplate(
   ];
   if (supportedInputTypes.has("ATTENDANCE")) instructionRows.push([
     "ATTENDANCE",
-    "Set FIELD_CODE to WORK_HOURS or WORK_DAYS and enter the total quantity for the effective range in VALUE. Use WORK_HOURS for hourly attendance pay and WORK_DAYS for daily or monthly attendance pay. The upload rejects a unit that does not match the person's payment setup."
+    "Set FIELD_CODE to WORK_HOURS or WORK_DAYS and enter the total quantity for the effective range in VALUE. Use WORK_HOURS for hourly attendance pay and WORK_DAYS for daily or monthly attendance pay. WORK_DAYS must leave room for any paid ad hoc full-day exclusions already on those dates; the upload rejects a unit that does not match the person's payment setup."
   ]);
   if (supportedInputTypes.has("PRODUCTION_UNITS")) instructionRows.push([
     "PRODUCTION_UNITS",

@@ -420,6 +420,7 @@ test("creates a dynamic workbook with plain-language guidance and safe examples"
   assert.match(instructionText, /Both dates are compulsory/i);
   assert.match(instructionText, /DD-MM-YYYY or DD\/MM\/YYYY/i);
   assert.match(instructionText, /Set FIELD_CODE to WORK_HOURS or WORK_DAYS/i);
+  assert.match(instructionText, /paid ad hoc full-day exclusions/i);
   assert.match(instructionText, /total quantity for the effective range in VALUE/i);
   assert.match(instructionText, /Inputs not represented by an uploaded row remain unchanged/i);
 });

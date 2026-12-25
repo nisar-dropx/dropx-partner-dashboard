@@ -78,6 +78,7 @@ import {
   resolveWorkforceCustomProductionUnits,
   resolveWorkforcePaymentFieldRate
 } from "@/lib/workforce-payout-input-calculation";
+import { clampAggregateWorkDaysQuantity } from "@/lib/workforce-attendance-adhoc-capacity";
 import { groupPayoutItemsBySubjectLocation, payoutSubjectLocationKey } from "@/lib/workforce-payout-location-groups";
 import {
   mappingsForAuthorizedWorkforce,
@@ -733,6 +734,7 @@ export async function loadWorkforcePayoutRows(
   const aggregateAttendanceSettlementByPeriod = new Map<string, string>();
   const aggregateAttendanceIssueByPeriod = new Map<string, string>();
   const aggregateAttendanceSourceByPeriod = new Map<string, string>();
+  const aggregateAttendanceQuantityByPeriod = new Map<string, number>();
   const aggregateAttendanceForDate = (workforceId: string, stationId: string, date: string, sourceKey?: string) => {
     const period = findWorkforcePayoutAttendancePeriod(payoutInputMaps, { workforceId, stationId, date });
     if (!period) return null;
@@ -741,6 +743,7 @@ export async function loadWorkforcePayoutRows(
     if (sourceKey && configuredSource && configuredSource !== sourceKey) return null;
     const issue = aggregateAttendanceIssueByPeriod.get(periodKey) ?? null;
     const settlementDate = aggregateAttendanceSettlementByPeriod.get(periodKey) ?? period.effective_to;
+    const payableQuantity = aggregateAttendanceQuantityByPeriod.get(periodKey) ?? period.quantity;
     return {
       period,
       issue,
@@ -750,7 +753,7 @@ export async function loadWorkforcePayoutRows(
         // The workbook value is a total for the inclusive range. Settle it once
         // on the final eligible day while zeroing biometric attendance pay on preceding
         // covered dates, so no quantity is invented or counted twice.
-        quantity: !issue && date === settlementDate ? period.quantity : 0
+        quantity: !issue && date === settlementDate ? payableQuantity : 0
       }
     } as const;
   };
@@ -1029,15 +1032,17 @@ export async function loadWorkforcePayoutRows(
       if (!aggregateAttendanceIssueByPeriod.has(periodKey)) aggregateAttendanceIssueByPeriod.set(periodKey, message);
     };
     const periodDates = dateRange(period.effective_from, period.effective_to);
-    const adHocDates = periodDates.filter((date) => paidWorkerDay(period.workforce_id, period.station_id, date));
+    const adHocDates = periodDates.filter((date) => paidWorkerDay(period.workforce_id, period.station_id, date)?.effect === "full_day");
     if (period.attendance_basis === "days") {
-      if (period.quantity + adHocDates.length > periodDates.length) {
-        markIssue("Uploaded attendance plus paid ad hoc days exceeds the number of days in the attendance range.");
-      }
+      // Paid ad hoc full-day exclusions already own those calendar days. Cap the
+      // uploaded total instead of Configuration incomplete so a later van-driver
+      // payment cannot block an otherwise valid November worksheet.
+      const payableQuantity = clampAggregateWorkDaysQuantity(period.quantity, periodDates.length, adHocDates.length);
+      aggregateAttendanceQuantityByPeriod.set(periodKey, payableQuantity);
       const settlementDate = periodDates.findLast((date) =>
-        !paidWorkerDay(period.workforce_id, period.station_id, date) && !absentDay(period.workforce_id, date));
+        paidWorkerDay(period.workforce_id, period.station_id, date)?.effect !== "full_day" && !absentDay(period.workforce_id, date));
       if (settlementDate) aggregateAttendanceSettlementByPeriod.set(periodKey, settlementDate);
-      else if (period.quantity > 0) markIssue("There is no eligible day to apply this attendance total.");
+      else if (payableQuantity > 0) markIssue("There is no eligible day to apply this attendance total.");
     } else if (adHocDates.length || periodDates.some((date) => absentDay(period.workforce_id, date))) {
       markIssue("This hourly attendance range includes an excluded ad hoc or absent day. Use dated attendance.");
     }
@@ -1455,7 +1460,7 @@ export async function loadWorkforcePayoutRows(
         attendanceRange: !dailyOnlyDeliveryCost && aggregateAttendance && date === aggregateAttendance.settlementDate
           ? {
             basis: aggregateAttendance.period.attendance_basis,
-            quantity: aggregateAttendance.period.quantity,
+            quantity: aggregateAttendance.input.quantity,
             effectiveFrom: aggregateAttendance.period.effective_from,
             effectiveTo: aggregateAttendance.period.effective_to
           }
@@ -1841,7 +1846,7 @@ export async function loadWorkforcePayoutRows(
           attendanceRange: aggregateAttendance && date === aggregateAttendance.settlementDate
             ? {
               basis: aggregateAttendance.period.attendance_basis,
-              quantity: aggregateAttendance.period.quantity,
+              quantity: aggregateAttendance.input.quantity,
               effectiveFrom: aggregateAttendance.period.effective_from,
               effectiveTo: aggregateAttendance.period.effective_to
             }

@@ -245,6 +245,8 @@ test("the bulk route validates attendance ranges and preserves FIELD_CODE/VALUE 
   const source = readFileSync(new URL("./route.ts", import.meta.url), "utf8");
   assert.match(source, /payment_fields\(field_type,pay_schedule,calculation_type,calculation_source\)/);
   assert.match(source, /validateAttendanceImportBases\(actionRows, references\.attendanceAllocations\)/);
+  assert.match(source, /validateAttendanceImportPaidExclusionCapacity\(actionRows, references\.paidExclusionDayKeys\)/);
+  assert.match(source, /indexPaidWorkforceExclusionDayKeys/);
   assert.match(source, /validateAttendanceImportStability/);
   assert.match(source, /value: row\.numericValue \?\? row\.textValue/);
   assert.match(source, /effectiveDate: row\.effectiveDate \|\| row\.effectiveFrom/);

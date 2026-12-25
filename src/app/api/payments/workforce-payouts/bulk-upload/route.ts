@@ -34,6 +34,9 @@ import { processHelperPayoutImport } from "@/lib/helper-payout-import-server";
 import { loadWorkforcePayoutRows } from "@/lib/workforce-payout-loader";
 import { workforcePayoutDependencyHash } from "@/lib/workforce-payout-dependency";
 import { resolvePayoutRelativeActions, type RelativePayoutInput } from "@/lib/workforce-payout-relative-actions";
+import { validateAttendanceImportPaidExclusionCapacity } from "@/lib/workforce-attendance-adhoc-capacity";
+import { indexPaidWorkforceExclusionDayKeys, type PaidExclusionMapping } from "@/lib/workforce-paid-exclusion-days";
+import { workforcePaymentMonthStart } from "@/lib/workforce-payment-policy";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -58,7 +61,8 @@ function sameOrigin(request: Request) {
 
 async function loadReferences(companyId: string, batchFrom: string, batchTo: string) {
   if (!supabaseAdmin) throw new Error("Database configuration is unavailable.");
-  const [workersResult, paymentFieldsResult, additionalFieldsResult, deductionHeadsResult, mappingsResult, allocationsResult, stationsResult, paymentOverridesResult, paymentSettingsResult] = await Promise.all([
+  const paidFrom = workforcePaymentMonthStart(batchFrom);
+  const [workersResult, paymentFieldsResult, additionalFieldsResult, deductionHeadsResult, mappingsResult, allocationsResult, stationsResult, paymentOverridesResult, paymentSettingsResult, paidDaysResult] = await Promise.all([
     readAllRows(supabaseAdmin
       .from("workforce")
       .select("id,dropx_id,full_name,location_id,date_of_join,last_working_date,is_active,deleted_at,migration_state,source_profile_type,source_profile_id")
@@ -83,7 +87,7 @@ async function loadReferences(companyId: string, batchFrom: string, batchTo: str
       .order("code")),
     readAllRows(supabaseAdmin
       .from("field_executive_provider_mappings")
-      .select("id,workforce_id,employee_id,contractor_id,field_executive_id,station_id,payment_method_id,payment_values,effective_from,effective_to,status")
+      .select("id,workforce_id,employee_id,contractor_id,field_executive_id,station_id,payment_method_id,payment_values,provider_member_id,effective_from,effective_to,status")
       .eq("company_id", companyId)
       .in("status", ["active", "closed"])
       .lte("effective_from", batchTo)
@@ -116,7 +120,14 @@ async function loadReferences(companyId: string, batchFrom: string, batchTo: str
       .select("calculation_method,paid_off_days,work_units_per_paid_off,cap_at_monthly_amount,effective_from")
       .eq("company_id", companyId)
       .lte("effective_from", batchTo)
-      .order("effective_from"))
+      .order("effective_from")),
+    readAllRows(supabaseAdmin
+      .from("payment_requests")
+      .select("location_id,adhoc_client,adhoc_provider_employee_id,adhoc_work_date,status,adhoc_payout_policy,request_no,delivery_payout_station_ids,delivery_identity_confirmed,delivery_provider_employee_id,delivery_work_date,delivery_performer_workforce_id,delivery_performer_mode,adhoc_payout_effect,adhoc_finance_payout_effect")
+      .eq("company_id", companyId)
+      .or("and(source_system.eq.OPS_ADHOC_DA,adhoc_payout_policy.in.(work_day,retain_pay)),delivery_identity_confirmed.eq.true")
+      .in("status", ["processed", "paid"])
+      .or(`and(adhoc_work_date.gte.${paidFrom},adhoc_work_date.lte.${batchTo}),and(delivery_work_date.gte.${paidFrom},delivery_work_date.lte.${batchTo})`))
   ]);
   const initialError = workersResult.error?.message
     || paymentFieldsResult.error?.message
@@ -126,7 +137,8 @@ async function loadReferences(companyId: string, batchFrom: string, batchTo: str
     || allocationsResult.error?.message
     || stationsResult.error?.message
     || paymentOverridesResult.error?.message
-    || paymentSettingsResult.error?.message;
+    || paymentSettingsResult.error?.message
+    || paidDaysResult.error?.message;
   if (initialError) throw new Error(initialError);
 
   const paymentFields: WorkforcePayoutImportPaymentField[] = (paymentFieldsResult.data ?? []).map((field: any) => ({
@@ -305,6 +317,25 @@ async function loadReferences(companyId: string, batchFrom: string, batchTo: str
     workUnitsPerPaidOff: Number(setting.work_units_per_paid_off ?? 6),
     capAtMonthlyAmount: setting.cap_at_monthly_amount !== false
   }));
+  const paidExclusionMappings: PaidExclusionMapping[] = (mappingsResult.data ?? []).flatMap((mapping: any) => {
+    const workforceId = canonicalMappingWorkforceId(mapping);
+    const stationId = mapping.station_id ? String(mapping.station_id) : "";
+    const providerMemberId = String(mapping.provider_member_id ?? "");
+    if (!workforceId || !stationId || !providerMemberId) return [];
+    return [{
+      workforceId,
+      stationId,
+      providerMemberId,
+      effectiveFrom: String(mapping.effective_from),
+      effectiveTo: mapping.effective_to ? String(mapping.effective_to) : null
+    }];
+  });
+  let paidExclusionDayKeys = new Set<string>();
+  try {
+    paidExclusionDayKeys = indexPaidWorkforceExclusionDayKeys(paidDaysResult.data ?? [], paidExclusionMappings);
+  } catch (error) {
+    throw new Error(error instanceof Error ? error.message : "Unable to verify paid ad hoc exclusions for attendance capacity.");
+  }
   return {
     workers,
     paymentFields,
@@ -314,7 +345,8 @@ async function loadReferences(companyId: string, batchFrom: string, batchTo: str
     locations,
     attendanceAllocations,
     paymentFieldOverrides,
-    paymentSettings
+    paymentSettings,
+    paidExclusionDayKeys
   };
 }
 
@@ -632,6 +664,7 @@ export async function POST(request: Request) {
       references.paymentFieldOverrides,
       references.paymentSettings
     ));
+    issues.push(...validateAttendanceImportPaidExclusionCapacity(actionRows, references.paidExclusionDayKeys));
     await appendDatabaseIssues(companyId, batchFrom, batchTo, fileSha256, actionRows, issues);
 
     const preview = {
