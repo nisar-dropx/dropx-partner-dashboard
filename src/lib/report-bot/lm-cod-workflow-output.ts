@@ -54,11 +54,11 @@ export async function codWorkflowOutputs(company:string,source:{id:string;statio
   actions.push(bankReminderText('',[...bankRows,['Action',bankRemittanceFollowup(updated)]],{...groups,ct:[],cluster:[],aom:[]},true));
   sections.push({key:'bank',title:'Bank remittance',columns:['Status','Value'],rows:bankRows,action:'',owner:'tl',tone:'attention'});
  }
- const outputs:Array<{key:string;body:Record<string,unknown>;codAck:CodAck}>=[];
+ const outputs:Array<{key:string;urgent?:boolean;body:Record<string,unknown>;codAck:CodAck}>=[];
  if(sections.length){
   const caption=[`*${title}*`,owner,escalated.size?'*Escalation · clearance required.*':'',...actions,quietUpdates.length?'Clear the pending items to stop further alerts.':'',fyi?`FYI: ${fyi}`:''].filter(Boolean).join('\n');
   if(caption.length>3900)throw new Error('COD caption exceeds compact limit; review section size');
-  outputs.push({key:`cod_${source.id}`,body:{image_base64:await codSectionsPng(title,sections),mime:'image/png',caption,mentions:[...new Set([...bankMentionNumbers(groups),...(sections.some(s=>s.owner==='team')?ssa:[])])].map(n=>n+'@s.whatsapp.net')},codAck:{company,location:source.id,day,quiet:quietUpdates,keys:[...(held.has('pickup')?[]:report.acks),...(held.has('short')?[]:report.shortAcks)]}});
+  outputs.push({key:`cod_${source.id}`,urgent:sections.some(s=>s.key==='pickup'||s.key==='short'),body:{image_base64:await codSectionsPng(title,sections),mime:'image/png',caption,mentions:[...new Set([...bankMentionNumbers(groups),...(sections.some(s=>s.owner==='team')?ssa:[])])].map(n=>n+'@s.whatsapp.net')},codAck:{company,location:source.id,day,quiet:quietUpdates,keys:[...(held.has('pickup')?[]:report.acks),...(held.has('short')?[]:report.shortAcks)]}});
  }
  const slipUpdates:Array<{key:string;state:CodQuietState}>=[];
  const slips=report.slips.length&&eligible('slip',{ids:report.slips.map(s=>s.code+(s.returned?':returned':'')),amount:report.slips.reduce((n,s)=>n+s.amount,0)},slipUpdates)?report.slips:[];

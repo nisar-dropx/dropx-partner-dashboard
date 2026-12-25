@@ -32,6 +32,7 @@ export function incompleteEntryAlert(params: {
   nowMs: number;
   lastAlertAt: number | null;
   alertIntervalMs?: number;
+  alertCount?: number;
 }) {
   const amount = round(params.expectedAmount);
   if (!(amount > 0.01)) {
@@ -46,9 +47,10 @@ export function incompleteEntryAlert(params: {
   if (!routeGraceElapsed(params.routeCompletedAt, params.nowMs)) {
     return { due: false as const, reason: "Still inside the 1-hour post-route grace." };
   }
+  if ((params.alertCount ?? 0) >= 2) return { due: false as const, reason: "Cash reminder and follow-up already sent." };
   const interval = params.alertIntervalMs ?? COD_EOD_INCOMPLETE_ALERT_MS;
   if (params.lastAlertAt != null && Number.isFinite(params.lastAlertAt) && params.nowMs - params.lastAlertAt < interval) {
-    return { due: false as const, reason: "Within the 15-minute alert throttle." };
+    return { due: false as const, reason: "Within the two-hour alert throttle." };
   }
   return {
     due: true as const,

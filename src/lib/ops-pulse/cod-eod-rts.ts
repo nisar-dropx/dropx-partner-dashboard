@@ -59,7 +59,7 @@ export function rtsPendingAlert(params: {
   if (params.lastAlertAt != null && Number.isFinite(params.lastAlertAt) && params.nowMs - params.lastAlertAt < interval) {
     return {
       due: false as const,
-      reason: "Within the 15-minute RTS alert throttle.",
+      reason: "Within the two-hour RTS alert throttle.",
       pendingCount: params.completion.pendingCount,
       complete: false,
     };

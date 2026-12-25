@@ -30,6 +30,7 @@ export type CodEodStoredDriverState = {
   driverId: string;
   routeCompletedAt: number | null;
   lastIncompleteAlertAt: number | null;
+  incompleteAlertCount?: number;
   missingSccAlertedAt: number | null;
 };
 
@@ -123,6 +124,7 @@ export function buildEodDriverRows(params: {
         routeCompletedAt,
         nowMs: params.nowMs,
         lastAlertAt: stored?.lastIncompleteAlertAt ?? null,
+        alertCount: stored?.incompleteAlertCount,
       });
       return {
         ...row,
@@ -151,6 +153,8 @@ export function evaluateStationEod(params: {
     driverClearedAt: number | null;
     lastDriverValidationAlertAt: number | null;
     lastDepositSummaryAlertAt: number | null;
+    driverValidationAlertCount?: number;
+    depositSummaryAlertCount?: number;
   };
   rtsVersion: number | null | undefined;
   rtsRows: RtsRow[];
@@ -215,6 +219,7 @@ export function evaluateStationEod(params: {
     finalSubmitted: params.dayClosureFinalSubmitted,
     nowMs,
     lastAlertAt: params.storedStation.lastDriverValidationAlertAt,
+    alertCount: params.storedStation.driverValidationAlertCount,
   });
   const depositSummaryAlert = depositSummaryStageAlert({
     driverClearedAt,
@@ -222,6 +227,7 @@ export function evaluateStationEod(params: {
     finalSubmitted: params.dayClosureFinalSubmitted,
     nowMs,
     lastAlertAt: params.storedStation.lastDepositSummaryAlertAt,
+    alertCount: params.storedStation.depositSummaryAlertCount,
   });
 
   const rtsCompletion = rtsStationCompletion({ rtsVersion: params.rtsVersion, rows: params.rtsRows });

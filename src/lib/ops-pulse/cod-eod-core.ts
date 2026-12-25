@@ -2,7 +2,7 @@
 
 export const COD_EOD_TESTING_GROUP_JID = "120363429732355530@g.us";
 export const COD_EOD_ROUTE_GRACE_MS = 60 * 60 * 1000;
-export const COD_EOD_INCOMPLETE_ALERT_MS = 15 * 60 * 1000;
+export const COD_EOD_INCOMPLETE_ALERT_MS = 120 * 60 * 1000;
 export const COD_EOD_STATION_DRIVER_ID = "";
 
 export const round = (n: number) => Math.round(n * 100) / 100;

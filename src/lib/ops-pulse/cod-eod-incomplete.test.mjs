@@ -12,12 +12,15 @@ test("OpsPulse Completed only when cash-sheet status is Completed", () => {
   assert.equal(opsPulseStatusForDriver("da1", [{ providerEmployeeId: "DA1", reconciliationStatus: "Completed" }], 100), "Completed");
 });
 
-test("incomplete alert waits for route close, 1h grace, then 15-minute throttle", () => {
+test("incomplete alert waits for route close, 1h grace, then two-hour throttle", () => {
   assert.equal(incompleteEntryAlert({ expectedAmount: 0, opsPulseStatus: "Missing", routeCompletedAt: t0, nowMs: t0 + 2 * 3600000, lastAlertAt: null }).due, false);
   assert.equal(incompleteEntryAlert({ expectedAmount: 250.555, opsPulseStatus: "Completed", routeCompletedAt: t0, nowMs: t0 + 2 * 3600000, lastAlertAt: null }).due, false);
   assert.equal(incompleteEntryAlert({ expectedAmount: 250, opsPulseStatus: "Missing", routeCompletedAt: null, nowMs: t0 + 2 * 3600000, lastAlertAt: null }).due, false);
   assert.equal(incompleteEntryAlert({ expectedAmount: 250, opsPulseStatus: "Pending", routeCompletedAt: t0, nowMs: t0 + 30 * 60000, lastAlertAt: null }).due, false);
   assert.equal(incompleteEntryAlert({ expectedAmount: 250, opsPulseStatus: "Missing", routeCompletedAt: t0, nowMs: t0 + 60 * 60000, lastAlertAt: null }).due, true);
   assert.equal(incompleteEntryAlert({ expectedAmount: 250, opsPulseStatus: "Missing", routeCompletedAt: t0, nowMs: t0 + 70 * 60000, lastAlertAt: t0 + 65 * 60000 }).due, false);
-  assert.equal(incompleteEntryAlert({ expectedAmount: 250, opsPulseStatus: "Missing", routeCompletedAt: t0, nowMs: t0 + 80 * 60000, lastAlertAt: t0 + 65 * 60000 }).due, true);
+  assert.equal(incompleteEntryAlert({ expectedAmount: 250, opsPulseStatus: "Missing", routeCompletedAt: t0, nowMs: t0 + 80 * 60000, lastAlertAt: t0 + 65 * 60000 }).due, false);
+  const pending = { expectedAmount: 250, opsPulseStatus: "Missing", routeCompletedAt: t0, nowMs: t0 + 185 * 60000, lastAlertAt: t0 + 65 * 60000 };
+  assert.equal(incompleteEntryAlert({ ...pending, alertCount: 1 }).due, true);
+  assert.equal(incompleteEntryAlert({ ...pending, alertCount: 2 }).due, false);
 });
