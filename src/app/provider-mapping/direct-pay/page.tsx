@@ -324,6 +324,6 @@ export default async function DirectPaymentAllocationsPage({
       <p className="subtle">No active payment method contains only attendance, workday or fixed-amount fields. Production fields cannot be used here.</p>
       <Link className="button secondary compact" href="/master/payment-methods">Open Payment Methods</Link>
     </div></section> : null}
-    {!loadError ? <DirectPaymentAllocationWorksheet audience={audience} canEdit={canEdit} initialQuery={searchParams.q} methods={eligibleMethods} permissionScope={paymentSettingsEntry ? "payment_settings" : "provider_mapping"} productionMethodCount={productionMethodCount} rows={rows} /> : null}
+    {!loadError ? <DirectPaymentAllocationWorksheet attendanceToday={pageCode === "ops_provider_mapping" ? today : undefined} audience={audience} canEdit={canEdit} initialQuery={searchParams.q} methods={eligibleMethods} permissionScope={paymentSettingsEntry ? "payment_settings" : "provider_mapping"} productionMethodCount={productionMethodCount} rows={rows} /> : null}
   </AppShell>;
 }
