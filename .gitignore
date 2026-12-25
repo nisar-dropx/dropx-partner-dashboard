@@ -32,15 +32,24 @@ eng.traineddata
 # Local one-off diagnostics / ops probes (do not ship)
 scripts/tmp-*.mjs
 scripts/tmp-*.sql
+scripts/diag-*.mjs
 scripts/diagnose-*.mjs
 scripts/diagnose_*.sql
 scripts/check-*.mjs
 scripts/render-*.mjs
 scripts/remap-*.mjs
+scripts/trace-*.mjs
+scripts/scan-*.mjs
+scripts/send-eod-alert-samples.mjs
+scripts/attendance-adhoc-overflow-report.json
 scripts/verify-cps-*.mjs
 scripts/operations/*before-railway*.json
 scripts/operations/*pilot*.json
 workers/datoms-alerts/.tmp-*.png
+workers/**/__pycache__/
+tmp-old-monitor/
+.env.vercel.tmp
+.env.vercel.prod.tmp
 
 # Local WIP migration without matching app rollout yet
 supabase/migrations/20261126145000_edd_station_inventory_work.sql
