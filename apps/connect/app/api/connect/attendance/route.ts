@@ -65,6 +65,10 @@ function errorResponse(error: unknown, fallback: string) {
 function regularizationRpcMessage(message: unknown) {
   const text = String(message ?? "").replace(/\s+/g, " ").trim();
   if (!text) return "Unable to submit regularization request.";
+  // Pre-migration schema rejected IN-only corrections while OUT was still open.
+  if (/requested_out_time/i.test(text) && /null value|not-null|not null/i.test(text)) {
+    return "This IN correction needs a recorded OUT punch, or use Missed both punches if OUT is also missing.";
+  }
   const known = text.match(
     /(This attendance date is outside the permitted regularization window\.|Monthly (?:permission|regularization) limit of \d+ reached for [^.]+\.|A regularization request already exists for this attendance date\.|Future attendance cannot be regularized\.|Requested IN and OUT times cannot be the same\.|Select a valid regularization reason\.|Enter a short explanation\.|Attendance regularization is available only for employees and independent contractors\.|Employee does not belong to the selected company or is inactive\.|Independent contractor does not belong to the selected company or is inactive\.)/i
   );

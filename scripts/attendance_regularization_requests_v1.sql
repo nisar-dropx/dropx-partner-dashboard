@@ -16,7 +16,8 @@ create table if not exists public.attendance_regularization_requests (
   current_in_time text,
   current_out_time text,
   requested_in_time time not null,
-  requested_out_time time not null,
+  -- Null when correcting IN only and the OUT punch is still absent.
+  requested_out_time time,
   reason_code text not null check (
     reason_code in ('missed_in', 'missed_out', 'missed_both', 'incorrect_in', 'incorrect_out', 'other')
   ),

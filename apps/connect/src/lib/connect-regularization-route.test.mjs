@@ -91,6 +91,20 @@ test('late-in and early-out permission reasons reach the create RPC with the unt
     assert.equal(created.args.p_attachment_path_out, '');
   }
 });
+test('incorrect IN while OUT is still open sends null requested OUT', async () => {
+  const f = fixture();
+  const response = await f.POST(request({
+    reasonCode: 'incorrect_in',
+    currentInTime: '12:30',
+    currentOutTime: '',
+    requestedInTime: '09:30',
+    requestedOutTime: ''
+  }, 1));
+  assert.equal(response.status, 200);
+  const created = createCall(f.state);
+  assert.equal(created.args.p_requested_in_time, '09:30:00');
+  assert.equal(created.args.p_requested_out_time, null);
+});
 test('phone gallery image/jpg and extension-only MIME still upload as proof', async () => {
   const f = fixture();
   const form = new FormData();
