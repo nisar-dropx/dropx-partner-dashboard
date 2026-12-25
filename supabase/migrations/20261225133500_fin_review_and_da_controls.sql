@@ -268,8 +268,15 @@ $$;
 revoke all on function public.fin_odcd_people(uuid,text,date) from public,anon,authenticated;
 grant execute on function public.fin_odcd_people(uuid,text,date) to service_role;
 alter table public.payment_requests add column if not exists fin_absent_worker_id uuid;
+-- The legacy master hard-codes DCD + ODCD. Keep the other two rule constraints unchanged.
+alter table public.payment_adhoc_driver_rules drop constraint if exists payment_adhoc_driver_rules_check;
 update public.payment_adhoc_driver_rules set designation_codes=array['DCD','DA']::text[]
 where reason_key='dcd_leave' and designation_codes is distinct from array['DCD','DA']::text[];
+alter table public.payment_adhoc_driver_rules add constraint payment_adhoc_driver_rules_check check (
+ (reason_key='dcd_leave' and designation_codes=array['DCD','DA']::text[]) or
+ (reason_key='driver_leave' and designation_codes=array['DR']::text[]) or
+ (reason_key='vehicle_service' and designation_codes='{}'::text[])
+);
 
 alter table public.payment_requests add column if not exists fin_review_version bigint not null default 0;
 create table if not exists public.fin_payment_reviews (
