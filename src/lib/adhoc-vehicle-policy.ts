@@ -18,6 +18,7 @@ export type AdhocVehicle = {
   status: string;
   deploymentDate: string;
   unavailable: boolean;
+  odcdWorker?: string;
   locationType?: string | null;
   gpsKm?: number | null;
 };
@@ -41,6 +42,7 @@ export function eligibleAdhocVehicles(rule: AdhocRule, vehicles: AdhocVehicle[],
   return vehicles.filter(
     (v) =>
       v.source === rule.source_code &&
+      (rule.reason_key !== 'odcd_absent' || Boolean(v.odcdWorker)) &&
       (!v.deploymentDate || v.deploymentDate <= date) &&
       (!requiredAdhocStatuses(rule).length || requiredAdhocStatuses(rule).includes(v.status)) &&
       !v.unavailable

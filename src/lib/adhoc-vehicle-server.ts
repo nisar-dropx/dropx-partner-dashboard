@@ -107,6 +107,19 @@ export async function loadAdhocContext(company: string, station: string, date: s
     .map((v) =>
       mapVehicle(v, sourceCodes, unavailableIds.has(v.id), kmByNo.get(normalizeAdhocVehicleNo(v.vehicle_no)) ?? null)
     );
+  if (active.some(v => v.source === 'ODCD')) {
+    const result = await db.rpc('fin_odcd_people', { co: company, site: station, work_day: date });
+    // Fail closed for ODCD absence without hiding unrelated replacement reasons.
+    if (!result.error) {
+      const byVehicle = new Map<string,string>();
+      for (const row of result.data ?? []) {
+        byVehicle.set(row.vehicle_id, [row.full_name, row.dropx_id].join(' · '));
+      }
+      for (const vehicle of active) {
+        if (vehicle.source === 'ODCD') vehicle.odcdWorker = byVehicle.get(vehicle.id);
+      }
+    }
+  }
   const availableRules = (rules.data as AdhocRule[]).filter(
     (r) => !r.source_code || active.some((v) => v.source === r.source_code)
   );
