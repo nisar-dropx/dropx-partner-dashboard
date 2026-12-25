@@ -1,4 +1,5 @@
 "use client";
+import { FinancePaymentCheck, type FinanceReview } from "@/components/finance-payment-check";
 import { ReportTable } from "@/components/report-table";
 
 
@@ -21,6 +22,7 @@ export type PaymentProcessBank = {
 };
 
 export type PaymentProcessRequest = {
+  review?: FinanceReview;
   id: string;
   request_no: string;
   location_code: string;
@@ -460,14 +462,14 @@ export function PaymentProcessPanel({ banks, requests, canEdit, processAction, t
     });
   }, [fromDate, requests, search, status, toDate]);
 
-  const visibleIds = filteredRequests.filter(isAccountTransfer).map((request) => request.id);
+  const visibleIds = filteredRequests.filter(r => r.review?.approved && isAccountTransfer(r)).map((request) => request.id);
   const visibleSelected = visibleIds.filter((id) => selectedIds.includes(id));
   const allVisibleSelected = visibleIds.length > 0 && visibleSelected.length === visibleIds.length;
   const totalAmount = requests.reduce((sum, request) => sum + amountValue(request), 0);
   const requestById = useMemo(() => new Map(requests.map((request) => [request.id, request])), [requests]);
   const selectedBankTransferIds = selectedIds.filter((id) => {
     const request = requestById.get(id);
-    return request ? isAccountTransfer(request) : false;
+    return request?.review?.approved ? isAccountTransfer(request) : false;
   });
 
   function toggleAllVisible(checked: boolean) {
@@ -626,9 +628,9 @@ export function PaymentProcessPanel({ banks, requests, canEdit, processAction, t
                       <input
                         aria-label={`Select payment request ${request.request_no}`}
                         checked={selectedIds.includes(request.id)}
-                        disabled={!canEdit || !isAccountTransfer(request)}
+                        disabled={!canEdit || !request.review?.approved || !isAccountTransfer(request)}
                         onChange={() => toggleOne(request.id)}
-                        title={isAccountTransfer(request) ? "Select payment request" : "Only account transfers are included in bank files"}
+                        title={!request.review?.approved ? "Requires Finance review" : isAccountTransfer(request) ? "Select payment request" : "Only account transfers are included in bank files"}
                         type="checkbox"
                       />
                     </td>
@@ -641,12 +643,16 @@ export function PaymentProcessPanel({ banks, requests, canEdit, processAction, t
                         Remaining · {rupees(paymentBankBalance(request).paid)} paid of {rupees(paymentBankBalance(request).approved)}
                       </small> : null}
                     </td>
-                    <td><StatusPill status={statusLabel(request)} /></td>
+                    <td><StatusPill status={statusLabel(request)} />
+                      {statusKey(request) !== "processed" && <small style={{display:"block",color: request.review?.block ? "#991b1b" : undefined}}>
+                        {request.review?.block ? "Blocked" : request.review?.approved ? "Finance approved" : "Review required"}
+                      </small>}
+                    </td>
                     <td>{displayDate(request.created_at)}</td>
                     <td>
                       {canEdit ? (
                         <button className="button secondary compact" onClick={() => openProcessRequest(request)} type="button">
-                          Action
+                          {request.review?.approved || statusKey(request) === "processed" ? "Action" : "Review"}
                         </button>
                       ) : "View only"}
                     </td>
@@ -861,6 +867,7 @@ export function PaymentProcessPanel({ banks, requests, canEdit, processAction, t
                 ) : null}
               </div>
               <div className="section-divider" />
+              {statusKey(processRequest) !== "processed" && <FinancePaymentCheck review={processRequest.review}/>}
               <label className="payment-process-remarks-row">
                 <span>UTR / Error Remarks</span>
                 <input
@@ -891,10 +898,12 @@ export function PaymentProcessPanel({ banks, requests, canEdit, processAction, t
               {paymentBankBalance(processRequest).partial ? <p className="subtle">Finalize the remaining bank credit through the bank response upload.</p> : null}
               <div className="form-actions modal-actions">
                 <button className="button secondary" onClick={() => setProcessRequest(null)} type="button">Cancel</button>
-                {statusKey(processRequest) !== "processing" && statusKey(processRequest) !== "processed" && !paymentBankBalance(processRequest).partial ? (
+                {processRequest.review?.canApprove && !processRequest.review.approved && !processRequest.review.block &&
+                  <ProcessActionButton className="payment-approve-button" value="finance_approve">Approve for payment</ProcessActionButton>}
+                {processRequest.review?.approved && statusKey(processRequest) !== "processing" && statusKey(processRequest) !== "processed" && !paymentBankBalance(processRequest).partial ? (
                   <ProcessActionButton className="secondary" value="processing">Processing</ProcessActionButton>
                 ) : null}
-                {statusKey(processRequest) !== "processed" && !paymentBankBalance(processRequest).partial ? (
+                {processRequest.review?.approved && statusKey(processRequest) !== "processed" && !paymentBankBalance(processRequest).partial ? (
                   <ProcessActionButton className="payment-approve-button" value="processed">Processed</ProcessActionButton>
                 ) : null}
                 <ProcessActionButton className="payment-return-button" value="returned">

@@ -35,3 +35,13 @@ The biometric canonicalization trigger writes `profile_type = workforce` and cle
 Tests additionally cover canonical biometric owners, conflicting owners, cross-station deliveries, inactive profiles with stale pending registration, disabled scheduler, closed-location eligibility and persistent failure retry/recovery.
 
 `pnpm run test:workforce-lifecycle` runs a real PGlite migration twice and verifies response/submission protection, disabled unfinished registrations, missing feed data, recent attendance, identity-preserving rejoin, late-sync protection, stale-version rejection, API-role policy and immutable/private history. Registration policy regression tests also pass.
+
+## FIN controls from 25 December 2026
+
+The December migration supersedes the automatic decisions above. The 30-day register view remains diagnostic. The hourly job uses fin_da_due for both mapped and unmapped DA, PTDA, DCD and ODCD records. It requires a full 15 completed IST days without activity before inactivation and 60 before archiving an inactive ID. It checks linked stations and dated feeds. Gaps, recent activity, duplicate identities, approved leave, protected work, unresolved payments and open exits hold changes. The existing locked transition preserves the ID and audit trail. To pause, disable the company's workforce_lifecycle_automation_settings row.
+
+An active, scoped Finance Accounts Executive or Finance Manager can restore a DA through FIN → Payment Process → Reactivate DA ID. Confirm station and identity and supply a reason. Returning archived associates restart registration. Closed pay periods and provider mappings require separate review. The DCD/ODCD leave selector and validation require active registration and positive station delivery evidence in the prior 15 days. An automatically created absence is never independent evidence of leave.
+
+After payment details are submitted, use Review to compare the actual beneficiary, remaining amount, reason, DA activity and proof of service. Return mismatches. Finance approval is independent of the requester and applies to one payment snapshot. Changed amounts, account details or supporting answers require another review. The payment transfer and bank file steps remain separate. Existing bank credit reconciliation remains available for transfers already sent. Account screening checks registered Team Lead bank numbers and cannot verify ownership of unrelated UPI handles or external payment portals.
+
+Run node scripts/test-fin-da-controls.mjs before release. Deploy the payment page and install the matching migration together. Check fin_review_list and a scoped fin_restore_options call, then inspect fin_da_due counts before enabling the scheduled sweep. No backfill or retrospective payment approvals.
