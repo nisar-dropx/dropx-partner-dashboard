@@ -400,7 +400,7 @@ export default async function PaymentProcessPage({
 
   return (
     <AppShell active="Payment Process" pageCode="payment_process">
-      {pagePermission.canEdit && !authorization.readOnly && authorization.effectiveRoleCodes.some(code => ["FINANCE_ACE","FINANCE_FINMGR"].includes(code)) &&
+      {pagePermission.canEdit && !authorization.readOnly && authorization.effectiveRoleCodes?.some(code => ["FINANCE_ACE","FINANCE_FINMGR"].includes(code)) &&
         <div style={{display:"flex",justifyContent:"flex-end",marginBottom:8}}>
           <a className="button secondary compact" href="/payments/process/associates">Reactivate DA ID</a>
         </div>}
