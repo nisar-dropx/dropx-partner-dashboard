@@ -46,15 +46,16 @@ export function alternateAdhocDriverLeaveReason(
 }
 export function adhocDriverLeaveRoleLabel(reasonKey: string) {
   if (reasonKey === 'driver_leave') return 'Drivers (DR)';
-  if (reasonKey === 'dcd_leave') return 'DCD / ODCD';
+  if (reasonKey === 'dcd_leave') return 'DA / DCD';
   return 'eligible people';
 }
 export function adhocDriverPersonFieldLabel(reasonKey: string) {
   if (reasonKey === 'driver_leave') return 'Driver (DR) on leave';
-  if (reasonKey === 'dcd_leave') return 'DCD / ODCD on leave';
+  if (reasonKey === 'dcd_leave') return 'DA / DCD on leave';
   return 'Person on leave';
 }
 export function adhocDriverEmptyLeaveMessage(reasonKey: string, day: string, alternate: AdhocDriverReason | null, alternateCount: number) {
+  if (reasonKey === 'dcd_leave') return `No eligible DA or DCD has a verified delivery at this station in the seven days before ${day}. Check delivery imports and ID mapping.`;
   const role = adhocDriverLeaveRoleLabel(reasonKey);
   if (alternate && alternateCount > 0) {
     return `No ${role} are mapped to this station for ${day}. ${alternateCount} eligible ${alternateCount === 1 ? 'person is' : 'people are'} listed under ${alternate.label} — switch sub-reason to select them.`;

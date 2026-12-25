@@ -29,7 +29,7 @@ export function WorkforceLifecycleDesk({selectedId}:{selectedId?:string}) {
  const url=URL.createObjectURL(new Blob(['\uFEFF',csv],{type:'text/csv;charset=utf-8'}));const a=document.createElement('a');a.href=url;a.download='workforce-lifecycle.csv';a.click();URL.revokeObjectURL(url);}
  return <div style={{display:'grid',gap:16}}>
   <section className="panel"><div className="panel-body" style={{display:'flex',flexWrap:'wrap',gap:12,alignItems:'center'}}>
-   <strong>Registration: 15 days · No deliveries: 30 days</strong><span className="subtle">Provider delays and missing work evidence go to Exceptions. History is retained.</span>
+   <strong>DA inactivity · 15 days inactive · 60 days archived</strong><span className="subtle">Provider delays and missing work evidence go to Exceptions. History is retained.</span>
    <button className="button secondary" onClick={()=>void load()}>Refresh</button>
   </div></section>
   {error?<div className="panel message-panel error" role="alert"><div className="panel-body">{error}</div></div>:null}
@@ -43,9 +43,9 @@ export function WorkforceLifecycleDesk({selectedId}:{selectedId?:string}) {
      <li>Onboarding: track the associate’s next action. Submitted cases awaiting Amazon or IDfy go to Exceptions.</li>
      <li>Active: use the normal associate workspace. Keep onboarding records and the mailbox available.</li>
      <li>15 days unfinished: recheck responses and work evidence before exit.</li>
-     <li>30 days without deliveries: check all linked IDs, stations and attendance before inactivation.</li>
+     <li>15 verified idle days trigger inactivation. At 60 verified days, the inactive ID is offboarded with history retained.</li>
      <li>Closed station: review final exit only after checking work at other stations.</li>
-     <li>Return: use the existing mobile and DropX ID for Reactivate or Rejoin.</li>
+     <li>Only Finance can restore IDs in FIN → Payment Process → Reactivate DA ID.</li>
     </ol></details>
    </div></section>
    <div style={{display:'flex',flexWrap:'wrap',gap:8}}>{['registration_overdue','delivery_inactive','closed_station_exit','payment_review','registration_exception','delivery_exception','inactive','offboarded'].map(key=><button key={key} className={`button ${queue===key?'':'secondary'}`} onClick={()=>setQueue(key)}>{lifecycleQueues[key]} · {data.rows.filter(r=>r.queue===key).length}</button>)}</div>
@@ -61,7 +61,7 @@ export function WorkforceLifecycleDesk({selectedId}:{selectedId?:string}) {
      <td>Delivery: {row.last_delivery||'No mapped history'}<br/><small>Punch: {row.last_punch||'Not recorded'}</small></td>
      <td style={{maxWidth:420}}><p style={{margin:'0 0 8px'}}>{row.reason}</p><small className="subtle">Delivery feed: {row.feed_through||'Unavailable'} · {row.feed_days}/30 days</small>
       {data.failures.filter(f=>f.workforce_id===row.id).map(f=><details key={f.workforce_id}><summary>Automatic update needs review · {f.attempts} attempt(s)</summary><p>{f.error}</p><small>Last attempt: {new Date(f.attempted_at).toLocaleString('en-IN',{timeZone:'Asia/Kolkata'})}</small></details>)}
-      <div style={{display:'flex',gap:6,flexWrap:'wrap',marginTop:8}}>{data.canManage?workforceLifecycleActions(row).map(action=><button key={action} className="button secondary" onClick={()=>{setSelection({row,action});setReason('');}}>{labels[action]}</button>):<small>Finance / Managing Partner / National Head to decide</small>}
+      <div style={{display:'flex',gap:6,flexWrap:'wrap',marginTop:8}}>{data.canManage?workforceLifecycleActions(row).filter(action=>action!=="reactivate" && action!=="rejoin").map(action=><button key={action} className="button secondary" onClick={()=>{setSelection({row,action});setReason('');}}>{labels[action]}</button>):<small>Finance / Managing Partner / National Head to decide</small>}
       <Link href={`/work-force-register?view=${row.id}`}>Profile</Link>{row.provider_ids?<Link href="/workforce/amazon-onboarding">Amazon status</Link>:null}</div>
       <details style={{marginTop:8}}><summary>History</summary>{data.events.filter(e=>e.workforce_id===row.id).map(e=><p key={e.id}>{new Date(e.created_at).toLocaleString('en-IN',{timeZone:'Asia/Kolkata'})} · {labels[e.action]||e.action}<br/>{e.reason}</p>)}</details>
      </td></tr>)}

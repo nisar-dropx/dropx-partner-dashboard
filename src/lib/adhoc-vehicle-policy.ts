@@ -18,6 +18,7 @@ export type AdhocVehicle = {
   status: string;
   deploymentDate: string;
   unavailable: boolean;
+  odcdWorker?: string;
   // Derived from the company Fleet status master, never inferred from GPS/location.
   replacementEligible?: boolean;
   locationType?: string | null;
@@ -43,6 +44,7 @@ export function eligibleAdhocVehicles(rule: AdhocRule, vehicles: AdhocVehicle[],
   return vehicles.filter(
     (v) =>
       v.source === rule.source_code &&
+      (rule.reason_key !== 'odcd_absent' || Boolean(v.odcdWorker)) &&
       (!v.deploymentDate || v.deploymentDate <= date) &&
       (isBreakdownVehicleReason(rule)
         ? v.replacementEligible === true
