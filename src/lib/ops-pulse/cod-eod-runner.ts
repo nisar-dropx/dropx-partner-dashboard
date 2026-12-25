@@ -1,4 +1,5 @@
 import "server-only";
+import { deliverRoomReminder, RoomBusy } from "@/lib/report-bot/lm-room-spacing";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { reportBotDb, loadReportBotSettings } from "@/lib/report-bot/settings";
 import { workerRequest, WorkerError } from "@/lib/report-bot/worker-client";
@@ -17,6 +18,8 @@ import {
 } from "@/lib/ops-pulse/cod-eod-core";
 import { evaluateStationEod, isOdCgWarRoomPaused } from "@/lib/ops-pulse/cod-eod-evaluate";
 import {
+  combineClosingAlerts,
+  type EodAlertMessage,
   formatDepositSummaryStageAlert,
   formatDriverValidationStageAlert,
   formatEodCertificateAlert,
@@ -36,6 +39,7 @@ type StationGroup = {
   state: string | null;
   companyId: string;
   waGroupId: string;
+  groupId: string;
   driverReconDueTime: string | null;
 };
 
@@ -89,6 +93,7 @@ async function loadWarRoomStations() {
       state: (station.state as string | null) ?? null,
       companyId: station.company_id as string,
       waGroupId: group.wa_group_id as string,
+      groupId: group.id as string,
       driverReconDueTime: dueByLocation.get(station.id as string) ?? "21:00",
     });
   }
@@ -173,7 +178,7 @@ async function sendWhatsApp(params: {
   text?: string;
 }) {
   const settings = await loadReportBotSettings(params.companyId);
-  await workerRequest(settings, "/send", {
+  const receipt = await workerRequest<{id:string|null}>(settings, "/send", {
     method: "POST",
     body: {
       to: params.to,
@@ -184,6 +189,7 @@ async function sendWhatsApp(params: {
       ...(params.mentions?.length ? { mentions: params.mentions } : {}),
     },
   });
+  if (!receipt?.id) throw new Error("No closing alert receipt");
 }
 
 export async function runCodEodReconciliation(params: {
@@ -287,6 +293,7 @@ export async function runCodEodReconciliation(params: {
         .map((row) => ({
           driverId: String(row.driver_id ?? ""),
           routeCompletedAt: row.route_completed_at ? Date.parse(row.route_completed_at as string) : null,
+          incompleteAlertCount: Number(row.incomplete_alert_count ?? 0),
           lastIncompleteAlertAt: row.last_incomplete_alert_at ? Date.parse(row.last_incomplete_alert_at as string) : null,
           missingSccAlertedAt: row.missing_scc_alerted_at ? Date.parse(row.missing_scc_alerted_at as string) : null,
         }));
@@ -308,6 +315,8 @@ export async function runCodEodReconciliation(params: {
         })),
         storedDrivers,
         storedStation: {
+          driverValidationAlertCount: Number(stationRow?.driver_validation_alert_count ?? 0),
+          depositSummaryAlertCount: Number(stationRow?.deposit_summary_alert_count ?? 0),
           lastRtsAlertAt: stationRow?.last_rts_alert_at ? Date.parse(stationRow.last_rts_alert_at as string) : null,
           eodCertificateSentAt: stationRow?.eod_certificate_sent_at ? Date.parse(stationRow.eod_certificate_sent_at as string) : null,
           cashSubmittedAt: stationRow?.cash_submitted_at ? Date.parse(stationRow.cash_submitted_at as string) : null,
@@ -449,8 +458,9 @@ export async function runCodEodReconciliation(params: {
       const mentionToken = tl.tokens.length ? tl.tokens.join(" ") : null;
       const mentionJids = tl.jids.length ? tl.jids : undefined;
 
+      const messages:EodAlertMessage[] = [];
       if (evaluation.incompleteDue.length) {
-        const message = formatIncompleteEntryAlert({
+        messages.push(formatIncompleteEntryAlert({
           stationCode: station.stationCode,
           businessDate,
           rows: evaluation.incompleteDue.map((row) => ({
@@ -464,16 +474,98 @@ export async function runCodEodReconciliation(params: {
             routeCompletedAt: row.routeCompletedAt,
           })),
           mentionToken,
-        });
-        const body = await eodAlertSendBody(message, params.testMode);
-        await sendWhatsApp({
-          companyId: station.companyId,
-          to: target,
-          clientRef: `eod-inc-${station.stationCode}-${businessDate.replace(/-/g, "")}-${now.getUTCHours()}${String(now.getUTCMinutes()).padStart(2, "0")}${params.testMode ? "-t" : ""}`,
-          mentions: mentionJids,
-          ...body,
-        });
-        summary.sent += 1;
+        }));
+      }
+      if (evaluation.missing.due && evaluation.missing.rows.length) {
+        messages.push(formatMissingSccAlert({
+          stationCode: station.stationCode,
+          businessDate,
+          rows: evaluation.missing.rows,
+          mentionToken,
+        }));
+      }
+      if (evaluation.stages.driverValidationAlert.due && evaluation.stages.cashSubmittedAt != null) {
+        messages.push(formatDriverValidationStageAlert({
+          stationCode: station.stationCode,
+          businessDate,
+          waitingMinutes: "waitingMinutes" in evaluation.stages.driverValidationAlert
+            ? Number(evaluation.stages.driverValidationAlert.waitingMinutes) || 30
+            : 30,
+          cashSubmittedAt: evaluation.stages.cashSubmittedAt,
+          mentionToken,
+        }));
+      }
+      if (evaluation.stages.depositSummaryAlert.due && evaluation.stages.driverClearedAt != null) {
+        messages.push(formatDepositSummaryStageAlert({
+          stationCode: station.stationCode,
+          businessDate,
+          waitingMinutes: "waitingMinutes" in evaluation.stages.depositSummaryAlert
+            ? Number(evaluation.stages.depositSummaryAlert.waitingMinutes) || 30
+            : 30,
+          driverClearedAt: evaluation.stages.driverClearedAt,
+          depositCheckStatus: evaluation.stages.depositCheckStatus,
+          mentionToken,
+        }));
+      }
+      if (evaluation.rtsAlert.due) {
+        messages.push(formatRtsPendingAlert({
+          stationCode: station.stationCode,
+          businessDate,
+          pendingCount: evaluation.rtsAlert.pendingCount,
+          pendingValue: evaluation.rtsCompletion.pendingValue,
+          mentionToken,
+        }));
+      }
+      if (evaluation.certificate.due && "payload" in evaluation.certificate) {
+        messages.push(formatEodCertificateAlert({
+          stationCode: station.stationCode,
+          businessDate,
+          dueTime: station.driverReconDueTime || "21:00",
+          summary: evaluation.certificate.payload,
+          mentionToken,
+        }));
+      }
+
+      if (messages.length) {
+        const message = combineClosingAlerts(station.stationCode, messages, mentionToken);
+        const post = async () => {
+          const body = await eodAlertSendBody(message, params.testMode);
+          await sendWhatsApp({
+            companyId: station.companyId, to: target,
+            clientRef: `eod-close-${station.stationCode}-${businessDate}-${Math.floor(now.getTime()/900000)}${params.testMode ? "-t" : ""}`,
+            mentions: mentionJids, ...body,
+          });
+        };
+        // Missing cash ownership and the once-only certificate must reach the TL
+        // even at the last check of the day. Include other due items in that post.
+        const urgent = evaluation.missing.due || evaluation.certificate.due;
+        if (target === COD_EOD_TESTING_GROUP_JID || urgent) await post();
+        else {
+          try {
+            await deliverRoomReminder(reportBotDb(), {
+              company:station.companyId, location:station.locationId,
+              group:station.groupId, day:businessDate,
+            }, "closing", post);
+          } catch(error) {
+            if (!(error instanceof RoomBusy)) throw error;
+            summary.skipped++;
+            if(params.debugMode) summary.debug.push({station:station.stationCode, deferred:error.message});
+            // Keep operational KPIs current without marking any reminder sent.
+            await upsertState({
+              company_id:station.companyId,location_id:station.locationId,station_code:station.stationCode,
+              business_date:businessDate,driver_id:COD_EOD_STATION_DRIVER_ID,driver_name:station.stationCode,
+              expected_amount:round(Number(recon.expectedCash?.totalReceived)||0),...stationStageFields(),
+              rts_pending_count:evaluation.rtsCompletion.pendingCount,
+              rts_complete:evaluation.rtsCompletion.available?evaluation.rtsCompletion.complete:null,
+              last_evaluated_at:stamp,updated_at:stamp,
+            });
+            continue;
+          }
+        }
+        summary.sent++;
+      }
+      // Update each individual counter only after the combined message is acknowledged.
+      if (evaluation.incompleteDue.length) {
         for (const row of evaluation.incompleteDue) {
           const prevCount = Number(stored.find((r) => normalizeDriverKey(String(r.driver_id)) === normalizeDriverKey(row.driverId))?.incomplete_alert_count ?? 0);
           await upsertState({
@@ -495,23 +587,7 @@ export async function runCodEodReconciliation(params: {
           });
         }
       }
-
       if (evaluation.missing.due && evaluation.missing.rows.length) {
-        const message = formatMissingSccAlert({
-          stationCode: station.stationCode,
-          businessDate,
-          rows: evaluation.missing.rows,
-          mentionToken,
-        });
-        const body = await eodAlertSendBody(message, params.testMode);
-        await sendWhatsApp({
-          companyId: station.companyId,
-          to: target,
-          clientRef: `eod-scc-${station.stationCode}-${businessDate.replace(/-/g, "")}${params.testMode ? "-t" : ""}`,
-          mentions: mentionJids,
-          ...body,
-        });
-        summary.sent += 1;
         for (const row of evaluation.missing.rows) {
           await upsertState({
             company_id: station.companyId,
@@ -528,106 +604,13 @@ export async function runCodEodReconciliation(params: {
           });
         }
       }
-
       if (evaluation.stages.driverValidationAlert.due && evaluation.stages.cashSubmittedAt != null) {
-        const message = formatDriverValidationStageAlert({
-          stationCode: station.stationCode,
-          businessDate,
-          waitingMinutes: "waitingMinutes" in evaluation.stages.driverValidationAlert
-            ? Number(evaluation.stages.driverValidationAlert.waitingMinutes) || 30
-            : 30,
-          cashSubmittedAt: evaluation.stages.cashSubmittedAt,
-          mentionToken,
-        });
-        const body = await eodAlertSendBody(message, params.testMode);
-        await sendWhatsApp({
-          companyId: station.companyId,
-          to: target,
-          clientRef: `eod-drv-${station.stationCode}-${businessDate.replace(/-/g, "")}-${now.getUTCHours()}${String(now.getUTCMinutes()).padStart(2, "0")}${params.testMode ? "-t" : ""}`,
-          mentions: mentionJids,
-          ...body,
-        });
-        summary.sent += 1;
         lastDriverValidationAlertAt = now.getTime();
         driverValidationAlertCount += 1;
       }
-
       if (evaluation.stages.depositSummaryAlert.due && evaluation.stages.driverClearedAt != null) {
-        const message = formatDepositSummaryStageAlert({
-          stationCode: station.stationCode,
-          businessDate,
-          waitingMinutes: "waitingMinutes" in evaluation.stages.depositSummaryAlert
-            ? Number(evaluation.stages.depositSummaryAlert.waitingMinutes) || 30
-            : 30,
-          driverClearedAt: evaluation.stages.driverClearedAt,
-          depositCheckStatus: evaluation.stages.depositCheckStatus,
-          mentionToken,
-        });
-        const body = await eodAlertSendBody(message, params.testMode);
-        await sendWhatsApp({
-          companyId: station.companyId,
-          to: target,
-          clientRef: `eod-dep-${station.stationCode}-${businessDate.replace(/-/g, "")}-${now.getUTCHours()}${String(now.getUTCMinutes()).padStart(2, "0")}${params.testMode ? "-t" : ""}`,
-          mentions: mentionJids,
-          ...body,
-        });
-        summary.sent += 1;
         lastDepositSummaryAlertAt = now.getTime();
         depositSummaryAlertCount += 1;
-      }
-
-      // Persist stage throttles before RTS/certificate so a later send failure cannot re-nag.
-      if (evaluation.stages.driverValidationAlert.due || evaluation.stages.depositSummaryAlert.due) {
-        await upsertState({
-          company_id: station.companyId,
-          location_id: station.locationId,
-          station_code: station.stationCode,
-          business_date: businessDate,
-          driver_id: COD_EOD_STATION_DRIVER_ID,
-          driver_name: station.stationCode,
-          expected_amount: round(Number(recon.expectedCash?.totalReceived) || 0),
-          ...stationStageFields(),
-          last_evaluated_at: stamp,
-          updated_at: stamp,
-        });
-      }
-
-      if (evaluation.rtsAlert.due) {
-        const message = formatRtsPendingAlert({
-          stationCode: station.stationCode,
-          businessDate,
-          pendingCount: evaluation.rtsAlert.pendingCount,
-          pendingValue: evaluation.rtsCompletion.pendingValue,
-          mentionToken,
-        });
-        const body = await eodAlertSendBody(message, params.testMode);
-        await sendWhatsApp({
-          companyId: station.companyId,
-          to: target,
-          clientRef: `eod-rts-${station.stationCode}-${businessDate.replace(/-/g, "")}-${now.getUTCHours()}${params.testMode ? "-t" : ""}`,
-          mentions: mentionJids,
-          ...body,
-        });
-        summary.sent += 1;
-      }
-
-      if (evaluation.certificate.due && "payload" in evaluation.certificate) {
-        const message = formatEodCertificateAlert({
-          stationCode: station.stationCode,
-          businessDate,
-          dueTime: station.driverReconDueTime || "21:00",
-          summary: evaluation.certificate.payload,
-          mentionToken,
-        });
-        const body = await eodAlertSendBody(message, params.testMode);
-        await sendWhatsApp({
-          companyId: station.companyId,
-          to: target,
-          clientRef: `eod-cert-${station.stationCode}-${businessDate.replace(/-/g, "")}${params.testMode ? "-t" : ""}`,
-          mentions: mentionJids,
-          ...body,
-        });
-        summary.sent += 1;
       }
 
       await upsertState({

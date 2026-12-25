@@ -1,3 +1,4 @@
+import { deliverRoomReminder, isWarRoom, RoomBusy, type Room } from "./lm-room-spacing";
 import {ageingBucketLabel,ageingReportTable,ageingReportCellStyle} from './lm-ageing-report';
 import {dsrColumns,dsrGrandTotal,dsrReportRow,dsrReportNote} from './lm-dsr-summary';
 import {deliverDispatchOutputs} from './lm-dispatch-delivery';
@@ -37,7 +38,7 @@ type Route = {
 };
 type SourceStation = { id:string; station_code:string; station_name:string|null; region:string|null; state:string|null; report_code?:string };
 type SourceStationRow = SourceStation & { is_ho:boolean|null; hide_from_location_list:boolean|null; location_models:{code:string|null}|Array<{code:string|null}>|null };
-type SendOutput = { key:string; body:Record<string,unknown>; codAck?:CodAck; liveAsOf?:string };
+type SendOutput = { key:string; body:Record<string,unknown>; codAck?:CodAck; urgent?:boolean; liveAsOf?:string };
 type DispatchSnapshot = { rows: [string, string | number][]; asOf: string };
 
 function snapshotRowsFromEdd(value: TodayEddSnapshot): [string, string | number][] {
@@ -329,7 +330,7 @@ async function claimRun(routeId:string,day:string,slot:string) {
   const db = reportBotDb();
   const lease_token=randomUUID(),lease_until=new Date(Date.now()+360000).toISOString();
   const inserted = await db.from("report_bot_lm_dispatch_runs").insert({route_id:routeId,day,slot,lease_token,lease_until}).select("id,status,lease_token").single();
-  if (!inserted.error) return inserted.data;
+  if (!inserted.error) return {...inserted.data,retry:false};
   if (inserted.error.code !== "23505") throw new Error(inserted.error.message);
   // CAS claim: concurrent cron invocations cannot both generate/send the same slot.
   const claimed=await db.from("report_bot_lm_dispatch_runs")
@@ -339,7 +340,7 @@ async function claimRun(routeId:string,day:string,slot:string) {
     .or(`lease_until.is.null,lease_until.lt.${new Date().toISOString()}`)
     .select("id,status,lease_token").maybeSingle();
   if(claimed.error)throw new Error(claimed.error.message);
-  return claimed.data;
+  return claimed.data ? {...claimed.data,retry:true} : null;
 }
 
 async function previousSnapshot(routeId: string, runId: string): Promise<DispatchSnapshot | null> {
@@ -350,7 +351,7 @@ async function previousSnapshot(routeId: string, runId: string): Promise<Dispatc
   return (result.data?.snapshot as DispatchSnapshot | null) ?? null;
 }
 
-async function sendOutput(settings:ReportBotSettings,runId:string,groupId:string,output:SendOutput) {
+async function sendOutput(settings:ReportBotSettings,runId:string,groupId:string,output:SendOutput,room?:Room,category="routine") {
   if(output.liveAsOf)requireReportFreshness(output.liveAsOf,istDay(new Date()),5);
   // A workbook is an attachment, not a second caption/mention notification.
   if(output.body.document_base64){delete output.body.caption;delete output.body.mentions;}
@@ -363,15 +364,26 @@ async function sendOutput(settings:ReportBotSettings,runId:string,groupId:string
     row = existing.data as {id:string;status:string};
   } else if (inserted.error) throw new Error(inserted.error.message);
   if (!row) return;
-  if (row.status === "sent") { if(output.codAck)await acknowledgeCodOutput(output.codAck);return; }
-  try {
+  // The source may now describe a different issue with the same output key.
+  // A receipt for the previous version must never acknowledge today's new evidence.
+  if (row.status === "sent") return;
+  const post = async () => {
     const receipt = await workerRequest<{id:string|null}>(settings,"/send",{method:"POST",timeoutMs:30000,body:{client_ref:row.id,to:groupId,...output.body}});
     if (!receipt?.id) throw new Error("Worker returned no WhatsApp message ID");
     const saved = await db.from("report_bot_lm_dispatch_run_outputs").update({status:"sent",receipt_id:receipt.id,detail:null,updated_at:new Date().toISOString()}).eq("id",row.id);
     if (saved.error) throw new Error(saved.error.message);
     if(output.codAck)await acknowledgeCodOutput(output.codAck);
+  };
+  try {
+    if(room && !output.urgent)await deliverRoomReminder(db,room,category,post);
+    else await post();
   } catch (error) {
-    await db.from("report_bot_lm_dispatch_run_outputs").update({status:"failed",detail:String(error instanceof Error?error.message:error).slice(0,400),updated_at:new Date().toISOString()}).eq("id",row.id);
+    if(error instanceof RoomBusy) {
+      const deferred=await db.from("report_bot_lm_dispatch_run_outputs").update({status:"deferred",detail:error.message,updated_at:new Date().toISOString()}).eq("id",row.id).neq("status","sent");
+      if(deferred.error)throw new Error(deferred.error.message);
+      throw error;
+    }
+    await db.from("report_bot_lm_dispatch_run_outputs").update({status:"failed",detail:String(error instanceof Error?error.message:error).slice(0,400),updated_at:new Date().toISOString()}).eq("id",row.id).neq("status","sent");
     throw error;
   }
 }
@@ -391,10 +403,21 @@ export async function dispatchLastMile(settings: ReportBotSettings, deadline: nu
     const sources=await routeSources(route,company);
     await queueLoadFlashStations(sources.map(s=>s.station_code),1);
   }));
-  const jobs = activeRoutes.flatMap(route=>route.times.filter(slot=>
-    dispatchSlotDue(day,slot,route.times,route.report,+now)&&Date.parse(route.updated_at)<=Date.parse(day+"T"+slot+":00+05:30")
+  const candidates = activeRoutes.flatMap(route=>route.times.filter(slot=>
+    dispatchSlotDue(day,slot,route.times,route.report,+now,isWarRoom(route.group.group_name))&&Date.parse(route.updated_at)<=Date.parse(day+"T"+slot+":00+05:30")
   ).map(slot=>({route,slot})));
-  jobs.sort((a,b)=>Number(!!a.route.cod_workflow)-Number(!!b.route.cod_workflow));
+  if (!candidates.length) return 0;
+  // Avoid repeatedly claiming every terminal or sleeping slot on every tick.
+  // The lease check in claimRun remains authoritative for concurrent callers.
+  const existing=await db.from("report_bot_lm_dispatch_runs").select("route_id,slot,status,lease_until")
+    .eq("day",day).in("slot",[...new Set(candidates.map(c=>c.slot))])
+    .in("route_id",[...new Set(candidates.map(c=>c.route.id))]);
+  const sleeping=new Set((existing.data??[]).filter(row=>
+    ["sent","skipped"].includes(row.status)||Date.parse(row.lease_until||"")>+now
+  ).map(row=>row.route_id+":"+row.slot));
+  const jobs=candidates.filter(({route,slot})=>!sleeping.has(route.id+":"+slot));
+  const priority=(route:Route)=>route.report==="edd"?0:route.cod_workflow?2:1;
+  jobs.sort((a,b)=>priority(a.route)-priority(b.route));
   let claimed=0;
   const codRuntime=new CodRuntime(deadline);
   async function next() {
@@ -403,6 +426,7 @@ export async function dispatchLastMile(settings: ReportBotSettings, deadline: nu
       const run=await claimRun(route.id,day,slot);
       if (!run) continue;
       claimed++;
+      let retryAfter:string|null=null;
       let status="skipped",detail="No pending items";
       let sentSnapshot: DispatchSnapshot | null = null;
       try {
@@ -540,9 +564,27 @@ export async function dispatchLastMile(settings: ReportBotSettings, deadline: nu
             sentSnapshot={rows,asOf:reports[0].asOf};
           }
         }
-        if(await deliverDispatchOutputs(outputs,sourceFailures,output=>sendOutput(settings,run.id,route.group.wa_group_id,output)))status="sent";
-      } catch(error) { status="unavailable"; detail=error instanceof Error?error.message:"Report unavailable"; }
-      const saved=await db.from("report_bot_lm_dispatch_runs").update({status,detail:detail.slice(0,400),snapshot:status === "sent" ? sentSnapshot : null,lease_token:null,lease_until:null}).eq("id",run.id).eq("lease_token",run.lease_token);
+        // Time-sensitive high-value evidence and pickup exceptions retain their
+        // existing one-shot receipts. Regional and external routes stay untouched.
+        const room = isWarRoom(current.group.group_name) && route.report!=="high_value"
+          ? {company,location:current.group.location_id||current.group_id,group:current.group_id,day}
+          : undefined;
+        if(room)outputs.sort((a,b)=>Number(!!b.urgent)-Number(!!a.urgent));
+        if(await deliverDispatchOutputs(outputs,sourceFailures,output=>sendOutput(settings,run.id,current.group.wa_group_id,output,room,output.key.startsWith("slip_")?"slip":route.report)))status="sent";
+        else if(room && run.retry){
+          // Part of a shared-room run may have been delivered before deferral.
+          const prior=await db.from("report_bot_lm_dispatch_run_outputs").select("id").eq("run_id",run.id).eq("status","sent").limit(1);
+          if(prior.error)throw new Error(prior.error.message);
+          if(prior.data?.length){status="sent";detail="Earlier outputs sent · remaining items cleared";}
+        }
+      } catch(error) {
+        if(error instanceof RoomBusy) {
+          retryAfter=new Date(error.retryAt).toISOString();
+          status=dispatchSlotDue(day,slot,route.times,route.report,error.retryAt,true)?"deferred":"skipped";
+          detail=status==="deferred"?error.message:"War Room spacing · slot expired, recheck next cycle";
+        } else {status="unavailable";detail=error instanceof Error?error.message:"Report unavailable";}
+      }
+      const saved=await db.from("report_bot_lm_dispatch_runs").update({status,detail:detail.slice(0,400),snapshot:status === "sent" ? sentSnapshot : null,lease_token:null,lease_until:retryAfter}).eq("id",run.id).eq("lease_token",run.lease_token);
       if(saved.error) throw new Error(saved.error.message);
     }
   }

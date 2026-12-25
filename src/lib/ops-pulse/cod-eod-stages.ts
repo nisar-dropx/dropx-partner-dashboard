@@ -43,7 +43,7 @@ function throttleOk(nowMs: number, lastAlertAt: number | null, intervalMs: numbe
 }
 
 /**
- * After cash sheet is submitted, wait 30 minutes then nag until driver validation is cleared.
+ * After cash sheet is submitted, wait 30 minutes then remind at most twice until driver validation is cleared.
  * Stops once driver is cleared or day is finally submitted.
  */
 export function driverValidationStageAlert(params: {
@@ -54,6 +54,7 @@ export function driverValidationStageAlert(params: {
   lastAlertAt: number | null;
   graceMs?: number;
   alertIntervalMs?: number;
+  alertCount?: number;
 }) {
   if (params.finalSubmitted) {
     return { due: false as const, reason: "Day already finally submitted." };
@@ -72,6 +73,7 @@ export function driverValidationStageAlert(params: {
       reason: `Waiting ${Math.ceil((grace - elapsed) / 60000)} more minute(s) after cash submit.`,
     };
   }
+  if ((params.alertCount ?? 0) >= 2) return { due: false as const, reason: "Stage reminder and follow-up already sent." };
   const interval = params.alertIntervalMs ?? COD_EOD_INCOMPLETE_ALERT_MS;
   if (!throttleOk(params.nowMs, params.lastAlertAt, interval)) {
     return { due: false as const, reason: "Within the stage alert throttle." };
@@ -84,7 +86,7 @@ export function driverValidationStageAlert(params: {
 }
 
 /**
- * After driver validation clears, wait 30 minutes then nag until deposit & summary final submit.
+ * After driver validation clears, wait 30 minutes then remind at most twice until deposit & summary final submit.
  */
 export function depositSummaryStageAlert(params: {
   driverClearedAt: number | null;
@@ -94,6 +96,7 @@ export function depositSummaryStageAlert(params: {
   lastAlertAt: number | null;
   graceMs?: number;
   alertIntervalMs?: number;
+  alertCount?: number;
 }) {
   if (params.finalSubmitted) {
     return { due: false as const, reason: "Day already finally submitted." };
@@ -109,6 +112,7 @@ export function depositSummaryStageAlert(params: {
       reason: `Waiting ${Math.ceil((grace - elapsed) / 60000)} more minute(s) after driver validation.`,
     };
   }
+  if ((params.alertCount ?? 0) >= 2) return { due: false as const, reason: "Stage reminder and follow-up already sent." };
   const interval = params.alertIntervalMs ?? COD_EOD_INCOMPLETE_ALERT_MS;
   if (!throttleOk(params.nowMs, params.lastAlertAt, interval)) {
     return { due: false as const, reason: "Within the stage alert throttle." };

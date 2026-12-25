@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   formatEodCertificateAlert,
+  combineClosingAlerts,
   formatIncompleteEntryAlert,
   formatMissingSccAlert,
   formatRtsPendingAlert,
@@ -102,4 +103,19 @@ test("production war rooms stay locked until COD_EOD_WAR_ROOM_LIVE", () => {
     testingGroupJid: COD_EOD_TESTING_GROUP_JID,
     productionLive: true,
   }), "war@g.us");
+});
+
+test("closing checks combine into one caption and one set of tags without dropping evidence",()=>{
+  const tags="@111 @222";
+  const common={stationCode:"KTUB",businessDate:"2026-12-25",mentionToken:tags};
+  const messages=[
+    formatRtsPendingAlert({...common,pendingCount:3,pendingValue:350}),
+    formatMissingSccAlert({...common,rows:[{driverId:"1",driverName:"A",amount:250}]}),
+  ];
+  const combined=combineClosingAlerts("KTUB",messages,tags);
+  assert.deepEqual(combined.tables,messages.flatMap(m=>m.tables));
+  assert.equal(combined.caption.split(tags).length,2);
+  assert.equal(combined.caption.split("KTUB").length,2);
+  assert.match(combined.caption,/Clear Board RTS/);
+  assert.match(combined.caption,/Confirm the correct DA/);
 });

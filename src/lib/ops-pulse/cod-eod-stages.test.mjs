@@ -93,3 +93,15 @@ test("deposit & summary nag waits 30 minutes after driver clear", () => {
   assert.ok(isDriverCleared("Exception approved"));
   assert.equal(isDriverCleared("Pending"), false);
 });
+
+test("each cash stage has one follow-up after two hours, then stops", () => {
+  for (const [fn,stage] of [
+    [driverValidationStageAlert,{cashSubmittedAt:1,driverCleared:false}],
+    [depositSummaryStageAlert,{driverClearedAt:1,driverCleared:true}],
+  ]) {
+    const base={...stage,finalSubmitted:false,lastAlertAt:HOUR,alertCount:1};
+    assert.equal(fn({...base,nowMs:3*HOUR-1}).due,false);
+    assert.equal(fn({...base,nowMs:3*HOUR}).due,true);
+    assert.equal(fn({...base,nowMs:6*HOUR,alertCount:2}).due,false);
+  }
+});

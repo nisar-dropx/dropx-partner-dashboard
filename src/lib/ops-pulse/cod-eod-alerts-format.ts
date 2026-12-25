@@ -268,3 +268,15 @@ export function resolveEodAlertTarget(params: {
   if (params.forceMode || params.productionLive) return params.warRoomJid || params.testingGroupJid;
   return params.testingGroupJid;
 }
+
+/** One station, one caption and one set of TL mentions for all simultaneous checks. */
+export function combineClosingAlerts(station:string, messages:EodAlertMessage[], tags:string|null):EodAlertMessage {
+  if (!messages.length) throw new Error("No closing checks to send");
+  if (messages.length === 1) return messages[0];
+  const lines = messages.flatMap(m => m.caption.split("\n"))
+    .filter(line => line && line !== station && line !== tags);
+  return {
+    caption: [station, ...new Set(lines), tags].filter(Boolean).join("\n"),
+    tables: messages.flatMap(m => m.tables),
+  };
+}
