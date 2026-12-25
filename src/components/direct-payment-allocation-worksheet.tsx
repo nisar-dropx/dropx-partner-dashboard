@@ -1,4 +1,6 @@
 "use client";
+import { DirectPayAttendance } from "./direct-pay-attendance";
+import styles from "./direct-pay-attendance.module.css";
 import { ReportTable } from "@/components/report-table";
 
 
@@ -126,6 +128,7 @@ function AllocationCells({
 }
 
 export function DirectPaymentAllocationWorksheet({
+  attendanceToday,
   audience = "workforce",
   canEdit,
   initialQuery = "",
@@ -134,6 +137,7 @@ export function DirectPaymentAllocationWorksheet({
   productionMethodCount,
   rows
 }: {
+  attendanceToday?: string;
   audience?: "workforce" | "helpers";
   canEdit: boolean;
   initialQuery?: string;
@@ -143,6 +147,7 @@ export function DirectPaymentAllocationWorksheet({
   rows: DirectPaymentAllocationRow[];
 }) {
   const subjectLabel = audience === "helpers" ? "helpers" : "workforce";
+  const [selected, setSelected] = useState<DirectPaymentAllocationRow | null>(null);
   const [query, setQuery] = useState(initialQuery);
   const filtered = useMemo(() => {
     const needle = query.trim().toLocaleLowerCase();
@@ -191,7 +196,11 @@ export function DirectPaymentAllocationWorksheet({
           <tbody>
             {filtered.length ? filtered.map((row) => <tr key={row.personId}>
               <td><strong>{row.dropxId}</strong></td>
-              <td>{row.fullName}</td>
+              <td data-sort-value={row.fullName}>{attendanceToday ? (
+                <button type="button" className={styles.person} aria-haspopup="dialog"
+                  aria-label={`View attendance for ${row.fullName}`} title="View attendance"
+                  onClick={() => setSelected(row)}>{row.fullName}</button>
+              ) : row.fullName}</td>
               <td><StatusPill status={row.profileStatus} /></td>
               <td>{row.stationLabel}</td>
               <td>{row.designationLabel}</td>
@@ -200,6 +209,8 @@ export function DirectPaymentAllocationWorksheet({
           </tbody>
         </ReportTable>
       </div>
+      {selected && attendanceToday && <DirectPayAttendance key={selected.personId} person={selected}
+        audience={audience} today={attendanceToday} onClose={() => setSelected(null)} />}
     </section>
   );
 }
