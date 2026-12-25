@@ -244,6 +244,7 @@ export async function updatePaymentProcessStatus(
     }
     if (action === "finance_approve") {
       if (authorization.readOnly || authorization.isPreview) throw new Error("Preview is read-only.");
+      if (formData.get("beneficiary_checked") !== "verified") throw new Error("Confirm the beneficiary and supporting evidence first.");
       const result = await supabaseAdmin.rpc("fin_approve", {
         co: companyId, actor: authorization.userId, req: requestId,
         token: cleanFormText(formData.get("review_token")), note: cleanFormText(formData.get("review_note"))

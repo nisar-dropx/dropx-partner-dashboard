@@ -40,3 +40,11 @@ test("out-on-road rejects parked active vans without GPS", () => {
   assert.match(parked.error || "", /out on road/i);
   assert.equal(evaluateAdhocOutOnRoad({ status: "active", locationType: "workshop", unavailable: true }).ok, false);
 });
+
+test("ODCD absence requires a verified worker even when a van is available", () => {
+  const rule = { reason_key:"odcd_absent", source_code:"ODCD", required_statuses:[] };
+  const van = { id:"test",source:"ODCD",deploymentDate:"2026-12-01",status:"active",unavailable:false,partner:"Display name" };
+  const mapped = {...van,odcdWorker:"Verified DA · TEST"};
+  const candidates = [van, mapped, {...mapped,unavailable:true}, {...mapped,source:"OWN"}, {...mapped,deploymentDate:"2026-12-26"}];
+  assert.deepEqual(module.exports.eligibleAdhocVehicles(rule,candidates,"2026-12-25"), [mapped]);
+});

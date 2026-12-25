@@ -28,6 +28,7 @@ export function FinancePaymentCheck({review}: {review?: FinanceReview}) {
     {review.block ? <strong role="alert" style={{color:"#991b1b"}}>{review.block}</strong> :
       !review.approved && (review.canApprove ? <>
         <small>Check the payee, account, amount and work evidence. The absent DA is not the replacement. Return discrepancies before release.</small>
+        <label><input type="checkbox" name="beneficiary_checked" value="verified"/> I verified the beneficiary and supporting evidence.</label>
         {review.alert && <input className="field" name="review_note" maxLength={500} placeholder="How did you verify the extra volume?" aria-label="Volume evidence"/>}
       </> : <small>Requires an independent Accounts Executive or Finance Manager assigned to this station.</small>)}
   </section>;
