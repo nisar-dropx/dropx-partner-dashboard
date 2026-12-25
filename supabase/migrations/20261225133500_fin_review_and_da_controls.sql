@@ -51,7 +51,7 @@ returns jsonb language sql stable set search_path = '' as $$
  where w.company_id=p_company and w.deleted_at is null and w.is_active and coalesce(w.date_of_join,p_day)<=p_day and (w.last_working_date is null or w.last_working_date>=p_day)
  and (d.code='DR' or public.fin_da_evidence(p_company,w.id,p_station,p_day) @> '{"active":true}'
    and (public.fin_da_evidence(p_company,w.id,p_station,p_day)->>'lastDay')::date >= greatest(p_day,(now() at time zone 'Asia/Kolkata')::date)-15)
- and d.code in ('DCD','ODCD','DR') and (w.location_id=p_station
+ and d.code in ('DA','DCD','ODCD','DR') and (w.location_id=p_station
  or exists(select 1 from public.workforce_payment_allocations a where a.company_id=p_company and a.workforce_id=w.id and a.station_id=p_station and a.status in ('active','closed') and a.effective_from<=p_day and (a.effective_to is null or a.effective_to>=p_day))
  or exists(select 1 from public.field_executive_provider_mappings m where m.company_id=p_company and (m.workforce_id=w.id or coalesce(m.contractor_id,m.employee_id,m.field_executive_id)=w.source_profile_id or m.field_executive_id=w.id) and m.station_id=p_station and m.status in ('active','closed') and upper(btrim(coalesce(m.pay_type,''))) not in ('','NIL','NILL','NONE') and m.effective_from<=p_day and (m.effective_to is null or m.effective_to>=p_day)))) x),'[]'::jsonb),
  'vehicles',public.payment_vehicle_service_options(p_company,p_station,p_day));
@@ -236,6 +236,41 @@ revoke all on function public.fin_restore_options(uuid,uuid) from public,anon,au
 grant execute on function public.fin_restore_options(uuid,uuid) to service_role;
 
 
+-- ODCD absence is a Fleet vehicle selection. Bind it to one effective paid DA.
+create or replace function public.fin_odcd_people(co uuid, site text, work_day date)
+returns table(vehicle_id uuid,worker_id uuid,dropx_id text,full_name text)
+language sql stable set search_path = public as $$
+ with candidates as (
+  select distinct v.id van,w.id worker,w.dropx_id code,w.full_name person
+  from fleet_vehicles v
+  join fleet_vehicle_sources vs on vs.company_id=co and vs.id=v.source_id and vs.is_active
+  join designations d on d.company_id=co and d.id=vs.designation_id and d.code='ODCD'
+  join stations st on st.company_id=co and st.station_code=v.station_code
+  join field_executive_provider_mappings m on m.company_id=co and m.station_id=st.id
+   and m.status='active' and work_day between m.effective_from and coalesce(m.effective_to,work_day)
+  join payment_methods pm on pm.company_id=co and pm.id=m.payment_method_id and pm.is_active
+   and pm.code='PER_PACKET_VAN_RENT_PER_DAY' and m.pay_type=pm.code
+  join workforce w on w.company_id=co and w.id=m.workforce_id and w.deleted_at is null and w.is_active
+  left join fleet_da_default_periods h on h.company_id=co and h.vehicle_id=v.id and h.station_code=site
+   and h.effective_from<=work_day and (h.effective_to is null or h.effective_to>work_day)
+  where v.company_id=co and v.station_code=site and v.deployment_status='deployed' and v.deployment_date<=work_day
+   and case when (m.payment_values->>'DELIVERY') ~ '^[0-9]+([.][0-9]+)?$' then (m.payment_values->>'DELIVERY')::numeric>0 else false end
+   and case when (m.payment_values->>'VAN_RENT_PER_DAY') ~ '^[0-9]+([.][0-9]+)?$' then (m.payment_values->>'VAN_RENT_PER_DAY')::numeric>0 else false end
+   and case when h.vehicle_id is not null then nullif(trim(h.provider_employee_id),'')=trim(m.provider_member_id)
+    else v.vehicle_no !~* '^PENDING' and nullif(regexp_replace(upper(v.vehicle_no),'[^A-Z0-9]','','g'),'')=
+      regexp_replace(upper(w.vehicle_reg_no),'[^A-Z0-9]','','g') end
+   and fin_da_evidence(co,w.id,st.id,work_day) @> '{"active":true}'
+   and (fin_da_evidence(co,w.id,st.id,work_day)->>'lastDay')::date>=greatest(work_day,(now() at time zone 'Asia/Kolkata')::date)-15
+ )
+ select van,worker,code,person from candidates c where not exists(
+   select from candidates other where other.van=c.van and other.worker<>c.worker);
+$$;
+revoke all on function public.fin_odcd_people(uuid,text,date) from public,anon,authenticated;
+grant execute on function public.fin_odcd_people(uuid,text,date) to service_role;
+alter table public.payment_requests add column if not exists fin_absent_worker_id uuid;
+update public.payment_adhoc_driver_rules set designation_codes=array_append(designation_codes,'DA')
+where reason_key='dcd_leave' and not ('DA'=any(designation_codes));
+
 alter table public.payment_requests add column if not exists fin_review_version bigint not null default 0;
 create table if not exists public.fin_payment_reviews (
  id bigint generated always as identity primary key, company_id uuid not null, request_id uuid not null,
@@ -259,14 +294,25 @@ returns boolean language sql stable set search_path = public as $$
    regexp_replace(upper(acct),'[^0-9A-Z]','','g'));
 $$;
 
+create or replace function public.fin_tl_upi(co uuid,handle text)
+returns boolean language sql stable set search_path=public as $$
+ select exists(select from payment_contacts c where c.company_id=co and
+  lower(trim(c.upi_id))=nullif(lower(trim(handle)),'') and fin_tl_account(co,c.bank_account_no));
+$$;
+revoke all on function public.fin_tl_upi(uuid,text) from public,anon,authenticated;
+grant execute on function public.fin_tl_upi(uuid,text) to service_role;
+
 create or replace function public.fin_review_state(p payment_requests, actor uuid)
 returns jsonb language plpgsql stable set search_path = public as $$
 declare
  driver jsonb:=p.details->'adhoc_driver'; evidence jsonb; performer jsonb; snapshot_key text; reason text;
  acct text:=coalesce(nullif(p.beneficiary_account_number,''),nullif(p.beneficiary_account_no,''),p.bank_account_no);
- reviewer_name text; reviewed timestamptz; mismatch boolean; alert text;
+ reviewer_name text; reviewed timestamptz; mismatch boolean; alert text; od_worker uuid;
 begin
- if driver->>'workforce_id' is not null then
+ if p.adhoc_reason_key='odcd_absent' then
+   select o.worker_id into od_worker from fin_odcd_people(p.company_id,p.location_code,p.adhoc_deployment_date) o where o.vehicle_id=p.adhoc_vehicle_id;
+   evidence:=fin_da_evidence(p.company_id,coalesce(p.fin_absent_worker_id,od_worker),p.location_id,p.adhoc_deployment_date);
+ elsif driver->>'workforce_id' is not null then
    evidence:=fin_da_evidence(p.company_id,(driver->>'workforce_id')::uuid,p.location_id,(driver->>'work_date')::date);
  end if;
  if coalesce(p.delivery_performer_workforce_id,p.adhoc_workforce_id) is not null then
@@ -275,8 +321,11 @@ begin
  end if;
  mismatch:=p.adhoc_reason_key='high_volume' and p.remarks ~* 'o[ .-]?dcd' and p.remarks ~* 'absen|leave|unavail|not available';
  if mismatch then alert:='ODCD absence mentioned under High Volume. Verify excess load independently or return for correction.'; end if;
- if fin_tl_account(p.company_id,acct) or fin_tl_account(p.company_id,p.bank_account_no)
+ if (p.payment_mode='upi_payment' and fin_tl_upi(p.company_id,p.payment_reference)) or fin_tl_account(p.company_id,acct) or fin_tl_account(p.company_id,p.bank_account_no)
     or fin_tl_account(p.company_id,p.beneficiary_account_no) then reason:='Team Lead account match. Return for the actual payee’s details.';
+ elsif p.adhoc_reason_key='odcd_absent' and (od_worker is null or
+   (p.fin_absent_worker_id is not null and p.fin_absent_worker_id<>od_worker)) then
+    reason:='ODCD absence requires the mapped daily van rent and per-packet DA. Check Fleet and return for correction.';
  elsif driver->>'reason_key'='dcd_leave' and ((evidence->>'active')::boolean is not true or evidence->>'lastDay' is null)
     then reason:='No eligible DA delivery evidence. Return for correction.';
  elsif mismatch and p.remarks !~* 'volum|high load|excess|overload|extra load' then reason:='Return for the correct ODCD reason or verified volume details.';
@@ -291,9 +340,9 @@ begin
   p.id,p.company_id,p.location_id,p.fin_review_version,p.request_no,p.requested_by,p.payment_head_id,p.work_date,p.approval_cycle,
   p.amount,p.amount_requested,p.amount_approved,p.bank_paid_amount,p.payment_mode,p.payment_reference,p.payment_portal,
   p.bank_account_no,p.beneficiary_account_number,p.beneficiary_account_no,p.beneficiary_account_holder,p.account_holder_name,
-  p.ifsc,p.beneficiary_ifsc,p.remarks,p.details,p.adhoc_reason_key,p.adhoc_workforce_id,p.delivery_performer_workforce_id,
+  p.ifsc,p.beneficiary_ifsc,p.remarks,p.details,p.adhoc_reason_key,p.adhoc_vehicle_id,od_worker,p.adhoc_deployment_date,p.adhoc_workforce_id,p.delivery_performer_workforce_id,
   p.delivery_provider_employee_id,p.adhoc_provider_employee_id,p.delivery_shipment_id,p.adhoc_shipment_id,
-  p.delivery_performer_name,p.delivery_identity_confirmed,p.supporting_document_path,p.email,p.payment_process_role_ids,
+  p.delivery_performer_name,p.delivery_identity_confirmed,p.delivery_work_date,p.adhoc_work_date,p.requested_for_name,p.contact_no,p.supporting_document_path,p.email,p.payment_process_role_ids,
   (select jsonb_agg(to_jsonb(a) order by a.id) from payment_request_answers a where a.payment_request_id=p.id and a.company_id=p.company_id)
  )::text,'UTF8')),'hex');
  select u.full_name,r.reviewed_at into reviewer_name,reviewed from fin_payment_reviews r
@@ -398,10 +447,21 @@ declare changed boolean; releasing boolean; reconciling boolean;
 begin
  changed:=tg_op='INSERT' or row(new.bank_account_no,new.beneficiary_account_no,new.beneficiary_account_number)
    is distinct from row(old.bank_account_no,old.beneficiary_account_no,old.beneficiary_account_number);
+ if new.payment_mode='upi_payment' and (tg_op='INSERT' or new.payment_reference is distinct from old.payment_reference
+    or new.payment_mode is distinct from old.payment_mode) and fin_tl_upi(new.company_id,new.payment_reference)
+ then raise exception 'This UPI ID is linked to a Team Lead account. Enter the actual beneficiary.'; end if;
  if changed and (fin_tl_account(new.company_id,new.bank_account_no)
    or fin_tl_account(new.company_id,new.beneficiary_account_no)
    or fin_tl_account(new.company_id,new.beneficiary_account_number)) then
   raise exception 'Team Lead accounts cannot be used. Enter the actual beneficiary account.';
+ end if;
+ if new.adhoc_reason_key='odcd_absent' and (tg_op='INSERT' or old.status in ('draft','returned','rejected') or
+   new.adhoc_vehicle_id is distinct from old.adhoc_vehicle_id or new.adhoc_reason_key is distinct from old.adhoc_reason_key
+   or new.adhoc_deployment_date is distinct from old.adhoc_deployment_date or new.location_id is distinct from old.location_id) and new.status not in ('cancelled','rejected','returned') then
+   select o.worker_id into new.fin_absent_worker_id from fin_odcd_people(new.company_id,new.location_code,new.adhoc_deployment_date) o
+     where o.vehicle_id=new.adhoc_vehicle_id;
+   if new.fin_absent_worker_id is null then raise exception 'Select a recently delivering ODCD DA mapped to daily van rent plus per-packet pay at this station.'; end if;
+ elsif tg_op='UPDATE' then new.fin_absent_worker_id:=old.fin_absent_worker_id;
  end if;
  if new.adhoc_reason_key='high_volume' and new.remarks ~* 'o[ .-]?dcd' and new.remarks ~* 'absen|leave|unavail|not available'
   and new.remarks !~* 'volum|high load|excess|overload|extra load'
@@ -412,7 +472,9 @@ begin
  if tg_op='UPDATE' and old.status in ('returned','rejected','cancelled','draft') and new.status is distinct from old.status
    and new.status not in ('returned','rejected','cancelled','draft') and new.details->'adhoc_driver'->>'reason_key'='dcd_leave'
  then perform validate_adhoc_driver_request(new.company_id,new.location_code,new.details->'adhoc_driver',new.id); end if;
- if tg_op='UPDATE' and new.status in ('returned','rejected','cancelled','resubmitted') and new.status is distinct from old.status
+ if tg_op='UPDATE' and ((new.status in ('returned','rejected','cancelled','resubmitted') and new.status is distinct from old.status)
+  or changed or row(new.amount,new.ifsc,new.beneficiary_ifsc,new.account_holder_name,new.payment_mode,new.payment_reference,new.remarks,new.details)
+  is distinct from row(old.amount,old.ifsc,old.beneficiary_ifsc,old.account_holder_name,old.payment_mode,old.payment_reference,old.remarks,old.details))
  then new.fin_review_version:=old.fin_review_version+1; end if;
  releasing:=(lower(new.status) in ('processing','processed','paid') and new.status is distinct from old.status)
     or (upper(new.approval_status) in ('PROCESSING','PROCESSED','PAID') and new.approval_status is distinct from old.approval_status)
@@ -429,6 +491,21 @@ begin
 end $$;
 drop trigger if exists zzz_fin_gate on public.payment_requests;
 create trigger zzz_fin_gate before insert or update on public.payment_requests for each row execute function public.fin_gate();
+
+-- Older inactive DA rows can predate the lifecycle controls table.
+create or replace function public.fin_protect_da_return() returns trigger language plpgsql set search_path=public as $$
+begin
+ if old.is_active is false and new.is_active and
+ (old.lifecycle_status in ('inactive','offboarded') or old.onboarding_status='active')
+ and exists(select from designations d where d.id=old.designation_id and d.company_id=old.company_id and d.code in ('DA','PTDA','DCD','ODCD'))
+ and not exists(select from workforce_status_controls c where c.company_id=old.company_id and c.workforce_id=old.id
+  and c.status in ('active','onboarding') and c.rejoined_at=now() and fin_reviewer(c.company_id,c.changed_by,old.location_id))
+ then raise exception 'Restore this DA through the Finance reactivation desk.'; end if;
+ return new;
+end $$;
+revoke all on function public.fin_protect_da_return() from public,anon,authenticated;
+drop trigger if exists fin_protect_da_return on public.workforce;
+create trigger fin_protect_da_return before update on public.workforce for each row execute function public.fin_protect_da_return();
 
 revoke all on function public.fin_reviewer(uuid,uuid,uuid,uuid[]) from public,anon,authenticated;
 grant execute on function public.fin_reviewer(uuid,uuid,uuid,uuid[]) to service_role;

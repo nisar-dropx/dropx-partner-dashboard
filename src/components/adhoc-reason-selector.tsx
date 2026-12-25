@@ -103,10 +103,11 @@ export function AdhocReasonSelector({
             <option value="">{breakdown ? "Select unavailable Fleet vehicle" : "Select vehicle / partner"}</option>
             {vehicles.map((v) => (
               <option key={v.id} value={v.id}>
-                {adhocVehicleLabel(v)}
+                {adhocVehicleLabel(rule?.reason_key === "odcd_absent" ? {...v, partner:v.odcdWorker || ""} : v)}
               </option>
             ))}
           </select>
+          {rule?.reason_key === "odcd_absent" && <small>Only mapped DAs with daily van rent, per-shipment pay and verified deliveries in the previous 15 days qualify.</small>}
           {!vehicles.length ? (
             <small role="alert">
               {breakdown ? "No eligible non-operational Fleet vehicle. Request blocked." : requiredAdhocStatuses(rule!).length

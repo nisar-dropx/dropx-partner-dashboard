@@ -57,5 +57,6 @@ test("all breakdown reasons strictly filter Fleet, source, date and existing rep
     const candidates = [vehicle, service, ...[{status:"active",replacementEligible:false}, {status:"sold",replacementEligible:false}, {replacementEligible:undefined}, {source:"VNV"}, {unavailable:true}, {deploymentDate:"2026-12-01"}].map((patch,i)=>({...vehicle,id:`bad${i}`,...patch}))];
     assert.deepEqual(eligibleAdhocVehicles(rule, candidates, "2026-11-04").map(v=>v.id), ["eligible","service"]);
   }
-  assert.equal(eligibleAdhocVehicles({reason_key:"odcd_absent",source_code:"ODCD",required_statuses:[]}, [{source:"ODCD",status:"active",deploymentDate:"2026-10-01",unavailable:false}], "2026-11-04").length, 1);
+  assert.equal(eligibleAdhocVehicles({reason_key:"odcd_absent",source_code:"ODCD",required_statuses:[]}, [{source:"ODCD",status:"active",deploymentDate:"2026-10-01",unavailable:false}], "2026-11-04").length, 0);
+  assert.equal(eligibleAdhocVehicles({reason_key:"odcd_absent",source_code:"ODCD",required_statuses:[]}, [{source:"ODCD",odcdWorker:"Test DA",status:"active",deploymentDate:"2026-10-01",unavailable:false}], "2026-11-04").length, 1);
 });
