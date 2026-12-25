@@ -7,6 +7,7 @@ import QRCode from "qrcode";
 import { paymentBankBalance } from "@/lib/payment-bank-balance";
 import { bankResponseCsv } from "@/lib/bank-response-guidance";
 import { PageHead } from "@/components/page-head";
+import { FinancePaymentCheck, type FinanceReview } from "@/components/finance-payment-check";
 import { StatusPill } from "@/components/status-pill";
 import { formatDashboardDate, formatDashboardDateTime } from "@/lib/date-format";
 import { formatApplyingMonth, formatWorkingDays } from "@/lib/pay-advance-worker-facts";
@@ -19,6 +20,7 @@ export type PaymentProcessBank = {
 };
 
 export type PaymentProcessRequest = {
+  review?: FinanceReview;
   id: string;
   request_no: string;
   can_bank_export?: boolean;
@@ -68,7 +70,7 @@ function isAccountTransfer(request: PaymentProcessRequest) {
 }
 
 function isBankExportable(request: PaymentProcessRequest) {
-  return request.can_bank_export === true && isAccountTransfer(request) && paymentBankBalance(request).remaining > 0;
+  return request.review?.approved === true && request.can_bank_export === true && isAccountTransfer(request) && paymentBankBalance(request).remaining > 0;
 }
 
 function paymentMethodLabel(request: PaymentProcessRequest) {
@@ -695,12 +697,16 @@ export function PaymentProcessPanel({ banks, requests, awaitingDetails, canEdit,
                         Remaining · {rupees(paymentBankBalance(request).paid)} paid of {rupees(paymentBankBalance(request).approved)}
                       </small> : null}
                     </td>
-                  <td><StatusPill status={statusLabel(request)} /></td>
+                  <td><StatusPill status={statusLabel(request)} />
+                      {statusKey(request) !== "processed" && <small style={{display:"block",color: request.review?.block ? "#991b1b" : undefined}}>
+                        {request.review?.block ? "Blocked" : request.review?.approved ? "Finance approved" : "Review required"}
+                      </small>}
+                    </td>
                   <td>{displayDate(request.created_at)}</td>
                   <td>
                     {canEdit ? (
                       <button className="button secondary compact" onClick={() => openProcessRequest(request)} type="button">
-                        Action
+                          {request.review?.approved || statusKey(request) === "processed" ? "Action" : "Review"}
                       </button>
                     ) : "View only"}
                   </td>
@@ -913,6 +919,7 @@ export function PaymentProcessPanel({ banks, requests, awaitingDetails, canEdit,
                 ) : null}
               </div>
               <div className="section-divider" />
+              {statusKey(processRequest) !== "processed" && <FinancePaymentCheck review={processRequest.review}/>}
               <label className="payment-process-remarks-row">
                 <span>UTR / Error Remarks</span>
                 <input
@@ -943,10 +950,12 @@ export function PaymentProcessPanel({ banks, requests, awaitingDetails, canEdit,
               {paymentBankBalance(processRequest).partial ? <p className="subtle">Finalize the remaining bank credit through the bank response upload.</p> : null}
               <div className="form-actions modal-actions">
                 <button className="button secondary" onClick={() => setProcessRequest(null)} type="button">Cancel</button>
-                {statusKey(processRequest) !== "processing" && statusKey(processRequest) !== "processed" && !paymentBankBalance(processRequest).partial ? (
+                {processRequest.review?.canApprove && !processRequest.review.approved && !processRequest.review.block &&
+                  <ProcessActionButton className="payment-approve-button" value="finance_approve">Approve for payment</ProcessActionButton>}
+                {processRequest.review?.approved && statusKey(processRequest) !== "processing" && statusKey(processRequest) !== "processed" && !paymentBankBalance(processRequest).partial ? (
                   <ProcessActionButton className="secondary" value="processing">Processing</ProcessActionButton>
                 ) : null}
-                {statusKey(processRequest) !== "processed" && !paymentBankBalance(processRequest).partial ? (
+                {processRequest.review?.approved && statusKey(processRequest) !== "processed" && !paymentBankBalance(processRequest).partial ? (
                   <ProcessActionButton className="payment-approve-button" value="processed">Processed</ProcessActionButton>
                 ) : null}
                 <ProcessActionButton className="payment-return-button" value="returned">

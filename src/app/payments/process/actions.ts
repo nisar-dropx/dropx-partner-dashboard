@@ -43,7 +43,7 @@ type PaymentRequestFinalizeRow = {
   processing_started_at?: string | null;
 };
 
-type PaymentProcessAction = "processing" | "processed" | "returned" | "rejected";
+type PaymentProcessAction = "finance_approve" | "processing" | "processed" | "returned" | "rejected";
 
 export type PaymentProcessActionState = {
   ok: boolean;
@@ -226,7 +226,7 @@ export async function updatePaymentProcessStatus(
     const action = cleanFormText(formData.get("process_action")).toLowerCase() as PaymentProcessAction;
     const remarks = cleanFormText(formData.get("process_remarks"));
     if (!requestId) throw new Error("Payment request is missing.");
-    if (!["processing", "processed", "returned", "rejected"].includes(action)) throw new Error("Select a valid process action.");
+    if (!["finance_approve", "processing", "processed", "returned", "rejected"].includes(action)) throw new Error("Select a valid process action.");
     if (action === "processed" && !remarks) throw new Error("Enter UTR No to mark this request as processed.");
     if (action === "returned" && !remarks) throw new Error("Enter error remarks to return this request.");
     if (action === "rejected" && !remarks) throw new Error("Enter rejection remarks to reject this payment request.");
@@ -241,6 +241,16 @@ export async function updatePaymentProcessStatus(
     if (!canProcessPayment(authorization,request,isCompanyOwner(authorization))) throw new Error("This approved payment is not available for your processing role and station scope.");
     if (!isCompanyOwner(authorization) && String(request.approval_status ?? "").toUpperCase() === "RE_APPROVED" && request.current_approver_user_id !== authorization.userId && !(request.current_approver_role_ids ?? []).some((roleId: string) => authorization.effectiveRoleIds.includes(roleId))) {
       throw new Error("This returned request is assigned to another processor.");
+    }
+    if (action === "finance_approve") {
+      if (authorization.readOnly || authorization.isPreview) throw new Error("Preview is read-only.");
+      const result = await supabaseAdmin.rpc("fin_approve", {
+        co: companyId, actor: authorization.userId, req: requestId,
+        token: cleanFormText(formData.get("review_token")), note: cleanFormText(formData.get("review_note"))
+      });
+      if (result.error) throw new Error(result.error.message);
+      revalidatePath("/payments/process");
+      return {ok:true, error:"", notice: request.request_no + " approved by Finance. No funds sent.", requestId, resultKey: crypto.randomUUID()};
     }
     if (action === "rejected" && (
       ["PROCESSED", "REJECTED"].includes(String(request.status ?? "").toUpperCase()) ||

@@ -10,6 +10,8 @@ import { workerCodeFromDetails } from "@/lib/pay-advance-worker-facts";
 import { readAllRows } from "@/lib/supabase-pagination";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 
+import type { FinanceReview } from "@/components/finance-payment-check";
+
 type PaymentBankRow = {
   id: string;
   bank_code: string;
@@ -32,6 +34,10 @@ type PaymentRequestRow = {
   payment_mode: string | null;
   payment_portal: string | null;
   payment_reference: string | null;
+  beneficiary_account_number: string | null;
+  beneficiary_account_no: string | null;
+  beneficiary_account_holder: string | null;
+  beneficiary_ifsc: string | null;
   bank_account_no: string | null;
   ifsc: string | null;
   account_holder_name: string | null;
@@ -62,8 +68,8 @@ type PaymentRequestRow = {
 function hasPaymentDetails(request: PaymentRequestRow) {
   if (request.amount == null) return false;
   if (request.payment_mode === "online_payment") return Boolean(request.payment_portal?.trim());
-  if (request.payment_mode === "upi_payment") return Boolean(request.payment_reference?.trim() && request.account_holder_name?.trim());
-  return Boolean(request.bank_account_no?.trim() && request.ifsc?.trim() && request.account_holder_name?.trim());
+  if (request.payment_mode === "upi_payment") return Boolean(request.payment_reference?.trim() && (request.beneficiary_account_holder || request.account_holder_name)?.trim());
+  return Boolean((request.beneficiary_account_number || request.beneficiary_account_no || request.bank_account_no)?.trim() && (request.beneficiary_ifsc || request.ifsc)?.trim() && (request.beneficiary_account_holder || request.account_holder_name)?.trim());
 }
 
 function isFinalApprovedForPayment(request: PaymentRequestRow) {
@@ -139,9 +145,9 @@ function isReadyForPaymentProcess(request: PaymentRequestRow) {
       ? Boolean(request.amount != null && request.payment_reference?.trim())
     : Boolean(
       request.amount != null &&
-      request.bank_account_no?.trim() &&
-      request.ifsc?.trim() &&
-      request.account_holder_name?.trim()
+      (request.beneficiary_account_number || request.beneficiary_account_no || request.bank_account_no)?.trim() &&
+      (request.beneficiary_ifsc || request.ifsc)?.trim() &&
+      (request.beneficiary_account_holder || request.account_holder_name)?.trim()
     );
   return hasPaymentDetails && (isPaymentProcessingState(request) || isProcessedPayment(request));
 }
@@ -182,7 +188,7 @@ async function loadPaymentProcess(
   // were invisible because ~1,800 processed rows filled the first page by created_at.
   let requestsQuery = supabaseAdmin
     .from("payment_requests")
-    .select("id, request_no, location_id, location_code, payment_head_id, amount, amount_requested, bank_paid_amount, payment_mode, payment_portal, payment_reference, bank_account_no, ifsc, account_holder_name, contact_no, email, remarks, requested_by, processed_at, status, approval_status, approval_routing_reason, current_approver_user_id, current_approver_role_id, current_approver_role_ids, payment_process_role_ids, created_at, work_date, source_type, source_id, requested_for_name, category, details, payment_heads ( name, code )")
+    .select("id, request_no, location_id, location_code, payment_head_id, amount, amount_requested, bank_paid_amount, payment_mode, payment_portal, payment_reference, beneficiary_account_number, beneficiary_account_no, beneficiary_ifsc, beneficiary_account_holder, bank_account_no, ifsc, account_holder_name, contact_no, email, remarks, requested_by, processed_at, status, approval_status, approval_routing_reason, current_approver_user_id, current_approver_role_id, current_approver_role_ids, payment_process_role_ids, created_at, work_date, source_type, source_id, requested_for_name, category, details, payment_heads ( name, code )")
     .eq("company_id", companyId)
     .order("created_at", { ascending: false })
     .order("id", { ascending: false });
@@ -380,9 +386,25 @@ export default async function PaymentProcessPage({
     }
   }
   const today = dashboardDateInputValue();
+  const reviews = new Map<string, FinanceReview>();
+  const open = requests.filter(r => !["processed", "paid"].includes(r.status.toLowerCase()));
+  if (supabaseAdmin && !error) {
+    for (let i = 0; i < open.length; i += 200) {
+      const result = await supabaseAdmin.rpc("fin_review_list", {
+        co: companyId, actor: authorization.userId, ids: open.slice(i, i+200).map(r => r.id)
+      });
+      if (result.error) break;
+      for (const item of (result.data ?? []) as FinanceReview[]) reviews.set(item.id, item);
+    }
+  }
 
   return (
     <AppShell active="Payment Process" pageCode="payment_process">
+      {pagePermission.canEdit && !authorization.readOnly && authorization.effectiveRoleCodes.some(code => ["FINANCE_ACE","FINANCE_FINMGR"].includes(code)) &&
+        <div style={{display:"flex",justifyContent:"flex-end",marginBottom:8}}>
+          <a className="button secondary compact" href="/payments/process/associates">Reactivate DA ID</a>
+        </div>}
+      {open.length > reviews.size && <p role="alert">Finance checks could not load. Release is disabled for unverified rows.</p>}
       {error ? (
         <section className="panel message-panel error">
           <div className="panel-body">
@@ -415,9 +437,10 @@ export default async function PaymentProcessPage({
             payment_mode: request.payment_mode,
             payment_portal: request.payment_portal,
             payment_reference: request.payment_reference,
-            bank_account_no: request.bank_account_no,
-            ifsc: request.ifsc,
-            account_holder_name: request.account_holder_name,
+            review: reviews.get(request.id),
+            bank_account_no: request.beneficiary_account_number || request.beneficiary_account_no || request.bank_account_no,
+            ifsc: request.beneficiary_ifsc || request.ifsc,
+            account_holder_name: request.beneficiary_account_holder || request.account_holder_name,
             contact_no: request.contact_no,
             email: request.email,
             request_remarks: request.remarks,
@@ -448,9 +471,10 @@ export default async function PaymentProcessPage({
             payment_mode: request.payment_mode,
             payment_portal: request.payment_portal,
             payment_reference: request.payment_reference,
-            bank_account_no: request.bank_account_no,
-            ifsc: request.ifsc,
-            account_holder_name: request.account_holder_name,
+            review: reviews.get(request.id),
+            bank_account_no: request.beneficiary_account_number || request.beneficiary_account_no || request.bank_account_no,
+            ifsc: request.beneficiary_ifsc || request.ifsc,
+            account_holder_name: request.beneficiary_account_holder || request.account_holder_name,
             contact_no: request.contact_no,
             email: request.email,
             request_remarks: request.remarks,
