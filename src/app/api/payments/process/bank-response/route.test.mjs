@@ -50,7 +50,7 @@ test("central finalization is edit-only and applies each ledger's location and f
 
   assert.match(page, /canEdit=\{pagePermission\.canEdit && !authorization\.readOnly\}/);
   assert.match(page, /hasAllLocationAccess \|\| Boolean\(request\.location_id && locationScopeIds\.includes\(request\.location_id\)\)/);
-  assert.match(panel, /action=\{canEdit \?/);
+  assert.match(panel, /action=\{canEdit && bankQueue \?/);
 });
 
 test("ownership is resolved across all ledgers and a collision becomes a row error", () => {

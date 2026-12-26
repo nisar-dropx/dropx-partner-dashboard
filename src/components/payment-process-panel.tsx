@@ -3,6 +3,10 @@
 import { type FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import { useFormState, useFormStatus } from "react-dom";
 import { useRouter } from "next/navigation";
+import { financeQueue, queues, selectedForApproval, type Queue } from "@/lib/finance-queue";
+import { approveSelectedPayments } from "@/app/payments/process/actions";
+import styles from "./finance-queue.module.css";
+import { AbsenceDetail } from "./finance-absence";
 import QRCode from "qrcode";
 import { paymentBankBalance } from "@/lib/payment-bank-balance";
 import { bankResponseCsv } from "@/lib/bank-response-guidance";
@@ -21,6 +25,7 @@ export type PaymentProcessBank = {
 
 export type PaymentProcessRequest = {
   review?: FinanceReview;
+  odcd?: boolean;
   id: string;
   request_no: string;
   can_bank_export?: boolean;
@@ -347,7 +352,19 @@ export function PaymentProcessPanel({ banks, requests, awaitingDetails, canEdit,
   const [processRequest, setProcessRequest] = useState<PaymentProcessRequest | null>(null);
   const [fromDate, setFromDate] = useState("");
   const [toDate, setToDate] = useState("");
-  const [status, setStatus] = useState("approved");
+  const [queue, setQueue] = useState<Queue>("mine");
+  const [selection, setSelection] = useState<Record<string,string>>({});
+  const [notes, setNotes] = useState<Record<string,string>>({});
+  const [batchMessage, setBatchMessage] = useState("");
+  const [approving, setApproving] = useState(false);
+  const approvalLock = useRef(false);
+  const bankQueue = queue === "ready" || queue === "processing";
+  function clearSelections() {
+    setSelection({});
+    setSelectedIds([]);
+    setBankDownloadError("");
+    setBatchMessage("");
+  }
   const [search, setSearch] = useState("");
   const [selectedBankId, setSelectedBankId] = useState("");
   const [fileType, setFileType] = useState("");
@@ -446,14 +463,19 @@ export function PaymentProcessPanel({ banks, requests, awaitingDetails, canEdit,
     setRejectConfirmationOpen(true);
   }
 
+  const byQueue = useMemo(() => {
+    const groups:Record<Queue,PaymentProcessRequest[]> = {
+      mine:[],other:[],details:awaitingDetails,ready:[],processing:[],history:[]
+    };
+    for(const row of requests) groups[financeQueue(row,statusKey(row),canEdit)].push(row);
+    return groups;
+  },[requests,awaitingDetails,canEdit]);
   const filteredRequests = useMemo(() => {
     const needle = search.trim().toLowerCase();
-    return requests.filter((request) => {
+    return byQueue[queue].filter((request) => {
       const created = dateOnly(request.created_at);
       if (fromDate && created < fromDate) return false;
       if (toDate && created > toDate) return false;
-      const rowStatus = statusLabel(request).toLowerCase();
-      if (status !== "all" && rowStatus !== status && !(status === "approved" && rowStatus === "partial payment")) return false;
       if (!needle) return true;
       const haystack = [
         request.request_no,
@@ -462,18 +484,40 @@ export function PaymentProcessPanel({ banks, requests, awaitingDetails, canEdit,
         request.payment_head_name,
         request.account_holder_name,
         request.payment_reference,
-        request.request_remarks
+        request.review?.evidence?.code, request.review?.performer?.code, request.request_remarks
       ].filter(Boolean).join(" ").toLowerCase();
       return haystack.includes(needle);
     });
-  }, [fromDate, requests, search, status, toDate]);
+  }, [fromDate, byQueue, search, queue, toDate]);
+
+  const selected = queue === "mine" ? selectedForApproval(filteredRequests,selection) : [];
+  const missingEvidence = selected.some(r=>r.review?.alert && (notes[r.review.token] || "").trim().length < 8);
+  async function approveSelection() {
+    if(approvalLock.current || !selected.length || selected.length > 100 || missingEvidence) return;
+    approvalLock.current=true;
+    setApproving(true);
+    setBatchMessage("");
+    try {
+      const error = await approveSelectedPayments(selected.map(r=>({
+        id:r.id,token:r.review!.token,note:notes[r.review!.token] || ""
+      })));
+      setBatchMessage(error || (selected.length+" approved. No funds sent."));
+      if(!error) { setSelection({}); setNotes({}); }
+    } catch {
+      setBatchMessage("Approval could not be confirmed. Refresh and check Ready to pay before retrying.");
+    } finally {
+      router.refresh();
+      setApproving(false);
+      approvalLock.current=false;
+    }
+  }
 
   const visibleIds = filteredRequests.filter(isBankExportable).map((request) => request.id);
   const visibleSelected = visibleIds.filter((id) => selectedIds.includes(id));
   const allVisibleSelected = visibleIds.length > 0 && visibleSelected.length === visibleIds.length;
-  const totalAmount = requests.reduce((sum, request) => sum + amountValue(request), 0);
+  const totalAmount = filteredRequests.reduce((sum, request) => sum + amountValue(request), 0);
   const requestById = useMemo(() => new Map(requests.map((request) => [request.id, request])), [requests]);
-  const selectedBankTransferIds = selectedIds.filter((id) => {
+  const selectedBankTransferIds = visibleSelected.filter((id) => {
     const request = requestById.get(id);
     return request ? isBankExportable(request) : false;
   });
@@ -544,78 +588,61 @@ export function PaymentProcessPanel({ banks, requests, awaitingDetails, canEdit,
     <>
       <PageHead
         eyebrow="Payments"
-        title="Process"
-        subtitle="Download bank upload files for final approved payment requests."
-        action={canEdit ? (
+        title="Payment Process"
+        subtitle="Review payments before releasing funds."
+        action={canEdit && bankQueue ? (
           <button className="button secondary" onClick={() => setFinalizeOpen(true)} type="button">
             Finalize
           </button>
         ) : undefined}
       />
 
-      <div className="stat-grid" style={{ gridTemplateColumns: "repeat(4, minmax(0, 1fr))" }}>
-        <div className="stat-card">
-          <span>Final approved</span>
-          <strong>{requests.length}</strong>
-        </div>
-        <div className="stat-card">
-          <span>Total amount</span>
-          <strong>Rs {totalAmount.toLocaleString("en-IN", { maximumFractionDigits: 0 })}</strong>
-        </div>
-        <div className="stat-card">
-          <span>Awaiting payout details</span>
-          <strong>{awaitingDetails.length}</strong>
-        </div>
-        <div className="stat-card">
-          <span>Active banks</span>
-          <strong>{banks.length}</strong>
-        </div>
-      </div>
+      <nav aria-label="Payment queues" className={styles.tabs}>
+        {(Object.keys(queues) as Queue[]).map(key => (
+          <button key={key} type="button" disabled={approving || bankDownloading}
 
-
-
-      <section className="panel">
-        <div className="panel-head">
+            aria-pressed={queue===key} onClick={() => { clearSelections(); setQueue(key); }}>
+            {queues[key]}
+          </button>
+        ))}
+      </nav>
+      <section className={styles.sheet}>
+        <div className="panel-head" style={{flexWrap:"wrap",gap:12}}>
           <div>
-            <h2>Bank file download</h2>
+            <h2>{queues[queue]}</h2>
+            <small className="subtle">{filteredRequests.length} of {byQueue[queue].length} · {rupees(totalAmount)}</small>
           </div>
-          <div
-            style={{
-              display: "grid",
-              gap: 14,
-              gridTemplateColumns: "minmax(180px, 1.2fr) repeat(3, minmax(140px, 180px))",
-              justifyContent: "end",
-              marginLeft: "auto",
-              width: "min(100%, 900px)"
-            }}
-          >
+          <div style={{display:"flex",gap:10,flexWrap:"wrap"}}>
             <label>Search
               <input
                 className="field"
-                onChange={(event) => setSearch(event.target.value)}
+                onChange={(event) => { clearSelections(); setSearch(event.target.value); }}
                 placeholder="Request no, station, payee…"
                 type="search"
                 value={search}
               />
             </label>
             <label>From
-              <input className="field" onChange={(event) => setFromDate(event.target.value)} type="date" value={fromDate} />
+              <input className="field" onChange={(event) => { clearSelections(); setFromDate(event.target.value); }} type="date" value={fromDate} />
             </label>
             <label>To
-              <input className="field" onChange={(event) => setToDate(event.target.value)} type="date" value={toDate} />
-            </label>
-            <label>Status
-              <select className="field" onChange={(event) => setStatus(event.target.value)} value={status}>
-                <option value="approved">Approved</option>
-                <option value="processing">Processing</option>
-                <option value="partial payment">Partial Payment</option>
-                <option value="processed">Processed</option>
-                <option value="all">All approved</option>
-              </select>
+              <input className="field" onChange={(event) => { clearSelections(); setToDate(event.target.value); }} type="date" value={toDate} />
             </label>
           </div>
         </div>
-        {canEdit ? <form onSubmit={downloadBankFile} className="panel-body">
+        {queue === "mine" && <div className="panel-head" style={{gap:12,flexWrap:"wrap"}}>
+          <div style={{flex:"1 1 280px"}}>
+            <span>Select each payment after checking the beneficiary, amount and work evidence.</span>
+            <div className="subtle">Approval records your review. Bank release is separate.</div>
+            {missingEvidence && <small role="alert">Explain the extra volume on each flagged request in at least 8 characters.</small>}
+            {batchMessage && <p role="status">{batchMessage}</p>}
+          </div>
+          {canEdit && <button type="button" className="button" onClick={approveSelection}
+            disabled={approving || !selected.length || missingEvidence || selected.length>100}>
+            {approving ? "Approving…" : "Approve selected ("+selected.length+") · "+rupees(selected.reduce((a,r)=>a+amountValue(r),0))}
+          </button>}
+        </div>}
+        {canEdit && bankQueue ? <form onSubmit={downloadBankFile} className="panel-body">
           {bankDownloadError ? <p role="alert" className="message error">{bankDownloadError}</p> : null}
           <input name="request_ids" type="hidden" value={selectedBankTransferIds.join(",")} />
           <div
@@ -646,17 +673,12 @@ export function PaymentProcessPanel({ banks, requests, awaitingDetails, canEdit,
             </div>
           </div>
         </form> : null}
-        <div className="panel-head" style={{ borderTop: "1px solid var(--border)", marginTop: 0 }}>
-          <div>
-            <h2>Ready for processing</h2>
-            <p className="subtle">{filteredRequests.length} of {requests.length} requests shown.</p>
-          </div>
-        </div>
         <div className="table-wrap">
           <table>
             <thead>
               <tr>
-                <th>
+                {queue==="mine" && <th>Check</th>}
+                {bankQueue && <th>
                   <input
                     aria-label="Select all visible payment requests"
                     checked={allVisibleSelected}
@@ -664,21 +686,25 @@ export function PaymentProcessPanel({ banks, requests, awaitingDetails, canEdit,
                     onChange={(event) => toggleAllVisible(event.target.checked)}
                     type="checkbox"
                   />
-                </th>
+                </th>}
                 <th>Request</th>
-                <th>Location</th>
-                <th>Payment Head</th>
-                <th>Payment Method</th>
+
+                <th>Payment &amp; reason</th>
+                <th>Beneficiary</th>
                 <th>Amount</th>
                 <th>Status</th>
-                <th>Created</th>
+
                 <th>Action</th>
               </tr>
             </thead>
             <tbody>
               {filteredRequests.length ? filteredRequests.map((request) => (
                 <tr key={request.id}>
-                  <td>
+                  {queue==="mine" && <td><input type="checkbox" aria-label={"Review and select "+request.request_no}
+                    disabled={approving || (!selection[request.id] && selected.length>=100)}
+                    checked={selection[request.id]===request.review!.token}
+                    onChange={e=>setSelection({...selection,[request.id]:e.target.checked ? request.review!.token : ""})}/></td>}
+                  {bankQueue && <td>
                     <input
                       aria-label={`Select payment request ${request.request_no}`}
                       checked={selectedIds.includes(request.id)}
@@ -687,32 +713,53 @@ export function PaymentProcessPanel({ banks, requests, awaitingDetails, canEdit,
                       title={isBankExportable(request) ? "Select payment request" : "Only approved bank transfers with an unpaid balance can be selected"}
                       type="checkbox"
                     />
+                  </td>}
+                  <td><strong>{request.request_no}</strong><div><small>{request.location_code} · {displayDate(request.created_at)}</small></div>{request.initial_approval_bypassed ? <div><span className="status-pill" title="Final approval completed without an earlier initial approval. Informational only.">Initial approval bypassed</span></div> : null}</td>
+
+                  <td style={{minWidth:160,maxWidth:320,whiteSpace:"normal"}}>
+                    <strong>{request.payment_head_name ?? "—"}</strong>
+                    <div>{request.review?.reason?.replaceAll("_"," ") || request.request_remarks}</div>
+                    {request.review?.workDay && <small>{request.review.workDay}</small>}
+                    {canEdit && (request.odcd || request.review?.evidence) &&
+                      <AbsenceDetail id={request.id} station={request.location_code}
+                        label={request.review?.evidence ? request.review.evidence.name+" · "+request.review.evidence.code : "View ODCD assignment"}/>}
+                    {request.review?.performer && <small>Performed by {request.review.performer.name} · {request.review.performer.code}</small>}
+                    {request.advance_context && <small>{request.advance_context.name} · {request.advance_context.workerCode}</small>}
+                    {request.review?.alert && <div style={{color:"#92400e"}}>{request.review.alert}
+                      {queue==="mine" && <input className="field" aria-label={"Volume evidence "+request.request_no}
+                        placeholder="How was extra volume verified?" maxLength={500} value={notes[request.review.token]||""}
+                        onChange={e=>setNotes({...notes,[request.review!.token]:e.target.value})}/>}</div>}
                   </td>
-                  <td><strong>{request.request_no}</strong>{request.initial_approval_bypassed ? <div><span className="status-pill" title="Final approval completed without an earlier initial approval. Informational only.">Initial approval bypassed</span></div> : null}</td>
-                  <td>{request.location_code}</td>
-                  <td>{request.payment_head_name ?? "-"}</td>
-                  <td>{paymentMethodLabel(request)}</td>
-                  <td>Rs {amountValue(request).toLocaleString("en-IN", { maximumFractionDigits: 2 })}
+                  <td style={{whiteSpace:"normal",minWidth:150}}>
+                    {request.account_holder_name || paymentMethodLabel(request)}
+                    <div className="subtle">{isAccountTransfer(request) ?
+                      (request.bank_account_no ? "•••• "+request.bank_account_no.slice(-4)+" · "+(request.ifsc||"") : "Awaiting bank details") :
+                      request.payment_reference || request.payment_portal}</div>
+                    {request.review?.teamLeadMatch && <strong style={{display:"block",color:"#92400e",background:"#fff4d6",padding:"3px 6px",borderRadius:5}}>Team Lead account match</strong>}
+                  </td>
+                  <td><strong>₹{amountValue(request).toLocaleString("en-IN", { maximumFractionDigits: 2 })}</strong>
                       {paymentBankBalance(request).partial ? <small className="subtle" style={{ display: "block" }}>
                         Remaining · {rupees(paymentBankBalance(request).paid)} paid of {rupees(paymentBankBalance(request).approved)}
                       </small> : null}
                     </td>
-                  <td><StatusPill status={statusLabel(request)} />
-                      {statusKey(request) !== "processed" && <small style={{display:"block",color: request.review?.block ? "#991b1b" : undefined}}>
-                        {request.review?.block ? "Blocked" : request.review?.approved ? "Finance approved" : "Review required"}
-                      </small>}
-                    </td>
-                  <td>{displayDate(request.created_at)}</td>
+                  <td style={{whiteSpace:"normal",maxWidth:240}}>
+                    {queue==="details" ? "Requester to submit details" :
+                     request.review?.block ? <small style={{color:"#991b1b"}}>{request.review.block}</small> :
+                     queue==="other" && !request.review ? "Review unavailable" :
+                     queue==="other" && statusKey(request)!=="partial payment" ? "Another reviewer required" :
+                     queue==="mine" ? <small>For approval</small> : queue==="ready" ? "Finance approved" : <StatusPill status={statusLabel(request)} />}
+                  </td>
+
                   <td>
-                    {canEdit ? (
-                      <button className="button secondary compact" onClick={() => openProcessRequest(request)} type="button">
+                    {canEdit && queue!=="details" ? (
+                      <button disabled={approving} className="button secondary compact" onClick={() => openProcessRequest(request)} type="button">
                           {request.review?.approved || statusKey(request) === "processed" ? "Action" : "Review"}
                       </button>
                     ) : "View only"}
                   </td>
                 </tr>
               )) : (
-                <tr><td className="empty-cell" colSpan={9}>No final approved payment requests ready for processing.</td></tr>
+                <tr><td className="empty-cell" colSpan={bankQueue || queue==="mine" ? 7 : 6}>{search || fromDate || toDate ? "No matching payments." : queue==="mine" ? "No payments need your approval." : "No payments in this queue."}</td></tr>
               )}
             </tbody>
           </table>
@@ -919,6 +966,7 @@ export function PaymentProcessPanel({ banks, requests, awaitingDetails, canEdit,
                 ) : null}
               </div>
               <div className="section-divider" />
+              {(processRequest.odcd || processRequest.review?.evidence) && <AbsenceDetail id={processRequest.id} station={processRequest.location_code} label={processRequest.review?.evidence?.name || "View ODCD assignment"}/>}
               {statusKey(processRequest) !== "processed" && <FinancePaymentCheck review={processRequest.review}/>}
               <label className="payment-process-remarks-row">
                 <span>UTR / Error Remarks</span>

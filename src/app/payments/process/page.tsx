@@ -54,6 +54,7 @@ type PaymentRequestRow = {
   current_approver_role_ids: string[] | null;
   payment_process_role_ids: string[] | null;
   created_at: string;
+  adhoc_reason_key: string | null;
   work_date: string | null;
   source_type: string | null;
   source_id: string | null;
@@ -188,7 +189,7 @@ async function loadPaymentProcess(
   // were invisible because ~1,800 processed rows filled the first page by created_at.
   let requestsQuery = supabaseAdmin
     .from("payment_requests")
-    .select("id, request_no, location_id, location_code, payment_head_id, amount, amount_requested, bank_paid_amount, payment_mode, payment_portal, payment_reference, beneficiary_account_number, beneficiary_account_no, beneficiary_ifsc, beneficiary_account_holder, bank_account_no, ifsc, account_holder_name, contact_no, email, remarks, requested_by, processed_at, status, approval_status, approval_routing_reason, current_approver_user_id, current_approver_role_id, current_approver_role_ids, payment_process_role_ids, created_at, work_date, source_type, source_id, requested_for_name, category, details, payment_heads ( name, code )")
+    .select("id, request_no, location_id, location_code, payment_head_id, amount, amount_requested, bank_paid_amount, payment_mode, payment_portal, payment_reference, beneficiary_account_number, beneficiary_account_no, beneficiary_ifsc, beneficiary_account_holder, bank_account_no, ifsc, account_holder_name, contact_no, email, remarks, requested_by, processed_at, status, approval_status, approval_routing_reason, current_approver_user_id, current_approver_role_id, current_approver_role_ids, payment_process_role_ids, created_at, adhoc_reason_key, work_date, source_type, source_id, requested_for_name, category, details, payment_heads ( name, code )")
     .eq("company_id", companyId)
     .order("created_at", { ascending: false })
     .order("id", { ascending: false });
@@ -437,6 +438,7 @@ export default async function PaymentProcessPage({
             payment_mode: request.payment_mode,
             payment_portal: request.payment_portal,
             payment_reference: request.payment_reference,
+            odcd: request.adhoc_reason_key==="odcd_absent",
             review: reviews.get(request.id),
             bank_account_no: request.beneficiary_account_number || request.beneficiary_account_no || request.bank_account_no,
             ifsc: request.beneficiary_ifsc || request.ifsc,
@@ -471,6 +473,7 @@ export default async function PaymentProcessPage({
             payment_mode: request.payment_mode,
             payment_portal: request.payment_portal,
             payment_reference: request.payment_reference,
+            odcd: request.adhoc_reason_key==="odcd_absent",
             review: reviews.get(request.id),
             bank_account_no: request.beneficiary_account_number || request.beneficiary_account_no || request.bank_account_no,
             ifsc: request.beneficiary_ifsc || request.ifsc,

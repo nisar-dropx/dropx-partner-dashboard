@@ -244,7 +244,6 @@ export async function updatePaymentProcessStatus(
     }
     if (action === "finance_approve") {
       if (authorization.readOnly || authorization.isPreview) throw new Error("Preview is read-only.");
-      if (formData.get("beneficiary_checked") !== "verified") throw new Error("Confirm the beneficiary and supporting evidence first.");
       const result = await supabaseAdmin.rpc("fin_approve", {
         co: companyId, actor: authorization.userId, req: requestId,
         token: cleanFormText(formData.get("review_token")), note: cleanFormText(formData.get("review_note"))
@@ -516,4 +515,43 @@ export async function finalizePaymentProcess(formData: FormData) {
     if (isNextRedirect(error)) throw error;
     processRedirect({ processError: errorMessage(error) });
   }
+}
+
+export async function approveSelectedPayments(items: {id:string; token:string; note:string}[]) {
+  const auth = await requirePagePermission("payment_process","edit");
+  const co = requireCompanyId(auth);
+  if (!supabaseAdmin || auth.readOnly || auth.isPreview) return "Finance edit access is required.";
+  if (!Array.isArray(items) || !items.length || items.length > 100 ||
+      items.some(i => !i || typeof i.id !== "string" || !/^[a-f0-9-]{36}$/i.test(i.id) ||
+        typeof i.token !== "string" || !/^[a-f0-9]{64}$/.test(i.token) ||
+        typeof i.note !== "string" || i.note.length > 500)) return "Select up to 100 valid requests.";
+  const ids = items.map(i=>i.id);
+  const {data, error} = await supabaseAdmin.from("payment_requests")
+    .select("id,location_id,payment_process_role_ids,status,approval_status,current_approver_user_id,current_approver_role_ids")
+    .eq("company_id",co).in("id",ids);
+  if (error || !data || data.length !== ids.length || data.some(row => !canProcessPayment(auth,row,isCompanyOwner(auth))))
+    return "A payment changed or is outside your scope. Refresh and review the selection.";
+  const result = await supabaseAdmin.rpc("fin_approve_selected",{
+    co, actor:auth.userId, items:items.map(({id,token,note})=>({id,token,note:note.trim()}))
+  });
+  if (result.error) return result.error.code === "P0001" ? result.error.message : "Could not verify approval. Refresh before retrying.";
+  revalidatePath("/payments/process");
+  return "";
+}
+
+// The client supplies a request only. Resolve the person and all payment data within its station.
+export async function getAbsenceDetail(requestId:string) {
+  const auth=await requirePagePermission("payment_process","access");
+  const co=requireCompanyId(auth);
+  if(!auth.permissions.payment_process.canView || !supabaseAdmin || auth.isPreview || auth.readOnly) return null;
+  const {data:row,error}=await supabaseAdmin.from("payment_requests")
+    .select("id,location_id,payment_process_role_ids,status,approval_status,current_approver_user_id,current_approver_role_ids")
+    .eq("company_id",co).eq("id",requestId).single();
+  if(error || !row || !auth.permissions.payment_process.canEdit) return null;
+  const isHistory=row.status==="processed" || row.approval_status==="PROCESSED";
+  if(!isHistory && !canProcessPayment(auth,row,isCompanyOwner(auth))) return null;
+  if(isHistory && (!auth.hasAllLocationAccess && !auth.locationScopeIds.includes(row.location_id) ||
+    !isCompanyOwner(auth) && !row.payment_process_role_ids?.some((id:string)=>auth.effectiveRoleIds.includes(id)))) return null;
+  const result=await supabaseAdmin.rpc("fin_absence_detail",{co,req:requestId});
+  return result.error ? null : result.data;
 }
