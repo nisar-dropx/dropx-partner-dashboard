@@ -57,10 +57,11 @@ off it needs `cutover`, which refuses while the worker at the portal's `worker_u
 ## Setup
 
 1. Migration applied (`20261202120000`). State starts as `external`, mode `dry-run`.
-2. Vercel env (Production): `RENDER_API_KEY`, `RENDER_API_KEY_2` (lower-case names also work),
+2. Vercel env on the **dropx-ops-pulse** project (Production), because `/api/cron/render-failover`
+   runs only on OpsPulse: `RENDER_API_KEY`, `RENDER_API_KEY_2` (lower-case names also work),
    `RENDER_FAILOVER_MODE=live`. Without those keys the cron logs `API key not configured` and never
    switches. `CRON_SECRET` already exists. A database `mode live` override is not enough if the
-   environment keys are missing.
+   environment keys are missing. Keys on `dropx-partner-dashboard` alone do not run this cron.
 3. Standby services on B: `pnpm render-failover provision --yes --bot-repo monorepo`. Without
    `--bot-repo`, the bot is built from `DROPX-LOGISTICS/Report-bot-worker` like A, which needs account B's
    Render GitHub app to be granted that repository. With `monorepo` the standby bot builds from
