@@ -48,8 +48,9 @@ export async function highValueOutputs(codes:string[],day:string,slot:string,reg
   const title=`${code} · High-value scan review · ${new Date(day+'T12:00:00+05:30').toLocaleDateString('en-IN',{day:'numeric',month:'short',timeZone:'Asia/Kolkata'})} · ${slot} IST`;
   const clock=(at:string)=>new Date(/[zZ]$|[+-]\d\d:?\d\d$/.test(at)?at:at.replace(' ','T')+'+05:30').toLocaleString('en-IN',{timeZone:'Asia/Kolkata',day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'});
   // Whole shipment blocks stay together. Each page has its own copyable TIDs and values.
-  for(let offset=0;offset<list.length;offset+=4){
-   const page=list.slice(offset,offset+4),values=page.flatMap(r=>{
+  const pageSize=6;
+  for(let offset=0;offset<list.length;offset+=pageSize){
+   const page=list.slice(offset,offset+pageSize),values=page.flatMap(r=>{
     const events=highValueHistoryRows(r.history);
     return [[r.trackingId,highValueMoney(r.shipmentValue!),highValuePayment(r.paymentMethod),highValueScanLabel(r.state)],
      ['Review','',r.kind==='repeated_scans'?'Repeated dispatch / attempt':'Held without dispatch / attempt','Unresolved'],
@@ -57,11 +58,14 @@ export async function highValueOutputs(codes:string[],day:string,slot:string,reg
      ...(r.firstAt?[['Inducted',clock(r.firstAt),'','']]:[]),
      ...events.map(h=>['Scan',h.time?clock(h.time):'—',highValueScanLabel(h.state),h.reasonCode?.replaceAll('_',' ').slice(0,28)||''])];
    });
-   const caption=[highValueExceptionCaption(code,page.length,page.reduce((n,r)=>n+r.shipmentValue!,0),slot>=(context.escalationTime||'23:00')),
-    'Tracking IDs:',
+   const notify=offset===0?mentions:[];
+   const caption=[offset===0
+      ? highValueExceptionCaption(code,list.length,list.reduce((n,r)=>n+r.shipmentValue!,0),slot>=(context.escalationTime||'23:00'))
+      : `*${code} · High-value scan details · page ${offset/pageSize+1} of ${Math.ceil(list.length/pageSize)}*`,
+    list.length>pageSize && offset===0 ? `Tracking IDs · page 1 of ${Math.ceil(list.length/pageSize)}` : 'Tracking IDs:',
     ...page.map(r=>`${r.trackingId} · ${highValueMoney(r.shipmentValue!)} · ${r.kind==='repeated_scans'?'Repeated dispatch / attempt; unresolved':'Held without dispatch / attempt'}`),
-    mentions.map(n=>'@'+n).join(' ')].filter(Boolean).join('\n');
-   outputs.push({key:`high_value_${code}_${offset/4+1}`,liveAsOf:asOf,body:{image_base64:await reportPngBase64(await tableReportSvg(title,['Tracking ID','Shipment value ₹','Payment / scan','Current status / reason'],values,[],()=>null,0,true)),mime:'image/png',caption,mentions:mentions.map(n=>n+'@s.whatsapp.net')}});
+    notify.map(n=>'@'+n).join(' ')].filter(Boolean).join('\n');
+   outputs.push({key:`high_value_${code}_${offset/pageSize+1}`,liveAsOf:asOf,body:{image_base64:await reportPngBase64(await tableReportSvg(title,['Tracking ID','Shipment value ₹','Payment / scan','Current status / reason'],values,[],()=>null,0,true)),mime:'image/png',caption,mentions:notify.map(n=>n+'@s.whatsapp.net')}});
   }
  }
  return {outputs,rows,asOf};

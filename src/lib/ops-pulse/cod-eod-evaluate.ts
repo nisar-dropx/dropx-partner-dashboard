@@ -1,10 +1,10 @@
-import { normalizeDriverId, normalizeDriverKey, round } from "./cod-eod-core.ts";
+import { istMinutes, normalizeDriverId, normalizeDriverKey, parseHhMm, round } from "./cod-eod-core.ts";
 import { incompleteEntryAlert, opsPulseStatusForDriver, type OpsPulseEntryRow } from "./cod-eod-incomplete.ts";
 import { missingFromSccDrivers, missingSccAlert, sccStatusForAssociate, type MissingSccCandidate } from "./cod-eod-missing-scc.ts";
 import { resolveRouteCompletedAt, routeGraceEndsAt } from "./cod-eod-route-clock.ts";
 import { regionForStation } from "./station-board-regions.ts";
 import { rtsPendingAlert, rtsStationCompletion } from "./cod-eod-rts.ts";
-import { eodCertificateReady, type DenominationCounts } from "./cod-eod-certificate.ts";
+import { COD_EOD_CERTIFICATE_CUTOFF_MINUTES, eodCertificateReady, type DenominationCounts } from "./cod-eod-certificate.ts";
 import {
   depositSummaryStageAlert,
   driverValidationStageAlert,
@@ -198,7 +198,7 @@ export function evaluateStationEod(params: {
   });
 
   // Once the station cash sheet is submitted, move nags to stage alerts (driver → deposit).
-  const incompleteDue = cashSubmittedClock != null
+  const openEntries = params.dayClosureFinalSubmitted || cashSubmittedClock != null
     ? []
     : drivers.filter((d) => d.incomplete.due);
   const missingCandidates = missingFromSccDrivers(params.expectedByDriver);
@@ -211,7 +211,7 @@ export function evaluateStationEod(params: {
   for (const stored of params.storedDrivers) {
     if (stored.missingSccAlertedAt != null) alreadyAlerted.add(normalizeDriverKey(stored.driverId));
   }
-  const missing = missingSccAlert({ candidates: missingCandidates, alreadyAlertedIds: alreadyAlerted });
+  const freshMissing = missingSccAlert({ candidates: missingCandidates, alreadyAlertedIds: alreadyAlerted });
 
   const driverValidationAlert = driverValidationStageAlert({
     cashSubmittedAt: cashSubmittedClock,
@@ -231,14 +231,9 @@ export function evaluateStationEod(params: {
   });
 
   const rtsCompletion = rtsStationCompletion({ rtsVersion: params.rtsVersion, rows: params.rtsRows });
-  const dueMinutes = params.driverReconDueTime;
-  const reconDueReached = (() => {
-    const match = String(dueMinutes ?? "").trim().match(/^([01]\d|2[0-3]):([0-5]\d)/);
-    if (!match) return false;
-    const need = Number(match[1]) * 60 + Number(match[2]);
-    const ist = new Date(nowMs + 330 * 60000);
-    return ist.getUTCHours() * 60 + ist.getUTCMinutes() >= need;
-  })();
+  const deadline = parseHhMm(params.driverReconDueTime);
+  const minutes = istMinutes(params.now);
+  const reconDueReached = deadline != null && minutes >= deadline;
   const rtsAlert = rtsPendingAlert({
     completion: rtsCompletion,
     reconDueReached,
@@ -255,10 +250,36 @@ export function evaluateStationEod(params: {
     rtsComplete: rtsCompletion.available ? rtsCompletion.complete : null,
   });
 
+  // A route finishing or a new SCC mismatch can otherwise generate another
+  // room-wide alert every 15 minutes, even when each DA is alerted only once.
+  // Batch by station and topic, using only acknowledged timestamps. Rebuild
+  // from live evidence each tick so corrections disappear before delivery.
+  const recent = (field: "missingSccAlertedAt" | "lastIncompleteAlertAt") =>
+    params.storedDrivers.some(row => {
+      const at = row[field];
+      return at != null && at <= nowMs && nowMs - at < 60 * 60_000;
+    });
+  const closing = (deadline != null && minutes >= deadline - 30)
+    || minutes >= COD_EOD_CERTIFICATE_CUTOFF_MINUTES;
+  const firstMissing = !params.storedDrivers.some(row => row.missingSccAlertedAt != null);
+  const urgentMissing = freshMissing.due && (firstMissing || closing);
+  const otherAction = driverValidationAlert.due || depositSummaryAlert.due
+    || rtsAlert.due || certificate.due;
+  const sendBatch = closing || otherAction || urgentMissing
+    || (freshMissing.due && !recent("missingSccAlertedAt"))
+    || (openEntries.length > 0 && !recent("lastIncompleteAlertAt"));
+  // Include any other newly due rows on the same card. Never acknowledge
+  // withheld rows, and never override the per-DA two-hour follow-up rule.
+  const incompleteDue = sendBatch ? openEntries : [];
+  const missing = !sendBatch && freshMissing.due
+    ? { due: false as const, reason: "Waiting for the next station cash summary.", rows: [] }
+    : freshMissing;
+
   return {
     drivers,
     incompleteDue,
     missing,
+    urgentMissing,
     stages: {
       cashSubmittedAt: cashSubmittedClock,
       driverCleared,
