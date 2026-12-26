@@ -1,5 +1,5 @@
 import "server-only";
-import { deliverRoomReminder, RoomBusy } from "@/lib/report-bot/lm-room-spacing";
+import { deliverRoomReminder, isWarRoom, recordPriorityPost, RoomBusy } from "@/lib/report-bot/lm-room-spacing";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { reportBotDb, loadReportBotSettings } from "@/lib/report-bot/settings";
 import { workerRequest, WorkerError } from "@/lib/report-bot/worker-client";
@@ -40,6 +40,7 @@ type StationGroup = {
   companyId: string;
   waGroupId: string;
   groupId: string;
+  liveRoom: boolean;
   driverReconDueTime: string | null;
 };
 
@@ -55,7 +56,7 @@ async function loadWarRoomStations() {
 
   const { data: groups, error: groupsErr } = await botDb
     .from("report_bot_groups")
-    .select("id,wa_group_id,group_name,location_id")
+    .select("id,wa_group_id,group_name,location_id,company_id,mode,bot_in_group")
     .eq("workspace", "last_mile")
     .eq("is_enabled", true)
     .not("location_id", "is", null);
@@ -82,10 +83,9 @@ async function loadWarRoomStations() {
 
   const stations: StationGroup[] = [];
   for (const station of stationRows) {
-    const matches = groups.filter((g) => g.location_id === station.id && g.wa_group_id);
-    const group = matches.find((g) => /war\s*room/i.test(String(g.group_name || "")))
-      ?? matches.find((g) => !/\btest\b/i.test(String(g.group_name || "")))
-      ?? matches[0];
+    const matches = groups.filter((g) => g.location_id === station.id && g.company_id === station.company_id && g.wa_group_id);
+    const liveRoom = matches.find(g => isWarRoom(g.group_name) && g.mode === "live" && g.bot_in_group);
+    const group = liveRoom ?? matches[0];
     if (!group) continue;
     stations.push({
       locationId: station.id as string,
@@ -94,6 +94,7 @@ async function loadWarRoomStations() {
       companyId: station.company_id as string,
       waGroupId: group.wa_group_id as string,
       groupId: group.id as string,
+      liveRoom: Boolean(liveRoom),
       driverReconDueTime: dueByLocation.get(station.id as string) ?? "21:00",
     });
   }
@@ -178,6 +179,7 @@ async function sendWhatsApp(params: {
   text?: string;
 }) {
   const settings = await loadReportBotSettings(params.companyId);
+  if (params.to !== COD_EOD_TESTING_GROUP_JID && settings.mode !== "live") throw new Error("Report Bot is paused");
   const receipt = await workerRequest<{id:string|null}>(settings, "/send", {
     method: "POST",
     body: {
@@ -443,6 +445,22 @@ export async function runCodEodReconciliation(params: {
         continue;
       }
 
+      const saveUnsentStatus = () => upsertState({
+        company_id: station.companyId, location_id: station.locationId,
+        station_code: station.stationCode, business_date: businessDate,
+        driver_id: COD_EOD_STATION_DRIVER_ID, driver_name: station.stationCode,
+        expected_amount: round(Number(recon.expectedCash?.totalReceived) || 0),
+        ...stationStageFields(),
+        rts_pending_count: evaluation.rtsCompletion.pendingCount,
+        rts_complete: evaluation.rtsCompletion.available ? evaluation.rtsCompletion.complete : null,
+        last_evaluated_at: stamp, updated_at: stamp,
+      });
+      // Keep the station KPIs current without falling back to an unrelated chat.
+      if (!station.liveRoom && target !== COD_EOD_TESTING_GROUP_JID) {
+        await saveUnsentStatus();
+        summary.skipped++;
+        continue;
+      }
       const needsSend = Boolean(
         evaluation.incompleteDue.length
         || (evaluation.missing.due && evaluation.missing.rows.length)
@@ -536,29 +554,22 @@ export async function runCodEodReconciliation(params: {
             mentions: mentionJids, ...body,
           });
         };
-        // Missing cash ownership and the once-only certificate must reach the TL
-        // even at the last check of the day. Include other due items in that post.
-        const urgent = evaluation.missing.due || evaluation.certificate.due;
-        if (target === COD_EOD_TESTING_GROUP_JID || urgent) await post();
-        else {
+        const room = {
+          company:station.companyId, location:station.locationId,
+          group:station.groupId, day:businessDate,
+        };
+        if (target === COD_EOD_TESTING_GROUP_JID) await post();
+        else if (evaluation.urgentMissing || evaluation.certificate.due) {
+          await post();
+          await recordPriorityPost(reportBotDb(), room, "closing");
+        } else {
           try {
-            await deliverRoomReminder(reportBotDb(), {
-              company:station.companyId, location:station.locationId,
-              group:station.groupId, day:businessDate,
-            }, "closing", post);
+            await deliverRoomReminder(reportBotDb(), room, "closing", post);
           } catch(error) {
             if (!(error instanceof RoomBusy)) throw error;
             summary.skipped++;
             if(params.debugMode) summary.debug.push({station:station.stationCode, deferred:error.message});
-            // Keep operational KPIs current without marking any reminder sent.
-            await upsertState({
-              company_id:station.companyId,location_id:station.locationId,station_code:station.stationCode,
-              business_date:businessDate,driver_id:COD_EOD_STATION_DRIVER_ID,driver_name:station.stationCode,
-              expected_amount:round(Number(recon.expectedCash?.totalReceived)||0),...stationStageFields(),
-              rts_pending_count:evaluation.rtsCompletion.pendingCount,
-              rts_complete:evaluation.rtsCompletion.available?evaluation.rtsCompletion.complete:null,
-              last_evaluated_at:stamp,updated_at:stamp,
-            });
+            await saveUnsentStatus();
             continue;
           }
         }

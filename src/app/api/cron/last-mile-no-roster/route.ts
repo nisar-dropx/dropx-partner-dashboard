@@ -1,3 +1,5 @@
+import { isWarRoom, recordPriorityPost } from "@/lib/report-bot/lm-room-spacing";
+import { isEddCronHost } from "@/lib/ops-pulse/edd-cron-scope";
 import { NextResponse } from "next/server";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { reportBotDb, loadReportBotSettings } from "@/lib/report-bot/settings";
@@ -19,6 +21,7 @@ function nowInIst() {
 }
 
 export async function GET(request: Request) {
+  if (!isEddCronHost(new URL(request.url).hostname)) return NextResponse.json({ skipped: "Last Mile alerts run on OpsPulse only" });
   const secret = process.env.CRON_SECRET?.trim();
   if (secret && request.headers.get("authorization") !== `Bearer ${secret}`)
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
@@ -54,6 +57,8 @@ export async function GET(request: Request) {
     .select("id,wa_group_id,group_name,location_id")
     .eq("workspace", "last_mile")
     .eq("is_enabled", true)
+    .eq("mode", "live")
+    .eq("bot_in_group", true)
     .not("location_id", "is", null);
   if (groupsErr) return NextResponse.json({ error: groupsErr.message }, { status: 500 });
   if (!groups?.length) return NextResponse.json({ ok: true, sent: 0, reason: "no last_mile groups" });
@@ -81,7 +86,7 @@ export async function GET(request: Request) {
 
   const groupByLocation = new Map(
     groups
-      .filter((g) => stationRows.some((s) => s.id === g.location_id) && g.wa_group_id)
+      .filter((g) => stationRows.some((s) => s.id === g.location_id && s.company_id === companyId) && g.wa_group_id && isWarRoom(g.group_name))
       .map((g) => {
         const st = stationById.get(g.location_id as string);
         const tlEmail = (st?.station_manager_email as string | null) ?? null;
@@ -90,7 +95,7 @@ export async function GET(request: Request) {
           ? `${tlProfile.mobile_country_code}${tlProfile.mobile}@s.whatsapp.net`
           : null;
         return [g.location_id as string, {
-          waGroupId: g.wa_group_id as string,
+          groupId: g.id as string, waGroupId: g.wa_group_id as string,
           groupName: (g.group_name as string | null) ?? g.location_id as string,
           tlJid,
         }];
@@ -248,6 +253,7 @@ export async function GET(request: Request) {
 
   // --- 8. Send alerts ---
   const settings = await loadReportBotSettings(companyId);
+  if (!testMode && settings.mode !== "live") return NextResponse.json({ skipped: "Report Bot is paused" });
   let sent = 0;
   const results: string[] = [];
   const sendTasks: Promise<void>[] = [];
@@ -291,7 +297,11 @@ export async function GET(request: Request) {
           ...(mentionJids.length ? { mentions: mentionJids } : {}),
         },
       })
-        .then(() => {
+        .then(async receipt => {
+          if (!receipt?.id) throw new Error("No staffing alert receipt");
+          if (!testMode) await recordPriorityPost(botDb, {
+            company:companyId, location:locationId, group:group.groupId, day:today,
+          }, "staffing");
           sent++;
           results.push(`${label}: ${noRoster.length} no-roster, ${unapproved.length} unapproved — sent`);
         })

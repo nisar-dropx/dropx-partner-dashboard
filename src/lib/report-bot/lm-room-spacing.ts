@@ -15,6 +15,26 @@ export class RoomBusy extends Error {
   }
 }
 
+// Priority messages never wait for a routine slot. Use a separate marker
+// so they cannot overwrite a lease held by another sender. A failure to
+// record the marker must never cause a confirmed message to be re-sent.
+export async function recordPriorityPost(
+  db:ReturnType<typeof reportBotDb>, room:Room, category:string, clock:()=>number=Date.now,
+) {
+  try {
+    const now=clock();
+    const result=await db.from("report_bot_cod_route_cache").upsert({
+      company_id:room.company,location_id:room.location,business_date:room.day,
+      cache_key:"lm-priority:"+room.group,
+      payload:{category,sentAt:new Date(now).toISOString()},
+      expires_at:new Date(now+ROOM_GAP).toISOString(),
+    },{onConflict:"company_id,location_id,business_date,cache_key"});
+    if(result.error)throw result.error;
+  } catch {
+    console.warn("Could not record Last Mile priority message spacing",category);
+  }
+}
+
 // Use the existing private, expiring cache. All sources in a shared room use
 // the destination's mapping, never the individual report's source station.
 // No message body, contact or cash data is stored. A conditional update or
@@ -29,7 +49,8 @@ export async function deliverRoomReminder(
   const key={...scope,business_date:room.day};
   const iso=(ms:number)=>new Date(ms).toISOString();
   // The previous day's last reminder may still be inside the rolling window.
-  const active=await table().select("expires_at").match(scope)
+  const active=await table().select("expires_at").match({company_id:room.company,location_id:room.location})
+    .in("cache_key",[scope.cache_key,"lm-priority:"+room.group])
     .in("business_date",[room.day,iso(Date.parse(room.day)-86400000).slice(0,10)])
     .gt("expires_at",iso(now)).order("expires_at",{ascending:false}).limit(1).maybeSingle();
   if(active.error)throw new Error(active.error.message);

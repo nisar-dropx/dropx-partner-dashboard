@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {deliverRoomReminder, isWarRoom, ROOM_GAP, RoomBusy} from './lm-room-spacing.ts';
+import {recordPriorityPost, deliverRoomReminder, isWarRoom, ROOM_GAP, RoomBusy} from './lm-room-spacing.ts';
 import {dispatchSlotDue} from './lm-dispatch-window.ts';
 
 const room={company:'DropX',location:'mapped-station',group:'shared',day:'2026-12-25'};
@@ -19,7 +19,7 @@ function fixture(){
      lte(k,v){checks.push(row=>row[k]<=v);return this},
      eq(k,v){assert.equal(k,'payload->>token');checks.push(row=>row.payload.token===v);return this},
      update(values){write=values;return this},
-     upsert(row,options){assert.equal(options.ignoreDuplicates,true);create=row;return this},
+     upsert(row,options){if(!options.ignoreDuplicates){rows.set(key(row),row);return {error:null}}assert.equal(options.ignoreDuplicates,true);create=row;return this},
      async maybeSingle(){
        if(create){
          if(rows.has(key(create)))return {data:null};
@@ -33,7 +33,7 @@ function fixture(){
    }
  }};
  const run=(category,r=room,post=async()=>{sent.push(category)})=>deliverRoomReminder(db,r,category,post,()=>now);
- return {run,sent,rows,tick:ms=>now+=ms};
+ return {run,sent,rows,priority:()=>recordPriorityPost(db,room,'closing',()=>now),tick:ms=>now+=ms};
 }
 test('one group-wide winner across jobs on both new and expired rows',async()=>{
  const f=fixture();
@@ -75,4 +75,16 @@ test('only LM War Room EDD gets extra recovery time and never overlaps next slot
  assert.equal(dispatchSlotDue(room.day,'16:00',['16:00'],'edd',at,true),true);
  assert.equal(dispatchSlotDue(room.day,'16:00',['16:00'],'edd',at,false),false);
  assert.equal(dispatchSlotDue(room.day,'16:00',['16:00','16:30'],'edd',at,true),false);
+});
+
+test('urgent posts extend quiet time without overwriting another lease or delaying another urgent alert',async()=>{
+ const f=fixture();
+ await f.run('edd');
+ f.tick(20*60000);await f.priority();
+ f.tick(5*60000);await f.priority();
+ assert.equal(f.rows.size,2);
+ f.tick(10*60000);await assert.rejects(f.run('bank'),RoomBusy);
+ await f.run('bank',{...room,group:'other'});
+ f.tick(20*60000);await f.run('bank');
+ assert.deepEqual(f.sent,['edd','bank','bank']);
 });

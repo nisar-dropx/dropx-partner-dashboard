@@ -1,4 +1,4 @@
-import { deliverRoomReminder, isWarRoom, RoomBusy, type Room } from "./lm-room-spacing";
+import { deliverRoomReminder, isWarRoom, recordPriorityPost, RoomBusy, type Room } from "./lm-room-spacing";
 import {ageingBucketLabel,ageingReportTable,ageingReportCellStyle} from './lm-ageing-report';
 import {dsrColumns,dsrGrandTotal,dsrReportRow,dsrReportNote} from './lm-dsr-summary';
 import {deliverDispatchOutputs} from './lm-dispatch-delivery';
@@ -376,7 +376,10 @@ async function sendOutput(settings:ReportBotSettings,runId:string,groupId:string
   };
   try {
     if(room && !output.urgent)await deliverRoomReminder(db,room,category,post);
-    else await post();
+    else {
+      await post();
+      if(room)await recordPriorityPost(db,room,category);
+    }
   } catch (error) {
     if(error instanceof RoomBusy) {
       const deferred=await db.from("report_bot_lm_dispatch_run_outputs").update({status:"deferred",detail:error.message,updated_at:new Date().toISOString()}).eq("id",row.id).neq("status","sent");
@@ -398,7 +401,7 @@ export async function dispatchLastMile(settings: ReportBotSettings, deadline: nu
   // Prewarm each distinct regional source once; schedules stay in configuration.
   const warming=activeRoutes.filter(route=>["dsr","creturn","high_value","edd"].includes(route.report)&&route.times.some(slot=>dispatchSlotUpcoming(day,slot,+now)));
   const regions=new Map<string,Route>();
-  for(const route of warming)regions.set(JSON.stringify([route.scope_type,route.source_location_ids,route.source_region_codes,route.source_model_codes]),route);
+  for(const route of warming)regions.set(JSON.stringify([route.scope_type,route.source_location_ids?.length?route.source_location_ids:route.location_id,route.source_region_codes,route.source_model_codes]),route);
   await Promise.allSettled([...regions.values()].map(async route=>{
     const sources=await routeSources(route,company);
     await queueLoadFlashStations(sources.map(s=>s.station_code),1);
@@ -415,9 +418,16 @@ export async function dispatchLastMile(settings: ReportBotSettings, deadline: nu
   const sleeping=new Set((existing.data??[]).filter(row=>
     ["sent","skipped"].includes(row.status)||Date.parse(row.lease_until||"")>+now
   ).map(row=>row.route_id+":"+row.slot));
+  if(existing.error)throw new Error(existing.error.message);
   const jobs=candidates.filter(({route,slot})=>!sleeping.has(route.id+":"+slot));
   const priority=(route:Route)=>route.report==="edd"?0:route.cod_workflow?2:1;
-  jobs.sort((a,b)=>priority(a.route)-priority(b.route));
+  // Rotate high-value work on retry so a busy station cannot always
+  // consume the shared lookup budget before smaller stations are checked.
+  const high=jobs.filter(job=>job.route.report==="high_value").sort((a,b)=>a.route.id.localeCompare(b.route.id));
+  const offset=high.length ? Math.floor(+now/60000)%high.length : 0;
+  const order=new Map([...high.slice(offset),...high.slice(0,offset)].map((job,i)=>[job,i]));
+  jobs.sort((a,b)=>priority(a.route)-priority(b.route)
+    || (order.get(a)??-1)-(order.get(b)??-1));
   let claimed=0;
   const codRuntime=new CodRuntime(deadline);
   async function next() {
@@ -482,7 +492,7 @@ export async function dispatchLastMile(settings: ReportBotSettings, deadline: nu
               const escalation=slot>=(route.high_value_escalation_time||'23:00')?await resolveHighValueEscalationNumbers(company,[source],day,route.high_value_escalation_roles||['HLM','SLPM']):[];
               const mentions=[...new Set([...initial,...escalation])];
               const high=await highValueOutputs([source.station_code],day,slot,Boolean(route.high_value_summary)||route.scope_type==='region',route.high_value_threshold||5000,mentions,{company,locations:new Map([[source.station_code,source.id]]),runtime:codRuntime,minimumDays:route.high_value_min_days,escalationTime:route.high_value_escalation_time});
-              outputs.push(...high.outputs);highRows.push(...high.rows.map(r=>[r.stationCode+' · '+r.trackingId,r.shipmentValue!] as [string,number]));
+              outputs.push(...high.outputs.map(output=>({...output,urgent:true})));highRows.push(...high.rows.map(r=>[r.stationCode+' · '+r.trackingId,r.shipmentValue!] as [string,number]));
             }catch(error){sourceFailures.push(`${source.station_code}: ${error instanceof Error?error.message:'High-value evidence unavailable'}`);}
           }
           sentSnapshot={rows:highRows,asOf:new Date().toISOString()};
@@ -566,7 +576,7 @@ export async function dispatchLastMile(settings: ReportBotSettings, deadline: nu
         }
         // Time-sensitive high-value evidence and pickup exceptions retain their
         // existing one-shot receipts. Regional and external routes stay untouched.
-        const room = isWarRoom(current.group.group_name) && route.report!=="high_value"
+        const room = isWarRoom(current.group.group_name)
           ? {company,location:current.group.location_id||current.group_id,group:current.group_id,day}
           : undefined;
         if(room)outputs.sort((a,b)=>Number(!!b.urgent)-Number(!!a.urgent));

@@ -55,14 +55,25 @@ export async function codWorkflowOutputs(company:string,source:{id:string;statio
   sections.push({key:'bank',title:'Bank remittance',columns:['Status','Value'],rows:bankRows,action:'',owner:'tl',tone:'attention'});
  }
  const outputs:Array<{key:string;urgent?:boolean;body:Record<string,unknown>;codAck:CodAck}>=[];
+ const slipUpdates:Array<{key:string;state:CodQuietState}>=[];
+ const slips=report.slips.length&&eligible('slip',{ids:report.slips.map(s=>s.code+(s.returned?':returned':'')),amount:report.slips.reduce((n,s)=>n+s.amount,0)},slipUpdates)?report.slips:[];
+ // One station card, one mention per recipient and one receipt when work
+ // overlaps. A standalone slip still goes to the TL first.
+ if(slips.length && sections.length){
+  sections.push({
+   key:'slip',title:'CMS slip pending',columns:['Reference','Amount','Submitted','Action'],
+   rows:slips.map(s=>[s.code,codMoney(s.amount),codClock(s.at),s.returned?'Re-upload':'Upload']),
+   owner:'tl',tone:'attention',action:'Upload the listed CMS slips in OpsPulse.',
+  });
+  actions.push('TL · Upload the listed CMS slips in OpsPulse.');
+  quietUpdates.push(...slipUpdates);
+ }
  if(sections.length){
   const caption=[`*${title}*`,owner,escalated.size?'*Escalation · clearance required.*':'',...actions,quietUpdates.length?'Clear the pending items to stop further alerts.':'',fyi?`FYI: ${fyi}`:''].filter(Boolean).join('\n');
   if(caption.length>3900)throw new Error('COD caption exceeds compact limit; review section size');
-  outputs.push({key:`cod_${source.id}`,urgent:sections.some(s=>s.key==='pickup'||s.key==='short'),body:{image_base64:await codSectionsPng(title,sections),mime:'image/png',caption,mentions:[...new Set([...bankMentionNumbers(groups),...(sections.some(s=>s.owner==='team')?ssa:[])])].map(n=>n+'@s.whatsapp.net')},codAck:{company,location:source.id,day,quiet:quietUpdates,keys:[...(held.has('pickup')?[]:report.acks),...(held.has('short')?[]:report.shortAcks)]}});
+  outputs.push({key:`cod_${source.id}`,urgent:sections.some(s=>s.key==='pickup'||s.key==='short'),body:{image_base64:await codSectionsPng(title,sections),mime:'image/png',caption,mentions:[...new Set([...bankMentionNumbers(groups),...(sections.some(s=>s.owner==='team')?ssa:[])])].map(n=>n+'@s.whatsapp.net')},codAck:{company,location:source.id,day,quiet:quietUpdates,keys:[...(held.has('pickup')?[]:report.acks),...(held.has('short')?[]:report.shortAcks),...slips.map(s=>'sent:'+s.key)]}});
  }
- const slipUpdates:Array<{key:string;state:CodQuietState}>=[];
- const slips=report.slips.length&&eligible('slip',{ids:report.slips.map(s=>s.code+(s.returned?':returned':'')),amount:report.slips.reduce((n,s)=>n+s.amount,0)},slipUpdates)?report.slips:[];
- if(slips.length){
+ else if(slips.length){
   const escalation=escalated.has('slip');
   const mentions=[...new Set([...groups.tl,...(escalation?[...groups.ct,...managers]:[])])];
   outputs.push({key:`slip_${source.id}`,body:{text:[`${tags(groups.tl)||'Station TL'} · *${source.station_code} · CMS slip pending*`,escalation?'*Escalation · slip still missing.*':'',...slips.map(s=>`${s.code} · ${codMoney(s.amount)} · submitted ${codClock(s.at)} · ${s.returned?'re-upload required':'slip not uploaded'}`),'Upload the CMS slip in OpsPulse now. Updates stop once uploaded.',escalation&&fyi?`FYI: ${fyi}`:''].filter(Boolean).join('\n'),mentions:mentions.map(n=>n+'@s.whatsapp.net')},codAck:{company,location:source.id,day,quiet:slipUpdates,keys:slips.map(s=>'sent:'+s.key)}});

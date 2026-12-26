@@ -214,3 +214,37 @@ test("OD & CG war rooms are paused on 2026-12-10 and auto-resume from 2026-12-11
   // Test mode still allowed
   assert.equal(isOdCgWarRoomPaused({ stationCode: "RPRN", businessDate: "2026-12-10", testMode: true }), false);
 });
+
+const cashCase=(at,changes={})=>evaluateStationEod({
+  associates:[], expectedByDriver:[], entries:[], journeys:[], storedDrivers:[], storedStation:emptyStation,
+  rtsVersion:1, rtsRows:[], denominationRows:[], expectedCashTotal:500,
+  dayClosureFinalSubmitted:false, cashSubmittedAtLive:null, driverCheckStatus:'Pending',
+  depositCheckStatus:'Locked', driverReconDueTime:'21:00', now:new Date(at), ...changes,
+});
+const missingRow=id=>({driverId:id,driverName:id,amount:100,mappedToActiveDriver:false});
+const min=60000;
+test('station SCC bursts batch fresh IDs, drop cleared IDs and never suppress the first warning or closing',()=>{
+ const t=Date.parse('2026-12-26T09:30:00+05:30');
+ const prior={driverId:'a',missingSccAlertedAt:t,lastIncompleteAlertAt:null,routeCompletedAt:null};
+ const sample={storedDrivers:[prior],expectedByDriver:['a','b','c'].map(missingRow)};
+ assert.equal(cashCase(t,{expectedByDriver:[missingRow('a')]}).urgentMissing,true);
+ assert.equal(cashCase(t+15*min,sample).missing.due,false);
+ assert.deepEqual(cashCase(t+45*min,sample).missing.rows,[]);
+ const due=cashCase(t+60*min,{...sample,expectedByDriver:['a','c','d'].map(missingRow)});
+ assert.equal(due.urgentMissing,false);
+ assert.deepEqual(due.missing.rows.map(r=>r.driverId),['c','d']);
+ const close=Date.parse('2026-12-26T20:30:00+05:30');
+ assert.equal(cashCase(close,{...sample,storedDrivers:[{...prior,missingSccAlertedAt:close-15*min}]}).urgentMissing,true);
+});
+test('staggered route closures share a station reminder, respect individual limits and stop at final submission',()=>{
+ const t=routeAt+60*min;
+ const data={
+   associates:['a','b'].map(id=>({providerEmployeeId:id,name:id,expected:100,pendingRecon:100})),
+   journeys:['a','b'].map(id=>({driverId:id,closed:true,lastStopAt:routeAt})),
+   storedDrivers:[{driverId:'a',routeCompletedAt:routeAt,lastIncompleteAlertAt:t,incompleteAlertCount:1,missingSccAlertedAt:null}],
+ };
+ assert.equal(cashCase(t+15*min,data).incompleteDue.length,0);
+ assert.deepEqual(cashCase(t+60*min,data).incompleteDue.map(d=>d.driverId),['b']);
+ assert.equal(cashCase(t+15*min,{...data,expectedByDriver:[missingRow('c')]}).incompleteDue.length,1);
+ assert.equal(cashCase(t+120*min,{...data,dayClosureFinalSubmitted:true}).incompleteDue.length,0);
+});
