@@ -25,7 +25,12 @@ create table user_roles(id uuid,company_id uuid,is_active boolean,product_code t
 create table company_product_memberships(company_id uuid,role_id uuid,user_id uuid,is_active boolean,product_code text,has_all_location_access boolean,location_scope_ids uuid[]);
 create table providers(id uuid,company_id uuid,code text,name text);
 create table employees(company_id uuid,designation_id uuid,bank_account_no text);
-create table contractors(company_id uuid,designation text,bank_account_no text);
+create table contractors(company_id uuid,designation text,bank_account_no text,id uuid,ifsc_code text);
+alter table employees add column id uuid,add column ifsc text;
+alter table workforce add column ifsc_code text;
+
+alter table workforce_payout_payment_items add column location_id_snapshot uuid,add column period_start date,add column period_end date,add column settled_amount numeric,add column reversed_amount numeric,add column reversed_at timestamptz;
+create table hr_pay_advance_requests(company_id uuid,id uuid,worker_id uuid,worker_type text);
 create table payment_requests(id uuid,company_id uuid,location_id uuid,location_code text,request_no text,payment_head_id uuid,
   requested_by uuid,status text,approval_status text,approval_cycle int,work_date date,details jsonb,remarks text,bank_account_no text,
   payment_mode text,payment_reference text,payment_portal text,amount numeric,amount_requested numeric,amount_approved numeric,bank_paid_amount numeric,
@@ -35,7 +40,7 @@ create table payment_requests(id uuid,company_id uuid,location_id uuid,location_
   delivery_performer_name text,delivery_identity_confirmed boolean,supporting_document_path text,email text,payment_process_role_ids uuid[],source_id uuid);
 create table payment_request_answers(id uuid,company_id uuid,payment_request_id uuid);
 create table payment_contacts(company_id uuid,upi_id text,bank_account_no text);
-alter table payment_requests add column requested_for_name text,add column contact_no text;
+alter table payment_requests add column source_type text,add column requested_for_name text,add column contact_no text;
 create table payment_heads(id uuid,company_id uuid,code text);
 create table payment_adhoc_driver_rules(company_id uuid,is_active boolean,sort_order int);
 create function payment_vehicle_service_options(uuid,uuid,date) returns jsonb language sql as 'select null::jsonb';
@@ -55,7 +60,7 @@ insert into company_product_memberships values ('${co}','${actor}','${actor}',tr
 `);
 const sql=fs.readFileSync("supabase/migrations/20261225133500_fin_review_and_da_controls.sql","utf8");
 await db.exec(sql);await db.exec(sql);
-for(const file of ["supabase/migrations/20261226113000_fin_tl_warning_and_batch.sql","supabase/migrations/20261226113100_fin_allow_flagged_destinations.sql"]){
+for(const file of ["supabase/migrations/20261226113000_fin_tl_warning_and_batch.sql","supabase/migrations/20261226113100_fin_allow_flagged_destinations.sql","supabase/migrations/20261226113200_fin_absence_detail.sql"]){
  const migration=fs.readFileSync(file,"utf8");
  await db.exec(migration); await db.exec(migration);
 }
@@ -109,7 +114,7 @@ await assert.rejects(db.exec("update workforce set is_active=true"),/Finance rea
 await assert.rejects(restore(person),/Only assigned Finance/);
 await restore(actor);
 assert.equal(await count(),0);
-await db.exec(`insert into contractors values('${co}','Team Lead','100 200');
+await db.exec(`insert into contractors values('${co}','Team Lead','100 200','${actor}','test');
  insert into payment_requests(id,company_id,location_id,request_no,amount,status,account_holder_name,bank_account_no,ifsc,payment_process_role_ids,requested_by)
  values('${co}','${co}','${station}','TEST',600,'approved','test','1234','test',array['${actor}'::uuid],'${person}')`);
 await db.exec("update payment_requests set beneficiary_account_number='100200'");
@@ -121,6 +126,14 @@ await db.exec(`insert into payment_contacts values('${co}','example@upi','100200
 await db.exec("update payment_requests set beneficiary_account_number=null,payment_mode='upi_payment',payment_reference='Example@UPI'");
 assert.equal((await review()).teamLeadMatch,true);
 assert.equal((await review()).block,null);
+await db.exec(`insert into hr_pay_advance_requests values('${co}','${person}','${actor}','contractor');
+ update payment_requests set payment_mode='account_transfer',bank_account_no='100200',source_type='pay_advance',source_id='${person}'`);
+assert.equal((await review()).teamLeadMatch,false);
+await db.exec("update payment_requests set ifsc='wrong'");
+assert.equal((await review()).teamLeadMatch,true);
+await db.exec(`update payment_requests set source_type=null,ifsc='test',details=jsonb_build_object('adhoc_driver',jsonb_build_object('workforce_id','${person}','work_date',${day}))`);
+assert.equal(await query(`select fin_absence_detail('${co}','${co}')->'info'->>'code' v`),'TEST1');
+await db.exec("update payment_requests set details=null");
 const processRow=()=>db.exec("update payment_requests set status='processing'");
 await assert.rejects(processRow(),/Finance approval required/);
 const approve=id=>db.exec(`select fin_approve('${co}','${id}','${co}',fin_review_state(p,'${id}')->>'token',null) from payment_requests p`);

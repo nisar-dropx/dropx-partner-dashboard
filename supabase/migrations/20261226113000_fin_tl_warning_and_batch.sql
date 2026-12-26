@@ -19,6 +19,18 @@ begin
  if mismatch then alert:='ODCD absence mentioned under High Volume. Verify excess load independently or return for correction.'; end if;
  team_lead:=(p.payment_mode='upi_payment' and fin_tl_upi(p.company_id,p.payment_reference)) or fin_tl_account(p.company_id,acct) or fin_tl_account(p.company_id,p.bank_account_no)
     or fin_tl_account(p.company_id,p.beneficiary_account_no);
+ -- Only suppress warnings on a sourced salary advance to the worker's own verified account.
+ if team_lead and p.source_type='pay_advance' and p.payment_mode='account_transfer' and exists (
+  select 1 from hr_pay_advance_requests a
+  left join employees e on e.company_id=p.company_id and e.id=a.worker_id and a.worker_type='employee'
+  left join contractors c on c.company_id=p.company_id and c.id=a.worker_id and a.worker_type='contractor'
+  left join workforce w on w.company_id=p.company_id and w.id=a.worker_id and a.worker_type='workforce'
+  where a.company_id=p.company_id and a.id=p.source_id and
+   nullif(regexp_replace(upper(coalesce(e.bank_account_no,c.bank_account_no,w.bank_account_no)),'[^A-Z0-9]','','g'),'')=regexp_replace(upper(acct),'[^A-Z0-9]','','g')
+   and nullif(upper(trim(coalesce(e.ifsc,c.ifsc_code,w.ifsc_code))),'')=upper(trim(coalesce(nullif(p.beneficiary_ifsc,''),p.ifsc)))
+   and not exists (select from unnest(array[p.bank_account_no,p.beneficiary_account_no,p.beneficiary_account_number]) n
+      where nullif(trim(n),'') is not null and regexp_replace(upper(n),'[^A-Z0-9]','','g')<>regexp_replace(upper(acct),'[^A-Z0-9]','','g'))
+ ) then team_lead:=false; end if;
  if p.adhoc_reason_key='odcd_absent' and (od_worker is null or
    (p.fin_absent_worker_id is not null and p.fin_absent_worker_id<>od_worker)) then
     reason:='ODCD absence requires the mapped daily van rent and per-packet DA. Check Fleet and return for correction.';
