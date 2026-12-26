@@ -55,6 +55,10 @@ insert into company_product_memberships values ('${co}','${actor}','${actor}',tr
 `);
 const sql=fs.readFileSync("supabase/migrations/20261225133500_fin_review_and_da_controls.sql","utf8");
 await db.exec(sql);await db.exec(sql);
+for(const file of ["supabase/migrations/20261226113000_fin_tl_warning_and_batch.sql","supabase/migrations/20261226113100_fin_allow_flagged_destinations.sql"]){
+ const migration=fs.readFileSync(file,"utf8");
+ await db.exec(migration); await db.exec(migration);
+}
 const query=async s=>(await db.query(s)).rows[0]?.v;
 const day="(now() at time zone 'Asia/Kolkata')::date";
 const due=()=>query(`select fin_da_due('${co}',a) v from workforce_lifecycle_audit('${co}') a`);
@@ -108,10 +112,15 @@ assert.equal(await count(),0);
 await db.exec(`insert into contractors values('${co}','Team Lead','100 200');
  insert into payment_requests(id,company_id,location_id,request_no,amount,status,account_holder_name,bank_account_no,ifsc,payment_process_role_ids,requested_by)
  values('${co}','${co}','${station}','TEST',600,'approved','test','1234','test',array['${actor}'::uuid],'${person}')`);
-await assert.rejects(db.exec("update payment_requests set beneficiary_account_number='100200'"),/Team Lead/);
+await db.exec("update payment_requests set beneficiary_account_number='100200'");
+const review=()=>query("select fin_review_state(p,null) v from payment_requests p");
+assert.equal((await review()).teamLeadMatch,true);
+assert.equal((await review()).block,null);
 await assert.rejects(db.exec("update payment_requests set adhoc_reason_key='high_volume',remarks='ODCD absenteeism'"),/ODCD absent/);
 await db.exec(`insert into payment_contacts values('${co}','example@upi','100200')`);
-await assert.rejects(db.exec("update payment_requests set payment_mode='upi_payment',payment_reference='Example@UPI'"),/Team Lead/);
+await db.exec("update payment_requests set beneficiary_account_number=null,payment_mode='upi_payment',payment_reference='Example@UPI'");
+assert.equal((await review()).teamLeadMatch,true);
+assert.equal((await review()).block,null);
 const processRow=()=>db.exec("update payment_requests set status='processing'");
 await assert.rejects(processRow(),/Finance approval required/);
 const approve=id=>db.exec(`select fin_approve('${co}','${id}','${co}',fin_review_state(p,'${id}')->>'token',null) from payment_requests p`);
@@ -119,6 +128,17 @@ await assert.rejects(approve(person),/independent Finance/);
 await approve(actor);
 await db.exec("update payment_requests set amount=800");
 await assert.rejects(processRow(),/Finance approval required/);
-await approve(actor);await processRow();
+await db.exec(`insert into payment_requests(id,company_id,location_id,request_no,amount,status,account_holder_name,bank_account_no,ifsc,payment_process_role_ids,requested_by)
+ values('${station}','${co}','${station}','SECOND',200,'approved','test','100200','test',array['${actor}'::uuid],'${person}')`);
+const rows=await query(`select jsonb_agg(jsonb_build_object('id',p.id,'token',fin_review_state(p,null)->>'token') order by p.id) v from payment_requests p`);
+const batch=(items,id=actor)=>query(`select fin_approve_selected('${co}','${id}','${JSON.stringify(items)}'::jsonb) v`);
+await assert.rejects(batch(rows,person),/independent Finance/);
+await assert.rejects(batch([rows[0],rows[0]]),/different payments/);
+await assert.rejects(batch([rows[0],{...rows[1],token:'stale'}]),/changed/);
+assert.equal(await query('select count(*)::int v from fin_payment_reviews'),1);
+assert.equal(await batch(rows),2);
+await assert.rejects(batch(rows),/already reviewed/);
+await processRow();
+await assert.rejects(batch(rows),/already processing/);
 console.log("Finance review, protected inactivity, archive, restoration and picker checks passed.");
 await db.close();

@@ -1,0 +1,74 @@
+create or replace function public.fin_review_state(p payment_requests, actor uuid)
+returns jsonb language plpgsql stable set search_path = public as $$
+declare
+ driver jsonb:=p.details->'adhoc_driver'; evidence jsonb; performer jsonb; snapshot_key text; reason text;
+ acct text:=coalesce(nullif(p.beneficiary_account_number,''),nullif(p.beneficiary_account_no,''),p.bank_account_no);
+ reviewer_name text; reviewed timestamptz; team_lead boolean; mismatch boolean; alert text; od_worker uuid;
+begin
+ if p.adhoc_reason_key='odcd_absent' then
+   select o.worker_id into od_worker from fin_odcd_people(p.company_id,p.location_code,p.adhoc_deployment_date) o where o.vehicle_id=p.adhoc_vehicle_id;
+   evidence:=fin_da_evidence(p.company_id,coalesce(p.fin_absent_worker_id,od_worker),p.location_id,p.adhoc_deployment_date);
+ elsif driver->>'workforce_id' is not null then
+   evidence:=fin_da_evidence(p.company_id,(driver->>'workforce_id')::uuid,p.location_id,(driver->>'work_date')::date);
+ end if;
+ if coalesce(p.delivery_performer_workforce_id,p.adhoc_workforce_id) is not null then
+   performer:=fin_da_evidence(p.company_id,coalesce(p.delivery_performer_workforce_id,p.adhoc_workforce_id),
+     p.location_id,coalesce(p.delivery_work_date,p.adhoc_work_date,p.work_date));
+ end if;
+ mismatch:=p.adhoc_reason_key='high_volume' and p.remarks ~* 'o[ .-]?dcd' and p.remarks ~* 'absen|leave|unavail|not available';
+ if mismatch then alert:='ODCD absence mentioned under High Volume. Verify excess load independently or return for correction.'; end if;
+ team_lead:=(p.payment_mode='upi_payment' and fin_tl_upi(p.company_id,p.payment_reference)) or fin_tl_account(p.company_id,acct) or fin_tl_account(p.company_id,p.bank_account_no)
+    or fin_tl_account(p.company_id,p.beneficiary_account_no);
+ if p.adhoc_reason_key='odcd_absent' and (od_worker is null or
+   (p.fin_absent_worker_id is not null and p.fin_absent_worker_id<>od_worker)) then
+    reason:='ODCD absence requires the mapped daily van rent and per-packet DA. Check Fleet and return for correction.';
+ elsif driver->>'reason_key'='dcd_leave' and ((evidence->>'active')::boolean is not true or evidence->>'role' not in ('DA','DCD') or evidence->>'lastDay' is null
+    or (evidence->>'lastDay')::date < (driver->>'work_date')::date-7)
+    then reason:='No eligible DA or DCD deliveries in the preceding 7 days. Return for correction.';
+ elsif mismatch and p.remarks !~* 'volum|high load|excess|overload|extra load' then reason:='Return for the correct ODCD reason or verified volume details.';
+ elsif p.amount is null or p.amount<=0 or (coalesce(p.payment_mode,'account_transfer')='account_transfer'
+   and (nullif(trim(acct),'') is null or nullif(trim(coalesce(nullif(p.beneficiary_ifsc,''),p.ifsc)),'') is null
+   or nullif(trim(coalesce(nullif(p.beneficiary_account_holder,''),p.account_holder_name)),'') is null))
+   or (p.payment_mode='upi_payment' and nullif(trim(p.payment_reference),'') is null)
+   or (p.payment_mode='online_payment' and nullif(trim(p.payment_portal),'') is null)
+   then reason:='Complete payment details first.';
+ end if;
+ snapshot_key:=encode(sha256(convert_to(jsonb_build_array(
+  p.id,p.company_id,p.location_id,p.fin_review_version,p.request_no,p.requested_by,p.payment_head_id,p.work_date,p.approval_cycle,
+  p.amount,p.amount_requested,p.amount_approved,p.bank_paid_amount,p.payment_mode,p.payment_reference,p.payment_portal,
+  p.bank_account_no,p.beneficiary_account_number,p.beneficiary_account_no,p.beneficiary_account_holder,p.account_holder_name,
+  p.ifsc,p.beneficiary_ifsc,p.remarks,p.details,p.adhoc_reason_key,p.adhoc_vehicle_id,od_worker,p.adhoc_deployment_date,p.adhoc_workforce_id,p.delivery_performer_workforce_id,
+  p.delivery_provider_employee_id,p.adhoc_provider_employee_id,p.delivery_shipment_id,p.adhoc_shipment_id,
+  p.delivery_performer_name,p.delivery_identity_confirmed,p.delivery_work_date,p.adhoc_work_date,p.requested_for_name,p.contact_no,p.supporting_document_path,p.email,p.payment_process_role_ids,
+  (select jsonb_agg(to_jsonb(a) order by a.id) from payment_request_answers a where a.payment_request_id=p.id and a.company_id=p.company_id)
+ )::text,'UTF8')),'hex');
+ select u.full_name,r.reviewed_at into reviewer_name,reviewed from fin_payment_reviews r
+ left join profiles u on u.id=r.reviewer where r.company_id=p.company_id and r.request_id=p.id and r.fingerprint=snapshot_key;
+ return jsonb_build_object('id',p.id,'token',snapshot_key,'approved',reviewed is not null and reason is null,
+  'reviewer',reviewer_name,'at',reviewed,'block',reason,'alert',alert,'teamLeadMatch',coalesce(team_lead,false),'evidence',evidence,'performer',performer,
+  'reason',coalesce(driver->>'reason_label',p.adhoc_reason_key),'workDay',coalesce(driver->>'work_date',p.adhoc_work_date::text,p.work_date::text),
+  'provider',coalesce(p.delivery_provider_employee_id,p.adhoc_provider_employee_id),'canApprove',
+   actor is distinct from p.requested_by and fin_reviewer(p.company_id,actor,p.location_id,coalesce(p.payment_process_role_ids,'{}')));
+end $$;
+
+-- Lock in deterministic order and recheck each snapshot using the single-payment policy.
+create or replace function public.fin_approve_selected(co uuid, actor uuid, items jsonb)
+returns int language plpgsql set search_path=public as $$
+declare item jsonb; n int; current_row payment_requests%rowtype;
+begin
+ if jsonb_typeof(items) is distinct from 'array' then raise exception 'Select payments first.'; end if;
+ n:=jsonb_array_length(items);
+ if n not between 1 and 100 or n<>(select count(distinct (value->>'id')::uuid) from jsonb_array_elements(items))
+ then raise exception 'Select 1 to 100 different payments.'; end if;
+ for item in select value from jsonb_array_elements(items) order by (value->>'id')::uuid loop
+   select * into current_row from payment_requests where company_id=co and id=(item->>'id')::uuid for update;
+   if not found or nullif(trim(item->>'token'),'') is null or current_row.status='processing'
+      or upper(coalesce(current_row.approval_status,'')) in ('PROCESSING','PROCESSED','PAID')
+      or coalesce(current_row.bank_paid_amount,0)>0
+   then raise exception 'Selection changed or already processing. Refresh and review.'; end if;
+   perform fin_approve(co,actor,current_row.id,item->>'token',left(item->>'note',500));
+ end loop;
+ return n;
+end $$;
+revoke all on function public.fin_approve_selected(uuid,uuid,jsonb) from public,anon,authenticated;
+grant execute on function public.fin_approve_selected(uuid,uuid,jsonb) to service_role;
