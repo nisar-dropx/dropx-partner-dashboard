@@ -29,7 +29,9 @@ const COLUMN: Record<keyof FailoverState | "lastEval" | "lastEvalAt", string> = 
   endpoints: "endpoints",
   lastError: "last_error",
   lastEval: "last_eval",
-  lastEvalAt: "last_eval_at"
+  lastEvalAt: "last_eval_at",
+  pinProvider: "pin_provider",
+  pinUntil: "pin_until"
 };
 
 function rowToState(row: Record<string, any>): FailoverState {
@@ -45,7 +47,10 @@ function rowToState(row: Record<string, any>): FailoverState {
     lastEvalNight: row.last_eval_night ?? null,
     cooldownUntil: row.cooldown_until ?? null,
     endpoints: (row.endpoints && typeof row.endpoints === "object" ? row.endpoints : {}) as Record<string, string>,
-    lastError: row.last_error ?? null
+    lastError: row.last_error ?? null,
+    lastEvalAt: row.last_eval_at ?? null,
+    pinProvider: row.pin_provider === "A" || row.pin_provider === "B" ? row.pin_provider : null,
+    pinUntil: row.pin_until ?? null
   };
 }
 

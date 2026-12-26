@@ -22,8 +22,9 @@ service in it, queried per service (a bulk query fails with `multiple_regions`).
 
 ## Rules
 
-- Window: the check runs once per night at the first run inside **01:00-03:00 IST**. Nothing is stopped or
-  started outside it, except finishing a switch that is already in progress.
+- Window: the bandwidth check runs once per night at the first run inside **01:00-03:00 IST**. A live
+  account that Render has billing-suspended is an outage: every 5-minute tick switches to the other
+  account immediately, including outside that window. An unfinished switch is always continued.
 - Included bandwidth defaults to 5120 MB (Hobby). Warn at **80%**, hard limit **90%**.
 - Switch when: usage >= hard limit, **or** usage >= warn **and** usage + projected next-day usage >= hard
   limit. The projection is the busiest of the trailing 24 h, 72 h and month-to-date daily rates, times a
@@ -56,8 +57,10 @@ off it needs `cutover`, which refuses while the worker at the portal's `worker_u
 ## Setup
 
 1. Migration applied (`20261202120000`). State starts as `external`, mode `dry-run`.
-2. Vercel env (Production): `render_api_key`, `render_api_key_2` (upper-case names also work),
-   `RENDER_FAILOVER_MODE` = `dry-run` first, `live` when ready. `CRON_SECRET` already exists.
+2. Vercel env (Production): `RENDER_API_KEY`, `RENDER_API_KEY_2` (lower-case names also work),
+   `RENDER_FAILOVER_MODE=live`. Without those keys the cron logs `API key not configured` and never
+   switches. `CRON_SECRET` already exists. A database `mode live` override is not enough if the
+   environment keys are missing.
 3. Standby services on B: `pnpm render-failover provision --yes --bot-repo monorepo`. Without
    `--bot-repo`, the bot is built from `DROPX-LOGISTICS/Report-bot-worker` like A, which needs account B's
    Render GitHub app to be granted that repository. With `monorepo` the standby bot builds from
@@ -79,6 +82,8 @@ pnpm render-failover provision [--yes] [--bot-repo monorepo]
 pnpm render-failover adopt <A|B|external> --yes # record where workers run; touches nothing
 pnpm render-failover cutover --to <A|B> --yes   # manual switch with the same verify/rollback
 pnpm render-failover mode <off|dry-run|live|clear>
+pnpm render-failover pin <A|B> --until YYYY-MM-DD --yes
+pnpm render-failover unpin --yes
 pnpm render-failover unlock                     # clear a stale lock
 ```
 
@@ -91,6 +96,12 @@ To see how a decision looks without waiting for real usage, run `check` with a s
   `suspended[billing]` after the month reset with 0 MB used, and the API refuses to resume them ("only
   services suspended by a user can be resumed"). Until Render lifts it (or the workspace owner resumes
   them in the dashboard), A is "not ready": a month-reset return is `blocked` and B keeps serving.
+  On 26 Dec 2026 A was billing-suspended at 150% bandwidth and B did not start: Vercel Production had
+  no Render API keys, so every night check failed with `API key not configured`. The live account being
+  billing-suspended now triggers an immediate switch, and a repeated cron error is logged again each night.
+- **Pin.** `pin B --until 2027-01-05` holds B through that IST date so a January month-reset cannot
+  send the workers back to a still-suspended A. After the pin expires, month-reset still waits if A
+  cannot start.
 - Free web services sleep after 15 minutes without traffic. The `report-bot` cron pings `worker_url` every
   minute except 20:00-22:59 UTC (01:30-04:30 IST), so the worker may be asleep in that gap on either
   account. Free instance hours (750/month per workspace) are enough for one always-on bot.

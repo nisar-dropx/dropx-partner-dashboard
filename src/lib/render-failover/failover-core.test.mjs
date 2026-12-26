@@ -142,6 +142,19 @@ test("a spare account returns to the primary once the UTC month changes", () => 
   assert.equal(decide(base({ active: "B", switchedUtcMonth: null })).kind, "stay");
 });
 
+test("a pin holds the spare account through month reset until the pin expires", () => {
+  const pinned = decide(base({
+    active: "B", switchedUtcMonth: "2026-11", now: at("2026-12-01T20:00:00Z"),
+    pinProvider: "B", pinUntil: "2026-12-05T18:30:00.000Z"
+  }));
+  assert.deepEqual([pinned.kind, pinned.why], ["stay", "pin_hold"]);
+  const expired = decide(base({
+    active: "B", switchedUtcMonth: "2026-11", now: at("2026-12-06T20:00:00Z"),
+    pinProvider: "B", pinUntil: "2026-12-05T18:30:00.000Z"
+  }));
+  assert.deepEqual([expired.kind, expired.to, expired.reason], ["switch", "A", "month_reset"]);
+});
+
 test("a switch is blocked, with the reason, when the target is not usable", () => {
   const hot = { activeUsage: { usedMb: 4700, includedMb: 5120, projectedNextDayMb: 0 } };
   assert.equal(decide(base({ ...hot, otherReady: { ok: false, reason: "billing" } })).why, "target_not_ready");

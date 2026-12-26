@@ -5,8 +5,11 @@ import { readFileSync } from "node:fs";
 const db = new PGlite();
 await db.exec("create role service_role; create role anon; create role authenticated;");
 const sql = readFileSync("supabase/migrations/20261202120000_render_failover.sql", "utf8");
+const pinSql = readFileSync("supabase/migrations/20261226093000_render_failover_pin.sql", "utf8");
 await db.exec(sql);
 await db.exec(sql);
+await db.exec(pinSql);
+await db.exec(pinSql);
 
 let fails = 0;
 const ok = (name, condition) => { if (!condition) fails++; console.log(condition ? "PASS" : "FAIL", name); };
@@ -22,6 +25,9 @@ await throws("A second state row is refused", "insert into render_failover_state
 await throws("Unknown provider refused", "update render_failover_state set active_provider = 'C'", /check constraint/);
 await throws("Unknown phase refused", "update render_failover_state set phase = 'half'", /check constraint/);
 await throws("Unknown mode override refused", "update render_failover_state set mode_override = 'maybe'", /check constraint/);
+await throws("Unknown pin provider refused", "update render_failover_state set pin_provider = 'C'", /check constraint/);
+await db.exec("update render_failover_state set pin_provider = 'B', pin_until = '2027-01-05T18:30:00Z'");
+ok("Pin columns accept B and a timestamp", (await db.query("select pin_provider from render_failover_state")).rows[0].pin_provider === "B");
 await db.exec("update render_failover_state set active_provider = 'B', mode_override = 'live', phase = 'verifying', switched_utc_month = '2026-12'");
 ok("Valid values accepted", (await db.query("select active_provider from render_failover_state")).rows[0].active_provider === "B");
 

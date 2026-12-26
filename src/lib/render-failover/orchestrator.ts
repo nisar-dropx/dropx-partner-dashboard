@@ -105,6 +105,34 @@ export async function checkReady(deps: OrchestratorDeps, account: AccountId): Pr
   }
 }
 
+/**
+ * Render can billing-suspend the live account at any hour. Waiting for the 01:00 IST
+ * bandwidth check would leave WhatsApp down. This runs on every tick.
+ */
+async function maybeEmergencySwitch(deps: OrchestratorDeps, state: FailoverState, mode: FailoverMode): Promise<TickResult | null> {
+  if (state.activeProvider !== "A" && state.activeProvider !== "B") return null;
+  const active = state.activeProvider;
+  const activeReady = await checkReady(deps, active);
+  if (activeReady.ok) return null;
+  if (!/suspended by/i.test(activeReady.reason || "")) return null;
+
+  const other = otherAccount(active);
+  const otherReady = await checkReady(deps, other);
+  const now = deps.now();
+  if (!otherReady.ok) {
+    const detail = { from: active, to: other, reason: "source_unavailable", why: "target_not_ready", detail: otherReady.reason, source: activeReady.reason };
+    await event(deps, "switch_blocked", "error", detail);
+    await commit(deps, state, { lastError: `Account ${active} is down and account ${other} cannot start: ${otherReady.reason}` });
+    return { status: "blocked", decision: detail };
+  }
+  if (mode !== "live") {
+    await event(deps, "dry_run_would_switch", "warn", { from: active, to: other, reason: "source_unavailable", source: activeReady.reason });
+    return { status: "dry_run_would_switch", decision: { kind: "switch", to: other, reason: "source_unavailable" } };
+  }
+  const next = await startTransition(deps, state, other, "source_unavailable", { source: activeReady.reason, at: now.toISOString() });
+  return { ...(await advance(deps, next)), decision: { kind: "switch", to: other, reason: "source_unavailable" } };
+}
+
 const event = (deps: OrchestratorDeps, kind: string, level: "info" | "warn" | "error", detail: Record<string, unknown> = {}) =>
   deps.store.event(kind, level, detail);
 
@@ -454,7 +482,9 @@ async function evaluate(deps: OrchestratorDeps, state: FailoverState, mode: Fail
     cooldownUntil: state.cooldownUntil,
     activeUsage: activeMeasure.usage,
     otherUsage: otherMeasure.ok ? otherMeasure.usage : null,
-    otherReady: await checkReady(deps, other)
+    otherReady: await checkReady(deps, other),
+    pinProvider: state.pinProvider,
+    pinUntil: state.pinUntil
   });
 
   const patch = { lastEvalNight: consumeNight ? night : state.lastEvalNight, lastError: null, switchedUtcMonth, lastEval: { ...evalBase, decision }, lastEvalAt: now.toISOString() };
@@ -506,6 +536,10 @@ export async function runTick(deps: OrchestratorDeps, options: TickOptions = {})
       return await advance(deps, state);
     }
 
+    // A billing-suspended live account is an outage, not a night-time bandwidth decision.
+    const emergency = await maybeEmergencySwitch(deps, state, mode);
+    if (emergency) return emergency;
+
     const night = istDateKey(now);
     if (!options.ignoreWindow) {
       if (!inIstWindow(now, deps.cfg.windowStartHourIst, deps.cfg.windowEndHourIst)) return { status: "outside_window" };
@@ -517,9 +551,17 @@ export async function runTick(deps: OrchestratorDeps, options: TickOptions = {})
     if (error instanceof LockLostError) return { status: "lock_lost" };
     const text = message(error);
     try {
-      if (state && state.lastError !== text) {
-        await deps.store.save({ lastError: text });
-        await event(deps, "tick_error", "error", { message: text });
+      if (state) {
+        const night = istDateKey(deps.now());
+        const sameError = state.lastError === text;
+        const lastErrorNight = state.lastEvalAt ? istDateKey(new Date(state.lastEvalAt)) : null;
+        if (!sameError) await deps.store.save({ lastError: text });
+        // A repeated night failure used to go silent after the first log, which hid an 18-day outage.
+        // Log again on the next IST night, but never consume lastEvalNight: a later successful check must still run.
+        if (!sameError || lastErrorNight !== night) {
+          await event(deps, "tick_error", "error", { message: text, night });
+          await deps.store.save({ lastError: text, lastEvalAt: deps.now().toISOString() });
+        }
       }
     } catch { /* the original error is what matters */ }
     return { status: "error", message: text };

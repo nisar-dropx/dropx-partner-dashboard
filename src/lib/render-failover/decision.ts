@@ -15,10 +15,12 @@ export type DecisionInput = {
   /** Null when the other account's usage could not be read. */
   otherUsage: UsageSnapshot | null;
   otherReady: { ok: boolean; reason?: string };
+  pinProvider?: AccountId | null;
+  pinUntil?: string | null;
 };
 
 export type Decision =
-  | { kind: "stay"; why: "below_warn" | "projection_ok"; headroomMb: number }
+  | { kind: "stay"; why: "below_warn" | "projection_ok" | "pin_hold"; headroomMb: number }
   | { kind: "switch"; to: AccountId; reason: SwitchReason; headroomMb: number }
   | { kind: "blocked"; to: AccountId; reason: SwitchReason; why: BlockedWhy; detail: string; headroomMb: number };
 
@@ -48,6 +50,14 @@ export function decide(input: DecisionInput): Decision {
   }
   if (!reason) {
     return { kind: "stay", why: activeUsage.usedMb < warnMb ? "below_warn" : "projection_ok", headroomMb };
+  }
+  if (
+    reason === "month_reset"
+    && input.pinProvider === active
+    && input.pinUntil
+    && Date.parse(input.pinUntil) > now.getTime()
+  ) {
+    return { kind: "stay", why: "pin_hold", headroomMb };
   }
 
   const blocked = (why: BlockedWhy, detail: string): Decision => ({ kind: "blocked", to, reason: reason as SwitchReason, why, detail, headroomMb });

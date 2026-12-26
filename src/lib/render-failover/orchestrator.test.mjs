@@ -16,7 +16,8 @@ const NIGHT = "2026-12-03T19:45:00Z";
 function defaultState() {
   return {
     activeProvider: "A", modeOverride: null, activeSince: "2026-11-20T00:00:00Z", switchedUtcMonth: null,
-    phase: "idle", transition: null, lastEvalNight: null, cooldownUntil: null, endpoints: {}, lastError: null
+    phase: "idle", transition: null, lastEvalNight: null, cooldownUntil: null, endpoints: {}, lastError: null,
+    lastEvalAt: null, pinProvider: null, pinUntil: null
   };
 }
 
@@ -129,6 +130,28 @@ test("outside the 01:00-03:00 IST window nothing is measured or changed", async 
   const w = world({ now: "2026-12-04T05:00:00Z" });
   assert.equal((await w.tick()).status, "outside_window");
   assert.equal(w.events.length, 0);
+  assert.deepEqual(w.calls, []);
+});
+
+test("a billing-suspended live account switches immediately, even outside the night window", async () => {
+  const w = world({ now: "2026-12-04T05:00:00Z", usage: { A: { total: 4700, last24: 50 } } });
+  for (const s of w.accounts.A.services) { s.suspended = true; s.suspenders = ["billing"]; }
+  const result = await w.tick();
+  assert.equal(result.status, "switched");
+  assert.equal(result.decision.reason, "source_unavailable");
+  assert.equal(w.state.activeProvider, "B");
+  assert.equal(w.svc("B", "bot").suspended, false);
+  assert.equal(w.portal.url, "https://bot-b.onrender.com");
+});
+
+test("dry-run reports a billing-suspended live account but never starts the spare", async () => {
+  const w = world({ now: "2026-12-04T05:00:00Z", mode: "dry-run" });
+  for (const s of w.accounts.A.services) { s.suspended = true; s.suspenders = ["billing"]; }
+  const result = await w.tick();
+  assert.equal(result.status, "dry_run_would_switch");
+  assert.equal(w.state.activeProvider, "A");
+  assert.equal(w.svc("B", "bot").suspended, true);
+  assert.deepEqual(w.calls, []);
 });
 
 test("a normal night records one check and is not repeated the same night", async () => {
@@ -288,6 +311,22 @@ test("blocked: target is itself near its limit, or cannot start", async () => {
   assert.ok(billing.events.some((e) => e.kind === "switch_blocked" && e.level === "error"));
 });
 
+test("a pin keeps B through month reset until the pin date", async () => {
+  const w = world({
+    now: "2026-12-01T20:00:00Z",
+    state: { activeProvider: "B", switchedUtcMonth: "2026-11", pinProvider: "B", pinUntil: "2026-12-05T18:30:00.000Z" },
+    usage: { A: { total: 0, last24: 0 }, B: { total: 100, last24: 10 } }
+  });
+  for (const s of w.accounts.A.services) { s.suspended = true; s.suspenders = ["user"]; }
+  for (const s of w.accounts.B.services) { s.suspended = false; s.suspenders = []; }
+  w.svc("B", "bot").env.WORKER_TOKEN = TOKEN;
+  const held = await w.tick();
+  assert.equal(held.status, "stay");
+  assert.equal(held.decision.why, "pin_hold");
+  assert.equal(w.state.activeProvider, "B");
+  assert.equal(w.svc("B", "bot").suspended, false);
+});
+
 test("on B, the new UTC month returns the workers to A", async () => {
   const w = world({
     now: "2026-12-01T20:00:00Z", // 01:30 IST on 2 Dec; billing month is December
@@ -387,10 +426,15 @@ test("an unreadable account yields an error without marking the night as checked
   assert.equal(result.status, "error");
   assert.equal(w.state.lastEvalNight, null);
   assert.ok(w.kinds().includes("tick_error"));
-  // The same failure on the next tick is not logged again.
+  // The same failure on the next tick the same night is not logged again.
   const before = w.events.length;
   await runTick(deps);
   assert.equal(w.events.length, before);
+  // The next night logs the same failure again so a stuck missing-key error cannot hide for weeks.
+  w.nowMs += 24 * HOUR;
+  await runTick(deps);
+  assert.equal(w.events.filter((e) => e.kind === "tick_error").length, 2);
+  assert.equal(w.state.lastEvalNight, null);
   assert.equal(w.lockOwner, null, "lock is always released");
 });
 

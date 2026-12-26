@@ -9,6 +9,8 @@
 //   adopt <A|B|external> --yes   record where the workers run now, without touching any service
 //   cutover --to <A|B> --yes  switch now: stop the active workers, start the others, verify
 //   mode <off|dry-run|live|clear>  database mode override (takes effect on the next cron run)
+//   pin <A|B> --until YYYY-MM-DD --yes   keep workers on that account through the IST date (blocks month-reset)
+//   unpin --yes               clear the pin so month-reset can return to A
 //   inspect <A|B>             non-secret configuration of that account's worker services
 //   unlock                    clear a stale lock (only if no run is active)
 //
@@ -192,6 +194,30 @@ async function cutover(to) {
   }
 }
 
+async function pinAccount(provider) {
+  need(provider === "A" || provider === "B", "pin needs A or B");
+  need(flag("yes"), "pin keeps the workers on one Render account. Add --yes to confirm.");
+  const until = option("until");
+  need(/^\d{4}-\d{2}-\d{2}$/.test(until || ""), "pin needs --until YYYY-MM-DD (IST calendar date, inclusive).");
+  const pinUntil = new Date(`${until}T18:30:00.000Z`).toISOString(); // 00:00 IST the next day
+  const { error } = await db.from("render_failover_state").update({
+    pin_provider: provider, pin_until: pinUntil, updated_at: new Date().toISOString()
+  }).eq("id", 1);
+  need(!error, error?.message);
+  await db.from("render_failover_events").insert({ kind: "pinned", level: "warn", detail: { provider, until, pinUntil } });
+  print(`Pinned to account ${provider} through ${until} IST.`);
+}
+
+async function unpinAccount() {
+  need(flag("yes"), "unpin allows month-reset to leave the current account. Add --yes to confirm.");
+  const { error } = await db.from("render_failover_state").update({
+    pin_provider: null, pin_until: null, updated_at: new Date().toISOString()
+  }).eq("id", 1);
+  need(!error, error?.message);
+  await db.from("render_failover_events").insert({ kind: "unpinned", level: "warn", detail: {} });
+  print("Pin cleared.");
+}
+
 async function setMode(value) {
   need(["off", "dry-run", "live", "clear"].includes(value), "mode needs off, dry-run, live or clear");
   const { error } = await db.from("render_failover_state").update({ mode_override: value === "clear" ? null : value, updated_at: new Date().toISOString() }).eq("id", 1);
@@ -208,6 +234,8 @@ switch (command) {
   case "adopt": await adopt(positional); break;
   case "cutover": await cutover(option("to")); break;
   case "mode": await setMode(positional); break;
+  case "pin": await pinAccount(positional); break;
+  case "unpin": await unpinAccount(); break;
   case "inspect": await inspect(positional); break;
   case "unlock": {
     const { error } = await db.from("render_failover_state").update({ lock_owner: null, lock_until: null }).eq("id", 1);

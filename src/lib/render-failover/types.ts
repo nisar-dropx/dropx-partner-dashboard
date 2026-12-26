@@ -3,8 +3,8 @@ export type Provider = AccountId | "external";
 export type FailoverMode = "off" | "dry-run" | "live";
 export type Phase = "idle" | "stopping_source" | "starting_target" | "verifying" | "rolling_back";
 
-export type SwitchReason = "hard_limit" | "projected_hard" | "month_reset" | "manual";
-export type BlockedWhy = "cooldown" | "target_not_ready" | "target_constrained";
+export type SwitchReason = "hard_limit" | "projected_hard" | "month_reset" | "manual" | "source_unavailable";
+export type BlockedWhy = "cooldown" | "target_not_ready" | "target_constrained" | "pin_hold";
 
 /** Worker roles. The bot is mandatory; the other two degrade gracefully (OCR falls back to Tesseract). */
 export type ServiceRole = "bot" | "ocr" | "challan";
@@ -42,6 +42,10 @@ export type FailoverState = {
   cooldownUntil: string | null;
   endpoints: Record<string, string>;
   lastError: string | null;
+  lastEvalAt: string | null;
+  /** While pinUntil is in the future, month-reset will not leave this account. */
+  pinProvider: AccountId | null;
+  pinUntil: string | null;
 };
 
 export type EventLevel = "info" | "warn" | "error";
