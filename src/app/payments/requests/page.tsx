@@ -38,7 +38,7 @@ import { buildPaymentApprovalFlow } from "@/lib/payment-approval-flow";
 import { loadApprovalSteps } from "@/lib/payment-approval-steps";
 import { loadPayAdvanceWorkerContexts, type PayAdvanceWorkerContext } from "@/lib/pay-advance-payment-context";
 import { formatApplyingMonth, formatWorkingDays, workerCodeFromDetails } from "@/lib/pay-advance-worker-facts";
-import { cancelPaymentRequest, createPaymentRequest, resubmitPaymentRequest, submitPaymentBankDetails } from "./actions";
+import { cancelPaymentRequest, completeDraftPaymentRequest, createPaymentRequest, resubmitPaymentRequest, submitPaymentBankDetails } from "./actions";
 import { normalizeDeliveryIdentityPolicy, type DeliveryIdentityPolicy } from "@/lib/adhoc-delivery-identity";
 
 type QuestionRow = { id: string; question_text: string; answer_type: string; dropdown_options: string | null; field_stage: string | null; is_required: boolean; sort_order: number; date_rule?: string | null; date_days?: number | null };
@@ -170,6 +170,10 @@ function isResubmittable(request: PaymentRequestRow, userId: string) {
     String(request.status ?? "").toLowerCase() === "returned" ||
     String(request.approval_status ?? "").toUpperCase() === "RETURNED"
   );
+}
+
+function isDraftCompletable(request: PaymentRequestRow, userId: string) {
+  return request.requested_by === userId && String(request.status ?? "").toLowerCase() === "draft";
 }
 
 function canSubmitBankDetails(request: PaymentRequestRow, userId: string) {
@@ -406,6 +410,7 @@ function CancelRequestPanel({ request, eligibility }: { request: PaymentRequestR
 }
 
 export const dynamic = "force-dynamic";
+export const maxDuration = 90;
 
 export default async function PaymentRequestsPage({
   searchParams
@@ -590,7 +595,12 @@ export default async function PaymentRequestsPage({
                       <td className="payment-cell-action">
                         <div className="payment-row-actions">
                           <PendingLink className="button secondary compact" href={`/payments/requests?view=${request.id}`} scroll={false}>View</PendingLink>
-                          {pagePermission.canAdd && canSubmitBankDetails(request, authorization.userId) ? (
+                          {pagePermission.canAdd && isDraftCompletable(request, authorization.userId) ? (
+                            <form action={completeDraftPaymentRequest}>
+                              <input type="hidden" name="request_id" value={request.id} />
+                              <SubmitButton className="button compact payment-action-next" pendingText="Submitting">Complete submission</SubmitButton>
+                            </form>
+                          ) : pagePermission.canAdd && canSubmitBankDetails(request, authorization.userId) ? (
                             <PendingLink className="button compact payment-action-next" title="Approval is complete. Add payment and beneficiary details to send this request to Finance." href={`/payments/requests?bank=${request.id}`} scroll={false}>Add payment details →</PendingLink>
                           ) : pagePermission.canAdd && isResubmittable(request, authorization.userId) ? (
                             <PendingLink className="button compact payment-action-revise" title="Review the return remarks, correct the request and submit it again for approval." href={`/payments/requests?resubmit=${request.id}`} scroll={false}>Correct &amp; resubmit</PendingLink>

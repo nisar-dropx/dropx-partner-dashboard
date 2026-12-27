@@ -69,7 +69,7 @@ export function AdhocDeliveryFields({ locationId, policy, initialWorkDate }: { l
         {!manual ? (
           <label>
             ID used / mapped owner *
-            <SearchableSelect disabled={!locationId || loading} name="delivery_provider_employee_id" onValueChange={value => { setSelected(value); setConfirmed(false); }} options={options} placeholder={loading ? "Loading mapped IDs…" : "Search ID, name or DropX ID"} required value={selected} />
+            <SearchableSelect disabled={!locationId} name="delivery_provider_employee_id" onValueChange={value => { setSelected(value); setConfirmed(false); }} options={options} placeholder={loading ? "Loading mapped IDs…" : "Search ID, name or DropX ID"} required value={selected} />
           </label>
         ) : (
           <label>

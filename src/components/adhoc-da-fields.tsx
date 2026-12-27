@@ -43,7 +43,7 @@ export function AdhocDaFields({ locationId }: { locationId: string }) {
     <legend>Adhoc DA / Wishmaster</legend>
     <input name="adhoc_identity_mode" type="hidden" value={manual ? "manual_provider" : "latest_shipment"} />
     <div className="form-grid two">
-      {!manual ? <label>{flipkart ? "Wishmaster / FHR ID" : "DA name / Provider ID"} *<SearchableSelect name="adhoc_shipment_id" options={options} value={selected} onValueChange={setSelected} placeholder={loading ? "Loading imported associates…" : "Search name or ID"} required disabled={!locationId || loading} /></label>
+      {!manual ? <label>{flipkart ? "Wishmaster / FHR ID" : "DA name / Provider ID"} *<SearchableSelect name="adhoc_shipment_id" options={options} value={selected} onValueChange={setSelected} placeholder={loading ? "Loading imported associates…" : "Search name or ID"} required disabled={!locationId} /></label>
         : <label>{flipkart ? "FHR ID (12 digits)" : "Provider ID"} *<input
             ref={providerInput}
             className="field"

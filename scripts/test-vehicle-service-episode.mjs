@@ -49,6 +49,8 @@ const status=async(s)=>db.query('update payment_requests set status=$1 where id=
 
 const serviceMigration=readFileSync(new URL('../supabase/migrations/20261203101214_adhoc_vehicle_service_episode.sql',import.meta.url),'utf8');
 await db.exec(serviceMigration);await db.exec(serviceMigration);
+const onePerson=readFileSync(new URL('../supabase/migrations/20261227113000_adhoc_driver_validate_one_person.sql',import.meta.url),'utf8');
+await db.exec(onePerson);await db.exec(onePerson);
 const yesterday=(await db.query(`select ((now() at time zone 'Asia/Kolkata')::date-1)::text as day`)).rows[0].day;
 const before=(await db.query(`select ((now() at time zone 'Asia/Kolkata')::date-2)::text as day`)).rows[0].day;
 const tomorrow=(await db.query(`select ((now() at time zone 'Asia/Kolkata')::date+1)::text as day`)).rows[0].day;

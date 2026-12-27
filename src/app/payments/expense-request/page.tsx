@@ -32,7 +32,7 @@ import { paymentApprovalStatusTone, paymentStatusLabel } from "@/lib/payment-sta
 import { hasSubmittedPaymentDetails } from "@/lib/payment-details";
 import { isSupabaseAdminConfigured, supabaseAdmin } from "@/lib/supabase-admin";
 import type { PaymentMode } from "@/lib/payment-modes";
-import { createExpenseRequest, resubmitExpenseRequest, resubmitPaymentRequest, submitPaymentBankDetails } from "@/app/payments/requests/actions";
+import { completeDraftPaymentRequest, createExpenseRequest, resubmitExpenseRequest, resubmitPaymentRequest, submitPaymentBankDetails } from "@/app/payments/requests/actions";
 import { paymentQuestionDateBoundsForValue } from "@/lib/payment-question-date-rules";
 import { normalizeDeliveryIdentityPolicy, type DeliveryIdentityPolicy } from "@/lib/adhoc-delivery-identity";
 
@@ -81,6 +81,8 @@ type PaymentRequestRow = {
   current_approver_role_id: string | null;
   current_approver_role_ids: string[] | null;
   current_approver_user_id: string | null;
+  current_step_order: number | null;
+  total_steps: number | null;
   email: string | null;
   ifsc: string | null;
   location_code: string;
@@ -119,6 +121,7 @@ function isFinalApprovalComplete(request: PaymentRequestRow) {
 }
 
 function displayApprovalStatus(request: PaymentRequestRow) {
+  if (String(request.status ?? "").toLowerCase() === "draft") return "Draft";
   return paymentStatusLabel(request);
 }
 
@@ -136,6 +139,10 @@ function isResubmittable(request: PaymentRequestRow, userId: string) {
     String(request.status ?? "").toLowerCase() === "returned" ||
     String(request.approval_status ?? "").toUpperCase() === "RETURNED"
   );
+}
+
+function isDraftCompletable(request: PaymentRequestRow, userId: string) {
+  return request.requested_by === userId && String(request.status ?? "").toLowerCase() === "draft";
 }
 
 function questionStage(question: QuestionRow) {
@@ -294,7 +301,7 @@ async function loadExpenseRequestData(companyId: string, authorization: Authoriz
       .order("code");
   let requestsQuery = supabaseAdmin
       .from("payment_requests")
-      .select("work_date, details, id, request_no, location_id, location_code, payment_head_id, amount, amount_requested, bank_account_no, ifsc, account_holder_name, contact_no, email, remarks, requested_by, status, approval_status, current_approver_user_id, current_approver_role_id, current_approver_role_ids, payment_mode, payment_portal, payment_reference, created_at")
+      .select("work_date, details, id, request_no, location_id, location_code, payment_head_id, amount, amount_requested, bank_account_no, ifsc, account_holder_name, contact_no, email, remarks, requested_by, status, approval_status, current_approver_user_id, current_approver_role_id, current_approver_role_ids, current_step_order, total_steps, payment_mode, payment_portal, payment_reference, created_at")
       .eq("company_id", companyId)
       .is("amount", null)
       .order("created_at", { ascending: false });
@@ -332,8 +339,8 @@ async function loadExpenseRequestData(companyId: string, authorization: Authoriz
 }
 
 export const dynamic = "force-dynamic";
-// Photo uploads + email notification on submit; 10s default is too short on Vercel.
-export const maxDuration = 60;
+// Photo uploads, driver-absence promotion and payment-detail saves need more than 10s.
+export const maxDuration = 90;
 
 export default async function ExpenseRequestPage({
   searchParams
@@ -405,7 +412,7 @@ export default async function ExpenseRequestPage({
       {searchParams?.expenseError || searchParams?.expenseWarning || searchParams?.expenseNotice ? (
         <section className={`panel message-panel ${searchParams.expenseError || searchParams.expenseWarning ? "error" : "success"}`}>
           <div className="panel-body">
-            <strong>{searchParams.expenseWarning ? "Check expense request" : searchParams.expenseError ? "Expense request not saved" : "Expense request saved"}</strong>
+            <strong>{searchParams.expenseWarning ? "Check expense request" : searchParams.expenseError ? "Could not save" : "Expense request saved"}</strong>
             <p className="subtle" style={{ marginTop: 6 }}>{searchParams.expenseError ?? searchParams.expenseWarning ?? searchParams.expenseNotice}</p>
           </div>
         </section>
@@ -465,7 +472,13 @@ export default async function ExpenseRequestPage({
                     <td className="payment-cell-created">{formatDashboardDate(request.created_at)}</td>
                     {pagePermission.canAdd ? (
                       <td className="payment-cell-action">
-                        {isResubmittable(request, authorization.userId) ? (
+                        {isDraftCompletable(request, authorization.userId) ? (
+                          <form action={completeDraftPaymentRequest}>
+                            <input type="hidden" name="request_id" value={request.id} />
+                            <input type="hidden" name="return_to" value="expense" />
+                            <SubmitButton className="button compact payment-action-next" pendingText="Submitting">Complete submission</SubmitButton>
+                          </form>
+                        ) : isResubmittable(request, authorization.userId) ? (
                           <PendingLink className="button compact payment-action-revise" title="Review the return remarks, correct the request and submit it again for approval." href={`/payments/expense-request?resubmit=${request.id}`} scroll={false}>Correct &amp; resubmit</PendingLink>
                         ) : canSubmitBankDetails(request, authorization.userId) ? (
                           <PendingLink className="button compact payment-action-next" title="Approval is complete. Add payment and beneficiary details to send this request to Finance." href={`/payments/expense-request?bank=${request.id}`} scroll={false}>Add payment details →</PendingLink>

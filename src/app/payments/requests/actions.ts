@@ -11,7 +11,13 @@ import { waitUntil } from "@vercel/functions";
 import { findRepeatedExpense } from "@/lib/expense-submission";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
-import { requirePagePermission } from "@/lib/authorization";
+import { requirePagePermission, requirePagePermissionOrThrow } from "@/lib/authorization";
+import {
+  paymentWriteErrorMessage,
+  promotePaymentRequestDraft,
+  releasedDraftApprovalStatus,
+  savePaymentRequestDetails
+} from "@/lib/payment-request-write";
 import { requireCompanyId, withCompany } from "@/lib/company-scope";
 import { sendPaymentNotification } from "@/lib/payment-email-notifications";
 import { canAccessPaymentLocation } from "@/lib/payment-approval-scope";
@@ -80,7 +86,19 @@ function paymentRequestErrorMessage(error: unknown) {
   ) {
     return "Payment request database columns are missing. Run scripts/payment_requests_v1.sql in Supabase SQL Editor, then refresh.";
   }
+  if (
+    lower.includes("statement timeout") ||
+    lower.includes("lock timeout") ||
+    lower.includes("canceling statement") ||
+    lower.includes("database is not reachable")
+  ) {
+    return paymentWriteErrorMessage(error, message);
+  }
   return message;
+}
+
+async function requirePaymentDetailsWriter(returnToExpense: boolean) {
+  return requirePagePermissionOrThrow(returnToExpense ? "expense_requests" : "payment_requests", "add");
 }
 
 function missingNotNullColumn(message: string) {
@@ -518,9 +536,7 @@ async function saveExpenseRequest(submissionId: string, formData: FormData): Pro
       if (answersError) throw new Error(answersError.message);
     }
 
-    const ready = await admin.from("payment_requests").update({ status: "pending", approval_status: approvalStatus })
-      .eq("company_id", companyId).eq("id", request.id).eq("status", "draft").select("id").single();
-    if (ready.error) throw new Error(ready.error.message);
+    await promotePaymentRequestDraft(companyId, request.id, approvalStatus);
   } catch (error) {
     if (savedNumber) {
       console.error("Expense submission could not be confirmed", savedNumber, error);
@@ -860,8 +876,7 @@ export async function createPaymentRequest(formData: FormData) {
     }
 
     if (stagedRequest) {
-      const ready = await admin.from("payment_requests").update({status:"pending",approval_status:approvalStatus}).eq("company_id",companyId).eq("id",request.id).eq("status","draft").select("id").single();
-      if(ready.error) throw new Error(ready.error.message);
+      await promotePaymentRequestDraft(companyId, request.id, approvalStatus);
     }
     revalidatePath("/payments/requests");
     revalidatePath("/payments/approvals");
@@ -888,9 +903,10 @@ export async function createPaymentRequest(formData: FormData) {
 }
 
 export async function submitPaymentBankDetails(formData: FormData) {
-  const authorization = await requirePagePermission("payment_requests", "add");
-  const companyId = requireCompanyId(authorization);
   const returnToExpense = clean(formData.get("return_to")) === "expense";
+  const authorization = await requirePaymentDetailsWriter(returnToExpense);
+  const companyId = requireCompanyId(authorization);
+  const requestIdForReturn = clean(formData.get("request_id"));
   try {
     if (!supabaseAdmin) throw new Error("Supabase service role key is not configured");
     const admin = supabaseAdmin;
@@ -1047,32 +1063,27 @@ export async function submitPaymentBankDetails(formData: FormData) {
       if (answersError) throw new Error(answersError.message);
     }
 
-    const { error: updateError } = await admin
-      .from("payment_requests")
-      .update({
-        ...deliveryFields,
-        ...fuelFields,
-        amount: Number(amountText),
-        payment_mode: paymentMode,
-        payment_portal: paymentMode === "upi_payment" ? "UPI" : paymentPortal,
-        payment_reference: upiId ?? onlineReference,
-        bank_account_no: bankAccountNo,
-        ifsc,
-        account_holder_name: accountHolderName,
-        beneficiary_account_no: bankAccountNo,
-        beneficiary_account_number: bankAccountNo,
-        beneficiary_ifsc: ifsc,
-        beneficiary_account_holder: accountHolderName,
-        contact_no: contactNo,
-        email,
-        remarks,
-        status: "approved",
-        approval_status: "APPROVED",
-        updated_at: new Date().toISOString()
-      })
-      .eq("id", request.id)
-      .eq("company_id", companyId);
-    if (updateError) throw new Error(updateError.message);
+    await savePaymentRequestDetails(companyId, request.id, {
+      ...deliveryFields,
+      ...fuelFields,
+      amount: Number(amountText),
+      payment_mode: paymentMode,
+      payment_portal: paymentMode === "upi_payment" ? "UPI" : paymentPortal,
+      payment_reference: upiId ?? onlineReference,
+      bank_account_no: bankAccountNo,
+      ifsc,
+      account_holder_name: accountHolderName,
+      beneficiary_account_no: bankAccountNo,
+      beneficiary_account_number: bankAccountNo,
+      beneficiary_ifsc: ifsc,
+      beneficiary_account_holder: accountHolderName,
+      contact_no: contactNo,
+      email,
+      remarks,
+      status: "approved",
+      approval_status: "APPROVED",
+      updated_at: new Date().toISOString()
+    });
 
     await insertPaymentApprovalLog(withCompany({
       payment_request_id: request.id,
@@ -1091,12 +1102,15 @@ export async function submitPaymentBankDetails(formData: FormData) {
     revalidatePath("/payments/process");
     revalidatePath("/payments/report");
   } catch (error) {
+    console.error("Payment details could not be submitted", requestIdForReturn, error);
     if (returnToExpense) {
       expenseRequestsRedirect({
+        ...(requestIdForReturn ? { bank: requestIdForReturn } : {}),
         expenseError: paymentRequestErrorMessage(error)
       });
     }
     paymentRequestsRedirect({
+      ...(requestIdForReturn ? { bank: requestIdForReturn } : {}),
       paymentError: paymentRequestErrorMessage(error)
     });
   }
@@ -1105,6 +1119,62 @@ export async function submitPaymentBankDetails(formData: FormData) {
     expenseRequestsRedirect({ expenseNotice: "Payment details submitted for payment processing." });
   }
   paymentRequestsRedirect({ paymentNotice: "Payment details submitted for payment processing." });
+}
+
+export async function completeDraftPaymentRequest(formData: FormData) {
+  const returnToExpense = clean(formData.get("return_to")) === "expense";
+  const authorization = await requirePaymentDetailsWriter(returnToExpense);
+  const companyId = requireCompanyId(authorization);
+  const redirectBack = (params: Record<string, string>): never => returnToExpense
+    ? expenseRequestsRedirect(params)
+    : paymentRequestsRedirect(params);
+  let requestNo = "";
+  try {
+    if (!supabaseAdmin) throw new Error("Supabase service role key is not configured");
+    const requestId = required(formData.get("request_id"), "Payment request");
+    const { data: request, error: requestError } = await supabaseAdmin
+      .from("payment_requests")
+      .select("id, request_no, location_id, requested_by, status, approval_status, current_step_order, total_steps, current_approver_user_id, current_approver_role_id, current_approver_role_ids, remarks")
+      .eq("id", requestId)
+      .eq("company_id", companyId)
+      .single();
+    if (requestError || !request) throw new Error("Payment request not found.");
+    if (!canAccessPaymentLocation(authorization, request.location_id)) {
+      throw new Error("You do not have access to this request location.");
+    }
+    if (request.requested_by !== authorization.userId) {
+      throw new Error("Only the initiator can complete this submission.");
+    }
+    if (String(request.status ?? "").toLowerCase() !== "draft") {
+      throw new Error("This request is already submitted. Refresh to see its current status.");
+    }
+
+    const approvalStatus = String(request.approval_status ?? "").toUpperCase() === "DRAFT" || !request.approval_status
+      ? releasedDraftApprovalStatus(request)
+      : request.approval_status;
+    await promotePaymentRequestDraft(companyId, request.id, approvalStatus);
+    requestNo = request.request_no ?? "";
+
+    waitUntil(sendPaymentNotification({
+      actorUserId: authorization.userId,
+      companyId,
+      eventType: "payment_request",
+      remarks: request.remarks,
+      requestId: request.id
+    }).catch((error) => console.error("Draft release notification failed", request.request_no, error)));
+    revalidatePath("/payments/expense-request");
+    revalidatePath("/payments/requests");
+    revalidatePath("/payments/approvals");
+    revalidatePath("/payments/report");
+  } catch (error) {
+    redirectBack(returnToExpense
+      ? { expenseError: paymentRequestErrorMessage(error) }
+      : { paymentError: paymentRequestErrorMessage(error) });
+  }
+
+  redirectBack(returnToExpense
+    ? { expenseNotice: `Request ${requestNo} submitted for approval.` }
+    : { paymentNotice: `Request ${requestNo} submitted for approval.` });
 }
 
 export async function resubmitExpenseRequest(formData: FormData) {
@@ -1300,9 +1370,9 @@ export async function resubmitExpenseRequest(formData: FormData) {
 }
 
 export async function resubmitPaymentRequest(formData: FormData) {
-  const authorization = await requirePagePermission("payment_requests", "add");
-  const companyId = requireCompanyId(authorization);
   const returnToExpense = clean(formData.get("return_to")) === "expense";
+  const authorization = await requirePaymentDetailsWriter(returnToExpense);
+  const companyId = requireCompanyId(authorization);
   const redirectBack = (params: { notice?: string; error?: string }): never => returnToExpense
     ? expenseRequestsRedirect(params.error ? { expenseError: params.error } : { expenseNotice: params.notice ?? "" })
     : paymentRequestsRedirect(params.error ? { paymentError: params.error } : { paymentNotice: params.notice ?? "" });

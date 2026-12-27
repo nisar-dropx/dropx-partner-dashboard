@@ -24,7 +24,7 @@ test("service-role Supabase requests always bypass the Next.js data cache", asyn
   assert.equal(response.status, 200);
   assert.equal(receivedInit.method, "POST");
   assert.equal(receivedInit.cache, "no-store");
-  assert.match(supabaseAdminSource, /fetch:\s*timeoutFetch\(noStoreFetch\(\)\)/);
+  assert.match(supabaseAdminSource, /fetch:\s*timeoutFetch\(noStoreFetch\(\)(?:,\s*timeoutMs)?\)/);
 });
 
 test("publication refresh worker claims bounded durable jobs and recalculates a stable worksheet", () => {

@@ -43,7 +43,15 @@ function fixture({uploadError=false,mail=()=>Promise.resolve({sent:false}),permi
     'next/cache':{revalidatePath(){}},'@vercel/functions':{waitUntil:p=>background.push(p)},
     '@/lib/authorization':{requirePagePermission:async()=>({userId:'user',locationScopeIds:permitted?['loc']:[]})},
     '@/lib/company-scope':{requireCompanyId:()=> 'company',withCompany:r=>({...r,company_id:'company'})},
-    '@/lib/supabase-admin':{supabaseAdmin:db},'@/lib/expense-submission':{findRepeatedExpense},
+    '@/lib/supabase-admin':{supabaseAdmin:db,supabaseAdminLong:db},'@/lib/expense-submission':{findRepeatedExpense},
+    '@/lib/payment-request-write':{
+      promotePaymentRequestDraft:async(_company,id,approvalStatus)=>{
+        const row=requests.find(r=>r.id===id);
+        if(!row||row.status!=='draft') throw new Error('Draft payment request not found.');
+        events.push('pending'); Object.assign(row,{status:'pending',approval_status:approvalStatus});
+        return id;
+      }
+    },
     '@/lib/vehicle-payment-server':{prepareVehiclePayment:async()=>({})},
     '@/lib/adhoc-vehicle-server':{prepareAdhocRequest:async()=>({fields:{},steps:[{candidates:[{role_id:'role'}]}]})},
     '@/lib/payment-approval-steps':{resolveInitialApprovalTarget:async()=>({approver:{userId:'manager',roleId:'role'},currentApprovalRoleIds:['role'],currentStepOrder:1,totalSteps:1})},
