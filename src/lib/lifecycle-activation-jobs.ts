@@ -1,5 +1,6 @@
 import "server-only";
 
+import { resolveIdfyBgvForProfile, type IdfyBgvDecision } from "@/lib/idfy-bgv-policy";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 
 type ProfileType = "employee" | "contractor" | "workforce";
@@ -35,17 +36,6 @@ export function marshInScope(input: {
     return !/NOW|ODH/.test(partner);
   }
   return false;
-}
-
-export function idfyRequiredForRole(input: {
-  designationCode?: string | null;
-  designationName?: string | null;
-  isDeliveryAssociate?: boolean;
-}) {
-  if (input.isDeliveryAssociate) return false;
-  const blob = `${input.designationCode || ""} ${input.designationName || ""}`.toUpperCase();
-  if (/\bDA\b|DELIVERY\s*ASSOCIATE|AMAZON\s*DA/.test(blob)) return false;
-  return true;
 }
 
 /**
@@ -127,14 +117,23 @@ export async function enqueueActivationJobsDirect(input: {
   }
 
   let idfy: { enqueued: boolean; skipped?: string } = { enqueued: false };
-  if (
-    !idfyRequiredForRole({
+  let bgv: IdfyBgvDecision;
+  try {
+    bgv = await resolveIdfyBgvForProfile(supabaseAdmin, {
+      companyId: input.companyId,
+      profileType: input.profileType,
+      profileId: input.profileId,
       designationCode: input.designationCode,
       designationName: input.designation,
       isDeliveryAssociate: input.isDeliveryAssociate
-    })
-  ) {
-    idfy = { enqueued: false, skipped: "da_amazon_bgc" };
+    });
+  } catch (error) {
+    // Queue it: the worker repeats this check before submission and never sends when it cannot decide.
+    console.error("[lifecycle-activation] BGV policy lookup failed", error);
+    bgv = { required: true };
+  }
+  if (!bgv.required) {
+    idfy = { enqueued: false, skipped: bgv.reason };
   } else {
     const email = normalizeEmail(input.email);
     const fullName = String(input.fullName || "").trim();

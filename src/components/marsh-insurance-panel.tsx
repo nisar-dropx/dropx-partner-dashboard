@@ -649,7 +649,7 @@ export function MarshInsurancePanel({ canEdit, initial }: Props) {
           <div>
             <h2>Automation scope</h2>
             <p className="subtle">
-              HO and Last Mile EDSP enroll automatically. Amazon Now and Flipkart ODH stay on hold for Marsh. Delivery associates skip IDfy (Amazon BGC).
+              HO and Last Mile EDSP enroll automatically. Amazon Now and Flipkart ODH stay on hold for Marsh. Delivery associates skip IDfy (Amazon BGC). Flipkart field staff and Amazon Now roles below Shift Incharge also skip IDfy.
             </p>
           </div>
         </div>
