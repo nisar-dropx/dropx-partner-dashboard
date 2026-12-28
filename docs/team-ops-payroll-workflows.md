@@ -1,3 +1,18 @@
+## One approvals follow the People reporting line — 28 December 2026
+
+Dark-store staff (picker, QC, Shift/Store Incharge, Process Expert, housekeeping) report directly
+to their Store Manager in People. Requests go Store Manager, then the next manager, then HR or
+Finance where the workflow has that stage. Exits use the reporting line, never job titles, and skip
+Team Leads and Shift/Store Incharges as approvers. Abdul is second only where no City Manager exists.
+
+A promotion at the same location now moves the team to the manager's new assignment. A transfer
+still needs an explicit handover. When a new Store Manager joins, map the team to them in People;
+this is not automatic. Leave or trip cover still sends a request to the covering manager.
+
+Migration `20261228120000_people_report_handover_and_store_routes.sql`; one-time correction
+`scripts/operations/20261228-one-approval-reporting-line-remap.sql` (audit source
+`one_approval_remap_20261228`). Tests: `pnpm test:one-approval-routing`.
+
 ## Later Amazon approval after rejection — 24 December 2026
 
 In Redispute, select the original loss month, then paste or upload the newer Non-recoverable

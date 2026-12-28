@@ -1,17 +1,18 @@
 import {
   type DesignationLabel,
   isBusinessOrNationalHeadDesignation,
-  isClusterManagerDesignation,
   isFinanceHeadDesignation,
   isFloorResignationDesignation,
   isHrPeopleDesignation,
   isManagingPartnerDesignation,
-  isOperationsHeadDesignation
+  isOperationsHeadDesignation,
+  isStoreInchargeDesignation,
+  isTeamLeadDesignation
 } from "./approval-designation-labels";
 
 export type ResignationTier = "floor" | "mid" | "business_head" | "hr" | "managing_partner";
 
-export type ResignationSeatKind = "cluster_manager" | "business_head" | "hr" | "managing_partner";
+export type ResignationSeatKind = "reporting_manager" | "second_manager" | "hr" | "managing_partner";
 
 export type PlannedResignationSeat = {
   kind: ResignationSeatKind;
@@ -56,13 +57,13 @@ export function planResignationSeats(tier: ResignationTier): PlannedResignationS
   switch (tier) {
     case "floor":
       return [
-        { kind: "cluster_manager", label: "Cluster Manager", skippable: true },
-        { kind: "business_head", label: "Business / National Head", skippable: true },
+        { kind: "reporting_manager", label: "Reporting manager", skippable: true },
+        { kind: "second_manager", label: "Second reporting manager", skippable: true },
         { kind: "hr", label: "Workforce approval", skippable: false }
       ];
     case "mid":
       return [
-        { kind: "business_head", label: "Business / National Head", skippable: true },
+        { kind: "reporting_manager", label: "Reporting manager", skippable: true },
         { kind: "hr", label: "Workforce approval", skippable: false }
       ];
     case "business_head":
@@ -74,12 +75,23 @@ export function planResignationSeats(tier: ResignationTier): PlannedResignationS
   }
 }
 
-function matchesSeatKind(kind: ResignationSeatKind, designation: DesignationLabel | null | undefined) {
-  if (kind === "cluster_manager") return isClusterManagerDesignation(designation);
-  // Mid-tier resignations (e.g. Cluster Manager) should stop at Head / Area
-  // Operations when that is the live solid-line manager — not skip to National Head.
-  if (kind === "business_head") return isOperationsHeadDesignation(designation);
-  return false;
+/**
+ * Manager seats follow the People reporting line, not job titles: matching titles
+ * sent Store/City Manager teams straight to the National Head. Team Leads and
+ * Shift/Store Incharges are floor supervisors, so their manager reviews instead.
+ */
+function managerForSeat(kind: ResignationSeatKind, chain: ChainManagerSeat[], first: ChainManagerSeat | null) {
+  const managers = chain.filter((row) => row.stationApprovalManager === true
+    || (!isTeamLeadDesignation(row.designation) && !isStoreInchargeDesignation(row.designation)));
+  if (kind === "reporting_manager") return managers[0] ?? null;
+  if (!first) return null;
+  const above = managers.slice(managers.indexOf(first) + 1)
+    .filter((row) => row.userId !== first.userId && !isManagingPartnerDesignation(row.designation));
+  // Station staff keep their station manager, then the operations head above.
+  if (first.stationApprovalManager) return above.find((row) => isOperationsHeadDesignation(row.designation)) ?? null;
+  // An operations head as direct manager is already the final manager review.
+  if (isOperationsHeadDesignation(first.designation)) return null;
+  return above[0] ?? null;
 }
 
 export function resolveResignationSeats(input: {
@@ -88,18 +100,20 @@ export function resolveResignationSeats(input: {
 }): { resolved: ResolvedResignationSeat[]; skipped: Array<{ kind: ResignationSeatKind; label: string; reason: string }> } {
   const resolved: ResolvedResignationSeat[] = [];
   const skipped: Array<{ kind: ResignationSeatKind; label: string; reason: string }> = [];
-  const usedUserIds = new Set<string>();
+  let first: ChainManagerSeat | null = null;
 
   for (const seat of input.seats) {
-    if (seat.kind === "cluster_manager" || seat.kind === "business_head") {
-      const match = input.chain.find((row) => !usedUserIds.has(row.userId) && (matchesSeatKind(seat.kind, row.designation) || (seat.kind === "cluster_manager" && row.stationApprovalManager === true)));
+    if (seat.kind === "reporting_manager" || seat.kind === "second_manager") {
+      const match = managerForSeat(seat.kind, input.chain, first);
+      // One manager review is complete when the first is already an operations head.
+      if (!match && seat.kind === "second_manager" && first && isOperationsHeadDesignation(first.designation)) continue;
       if (!match) {
         const reason = `${seat.label} was not found in the reporting line`;
         skipped.push({ kind: seat.kind, label: seat.label, reason });
         resolved.push({ kind: seat.kind, label: seat.label, status: "skipped", reason });
         continue;
       }
-      usedUserIds.add(match.userId);
+      if (seat.kind === "reporting_manager") first = match;
       resolved.push({
         kind: seat.kind,
         label: match.stationApprovalManager ? match.positionTitle || seat.label : seat.label,

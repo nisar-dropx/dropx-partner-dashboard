@@ -129,7 +129,7 @@ async function resolveWorker(profileType: string, accountId: string): Promise<Wo
   };
 }
 
-async function reportingManagerChain(context: WorkerContext, levels: number): Promise<ChainManagerSeat[]> {
+async function reportingManagerChain(context: WorkerContext, levels: number, unavailable: string[] = []): Promise<ChainManagerSeat[]> {
   const ssaManager = levels > 0 ? await resolveSsaApprovalManager({
     companyId: context.account.companyId, workerType: context.workerType, workerId: context.workerId
   }) : null;
@@ -206,14 +206,21 @@ async function reportingManagerChain(context: WorkerContext, levels: number): Pr
                 ? db().from("designations").select("name, code").eq("company_id", context.account.companyId).eq("id", managerAssignment.designation_id).maybeSingle()
                 : Promise.resolve({ data: null })
             ]);
-            if (!link?.user_id) break;
+            subjectAssignmentId = managerAssignment.id;
+            const { data: managerLogin } = link?.user_id
+              ? await db().from("profiles").select("id").eq("company_id", context.account.companyId).eq("id", link.user_id).eq("is_active", true).maybeSingle()
+              : { data: null };
+            // No active login: keep climbing, and record who was passed over.
+            if (!managerLogin) {
+              if (chain.length < 2) unavailable.push(person?.display_name ?? `Manager level ${level}`);
+              continue;
+            }
             chain.push({
-              userId: link.user_id,
+              userId: managerLogin.id,
               name: person?.display_name ?? `Manager level ${level}`,
               positionTitle: managerAssignment.position_title,
               designation: designationResult.data ? { name: designationResult.data.name, code: designationResult.data.code } : null
             });
-            subjectAssignmentId = managerAssignment.id;
             continue;
           }
         }
@@ -316,13 +323,7 @@ function isHrWorkflowStep(step: { code?: string | null; name?: string | null; ap
 
 function pickWorkflowStepForSeat(steps: any[], kind: ResignationSeatKind, usedStepIds: Set<string>) {
   const unused = steps.filter((step) => !usedStepIds.has(step.id));
-  if (kind === "cluster_manager" || kind === "business_head") {
-    const byName = unused.find((step) => {
-      const name = String(step.name ?? "").toLowerCase();
-      if (kind === "cluster_manager") return name.includes("cluster");
-      return name.includes("business") || name.includes("national") || name.includes("head");
-    });
-    if (byName) return byName;
+  if (kind === "reporting_manager" || kind === "second_manager") {
     return unused.find((step) => step.approver_source === "reporting_manager" || step.approver_role === "REPORTING_MANAGER") ?? null;
   }
   if (kind === "managing_partner") {
@@ -379,14 +380,20 @@ async function configuredApprovalRoute(context: WorkerContext, scenario: string)
     return sources.includes("employee");
   });
 
+  const unavailableManagers: string[] = [];
   const [designation, managerChain, approvalUsers] = await Promise.all([
     requesterDesignation(context),
-    reportingManagerChain(context, 16),
+    reportingManagerChain(context, 16, unavailableManagers),
     activeApprovalUserIds(context.account.companyId)
   ]);
   const tier = classifyResignationTier(designation);
   const planned = planResignationSeats(tier);
   const { resolved, skipped } = resolveResignationSeats({ seats: planned, chain: managerChain });
+  if (planned.some((seat) => seat.kind === "reporting_manager")) {
+    for (const name of unavailableManagers) {
+      skipped.push({ kind: "reporting_manager", label: name, reason: `${name} has no active DropX One login` });
+    }
+  }
 
   const rows: ApprovalRouteRow[] = [];
   const preview: ApprovalRoutePreview[] = [];

@@ -51,10 +51,27 @@ export function isStationTeamFloorDesignation(designation: DesignationLabel | nu
     || name.includes("quality control");
 }
 
+/** Store Incharge runs the dark-store floor under the Store Manager; it is not the Store Manager seat. */
+export function isStoreInchargeDesignation(designation: DesignationLabel | null | undefined) {
+  if (!designation) return false;
+  const code = (designation.code ?? "").toUpperCase().replace(/[\s-]+/g, "_");
+  const name = designation.name.toLowerCase().replaceAll("-", " ");
+  return code === "SI" || code === "STORE_INCHARGE" || name.includes("store incharge");
+}
+
+/** Dark-store Process Experts and housekeeping, who also report to the Store Manager. */
+function isStoreSupportDesignation(designation: DesignationLabel | null | undefined) {
+  if (!designation) return false;
+  const code = (designation.code ?? "").toUpperCase().replace(/[\s-]+/g, "_");
+  return code === "PE" || code === "HK_P" || designation.name.toLowerCase().includes("process expert");
+}
+
 export function isFloorResignationDesignation(designation: DesignationLabel | null | undefined) {
   if (!designation) return false;
   return isTeamLeadDesignation(designation)
     || isStationOrStoreManagerDesignation(designation)
+    || isStoreInchargeDesignation(designation)
+    || isStoreSupportDesignation(designation)
     || isStationTeamFloorDesignation(designation);
 }
 
