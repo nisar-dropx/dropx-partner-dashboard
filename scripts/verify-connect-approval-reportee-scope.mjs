@@ -69,8 +69,11 @@ const checks = [
   ],
   [location.includes("loadConnectReporteeAccess(account, reporteeScope)"), "location review authorization follows the selected reporting scope"],
   [
+    // Manager seats follow the reporting line, and a Head / Area Operations manager
+    // completes the manager review. exit-resignation-route.test.mjs covers the outcomes.
     designations.includes("isOperationsHeadDesignation")
-      && resignation.includes("isOperationsHeadDesignation(designation)"),
+      && resignation.includes("managerForSeat(seat.kind, input.chain, first)")
+      && resignation.includes("if (isOperationsHeadDesignation(first.designation)) return null;"),
     "Cluster Manager resignations can resolve to Head / Area Operations"
   ]
 ];
