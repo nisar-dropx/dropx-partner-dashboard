@@ -29,6 +29,7 @@ import {
   resolveRosterBulkUploadWindow
 } from "@/lib/ops-pulse/recurring-roster-import";
 import { loadOpsStationManpower } from "@/lib/ops-pulse/station-manpower";
+import { isAfterLastWorkingDay, lastWorkingDayMessage } from "@/lib/roster-last-working-day";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { retireFullyReplacedRosterPlans } from "@/lib/roster-supersession";
 
@@ -177,11 +178,12 @@ async function collectApprovedWeekEntries(
     .maybeSingle();
   if (previous.error) throw new Error(previous.error.message);
 
-  const currentPeople = await loadOpsStationManpower(companyId, [station], indiaToday());
-  const allowedPeople = new Set(currentPeople.people.map((person) => `${person.workerType}:${person.id}`));
+  const currentPeople = await loadOpsStationManpower(companyId, [station], indiaToday(), { includeLeavers: true });
+  const allowedPeople = new Map(currentPeople.people.map((person) => [`${person.workerType}:${person.id}`, person]));
   const byKey = new Map<string, ApprovedWeekEntry>();
   const put = (entry: ApprovedWeekEntry) => {
-    if (!allowedPeople.has(`${entry.worker_type}:${entry.worker_id}`)) return;
+    const person = allowedPeople.get(`${entry.worker_type}:${entry.worker_id}`);
+    if (!person || isAfterLastWorkingDay(entry.roster_date, person.lastWorkingDate)) return;
     byKey.set(`${entry.worker_type}:${entry.worker_id}:${entry.roster_date}`, entry);
   };
 
@@ -597,12 +599,12 @@ export async function saveOpsRosterAssignments(input: { planId: string; changes:
     const planId = plan.id;
     const station = await authorisedStation(companyId, authorization, plan.location_id);
     const [manpower, shifts, policy] = await Promise.all([
-      loadOpsStationManpower(companyId, [station], indiaToday()),
+      loadOpsStationManpower(companyId, [station], indiaToday(), { includeLeavers: true }),
       db().from("hr_shifts").select("id").eq("company_id", companyId).eq("is_active", true),
       loadOpsRosteringPolicy(companyId, plan.location_id)
     ]);
     if (shifts.error) throw new Error(shifts.error.message);
-    const people = new Set(manpower.people.map((person) => `${person.workerType}:${person.id}`));
+    const people = new Map(manpower.people.map((person) => [`${person.workerType}:${person.id}`, person]));
     const shiftIds = new Set((shifts.data ?? []).map((shift) => shift.id));
     const today = indiaToday();
     const cutoffAsOf = input.viewWeekStart && validDate(input.viewWeekStart) && input.viewWeekStart > today
@@ -611,10 +613,13 @@ export async function saveOpsRosterAssignments(input: { planId: string; changes:
     const unique = new Map<string, RosterChange>();
     for (const change of input.changes) unique.set(`${change.workerType}:${change.workerId}:${change.date}`, change);
     for (const change of unique.values()) {
-      const validPerson = people.has(`${change.workerType}:${change.workerId}`);
+      const person = people.get(`${change.workerType}:${change.workerId}`);
       const validAssignment = change.remove || (change.dayType === "weekly_off" || (change.dayType === "working" && Boolean(change.shiftId && shiftIds.has(change.shiftId))));
-      if (!validPerson || !validDate(change.date) || change.date < plan.period_start || change.date > plan.period_end || !validAssignment) {
+      if (!person || !validDate(change.date) || change.date < plan.period_start || change.date > plan.period_end || !validAssignment) {
         return { ok: false, message: "A selected person, shift or date is outside this roster." };
+      }
+      if (!change.remove && person.lastWorkingDate && isAfterLastWorkingDay(change.date, person.lastWorkingDate)) {
+        return { ok: false, message: lastWorkingDayMessage(person.name, person.lastWorkingDate) };
       }
       if (isOpsRosterChangePastCutoff({
         rosterKind: plan.roster_kind,
@@ -944,7 +949,7 @@ export async function submitOpsRoster(planId: string): Promise<ActionResult> {
       return { ok: false, message: "This draft belongs to People rostering. Submit it from People instead." };
     }
     const station = await authorisedStation(companyId, authorization, plan.location_id);
-    const people = await loadOpsStationManpower(companyId, [station], indiaToday());
+    const people = await loadOpsStationManpower(companyId, [station], indiaToday(), { includeLeavers: true });
     const count = await db().from("hr_roster_entries").select("id", { count: "exact", head: true }).eq("company_id", companyId).eq("plan_id", planId);
     if (count.error) throw new Error(count.error.message);
     if (!people.people.length || !count.count) return { ok: false, message: "Add at least one roster assignment before applying this roster." };
@@ -1039,7 +1044,7 @@ export async function importOpsRosterWorkbook(formData: FormData): Promise<Actio
 
     const station = await authorisedStation(companyId, authorization, plan.location_id);
     const [manpower, shifts, policy] = await Promise.all([
-      loadOpsStationManpower(companyId, [station], indiaToday()),
+      loadOpsStationManpower(companyId, [station], indiaToday(), { includeLeavers: true }),
       db().from("hr_shifts").select("id,code").eq("company_id", companyId).eq("is_active", true),
       loadOpsRosteringPolicy(companyId, plan.location_id)
     ]);
@@ -1086,6 +1091,7 @@ export async function importOpsRosterWorkbook(formData: FormData): Promise<Actio
     const removals: Array<{ workerType: string; workerId: string; date: string }> = [];
     const errors: string[] = [];
     let skippedCutoff = 0;
+    let skippedAfterLastDay = 0;
 
     const pastCutoff = (date: string) => isOpsRosterChangePastCutoff({
       rosterKind: "dated",
@@ -1117,6 +1123,7 @@ export async function importOpsRosterWorkbook(formData: FormData): Promise<Actio
             }
             const shiftId = cell.kind === "working" ? resolveActiveRosterShift(shiftByCode, cell.shiftCode) : null;
             if (cell.kind === "working" && !shiftId) rowErrors.push(`${day.toLowerCase()} shift code is inactive or invalid`);
+            else if (person && isAfterLastWorkingDay(date, person.lastWorkingDate)) skippedAfterLastDay += 1;
             else if (person) {
               upserts.push({
                 company_id: companyId,
@@ -1160,6 +1167,10 @@ export async function importOpsRosterWorkbook(formData: FormData): Promise<Actio
           if (errors.length < 8) errors.push(`Row ${index + 2}: ${problem}`);
           continue;
         }
+        if (isAfterLastWorkingDay(date, person!.lastWorkingDate)) {
+          skippedAfterLastDay += 1;
+          continue;
+        }
         upserts.push({
           company_id: companyId,
           plan_id: plan.id,
@@ -1185,6 +1196,7 @@ export async function importOpsRosterWorkbook(formData: FormData): Promise<Actio
         ok: false,
         message: skippedCutoff
           ? `Nothing imported. ${skippedCutoff} cell${skippedCutoff === 1 ? "" : "s"} fell on past or locked dates and were skipped.`
+          : skippedAfterLastDay ? "Nothing imported. Every cell fell after the person's last working day."
           : "The workbook did not contain any roster cells to import for the selected period."
       };
     }
@@ -1234,7 +1246,8 @@ export async function importOpsRosterWorkbook(formData: FormData): Promise<Actio
 
     refreshRosterViews();
     const cellCount = upserts.length + removals.length;
-    const skipNote = skippedCutoff ? ` · ${skippedCutoff} past/locked day${skippedCutoff === 1 ? "" : "s"} skipped` : "";
+    const skipNote = (skippedCutoff ? ` · ${skippedCutoff} past/locked day${skippedCutoff === 1 ? "" : "s"} skipped` : "")
+      + (skippedAfterLastDay ? ` · ${skippedAfterLastDay} day${skippedAfterLastDay === 1 ? "" : "s"} after a last working day skipped` : "");
     return {
       ok: true,
       planId: plan.id,
@@ -1425,7 +1438,7 @@ export async function loadOpsRosterApprovalPreview(planId: string): Promise<{ ok
       id: stationResult.data.id,
       station_code: stationResult.data.station_code,
       station_name: stationResult.data.station_name
-    }], indiaToday());
+    }], indiaToday(), { includeLeavers: true });
     const shifts = new Map((shiftResult.data ?? []).map((shift) => [shift.id, shift]));
     const dates: string[] = [];
     for (let cursor = plan.data.period_start; cursor <= plan.data.period_end; cursor = addRosterDays(cursor, 1)) dates.push(cursor);

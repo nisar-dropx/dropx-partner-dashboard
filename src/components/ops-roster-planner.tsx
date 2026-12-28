@@ -20,6 +20,7 @@ import { cancelOpsRosterDraft, importOpsRosterWorkbook, loadOpsRosterWeekReadOnl
 import { OpsRosterDecisionHistory } from "@/components/ops-roster-decision-history";
 import type { OpsRosterDecision, OpsRosterEntry, OpsRosterHoliday, OpsRosterPerson, OpsRosterPlan, OpsRosterShift } from "@/lib/ops-pulse/rostering";
 import { formatShiftClock } from "@/lib/roster-plan-preference";
+import { isAfterLastWorkingDay, lastWorkingDayLabel, lastWorkingDayMessage } from "@/lib/roster-last-working-day";
 import { isRosterChangePastDeadline, rosterChangeDeadlineMessage } from "@/lib/roster-change-deadline";
 import {
   applyRosterDrop,
@@ -244,13 +245,22 @@ export function OpsRosterPlanner({
     }
     return projected;
   }, [assignments, dates, isRecurring, templateStart, visiblePeople]);
-  const coverage = useMemo(() => rosterCoverage(visiblePeople.map(personKey), dates, projectedAssignments), [dates, projectedAssignments, visiblePeople]);
+  const coverage = useMemo(() => {
+    const byKey = new Map(visiblePeople.map((person) => [personKey(person), person]));
+    return rosterCoverage([...byKey.keys()], dates, projectedAssignments, (key, date) => !isAfterLastWorkingDay(date, byKey.get(key)?.lastWorkingDate));
+  }, [dates, projectedAssignments, visiblePeople]);
   const submissionCoverage = useMemo(() => {
     const coverageDates = isRecurring
       ? rosterWeek(templateStart)
       : rosterWeek(templateStart).filter((date) => date <= livePeriodEnd);
-    const expected = people.length * coverageDates.length;
-    const ready = people.reduce((total, person) => total + coverageDates.filter((date) => assignments.has(cellKey(person, date))).length, 0);
+    let expected = 0;
+    let ready = 0;
+    for (const person of people) for (const date of coverageDates) {
+      // A repeating roster is a 7-day template, so its dates say nothing about the last day.
+      if (!isRecurring && isAfterLastWorkingDay(date, person.lastWorkingDate)) continue;
+      expected += 1;
+      if (assignments.has(cellKey(person, date))) ready += 1;
+    }
     return { expected, ready, missing: Math.max(0, expected - ready) };
   }, [assignments, isRecurring, livePeriodEnd, people, templateStart]);
   const activeShift = activeTool?.kind === "shift" ? shiftById.get(activeTool.shiftId) : null;
@@ -274,6 +284,12 @@ export function OpsRosterPlanner({
       : templateOrDate;
     return isRosterChangePastDeadline(cutoffDate, changeDeadlineHour, new Date(nowIso).getTime()) ? cutoffMessage : null;
   }, [changeDeadlineHour, cutoffMessage, isRecurring, livePeriodEnd, nowIso, today]);
+
+  /** Someone's own last working day. A shift left over after it can be removed, never added. */
+  const lastDayReason = useCallback((person: OpsRosterPerson, date: string, removing = false) =>
+    !removing && person.lastWorkingDate && isAfterLastWorkingDay(date, person.lastWorkingDate)
+      ? lastWorkingDayMessage(person.name, person.lastWorkingDate)
+      : null, []);
 
   useEffect(() => {
     // A router.refresh()/router.replace() we triggered ourselves (prepare/save/submit/
@@ -603,7 +619,7 @@ export function OpsRosterPlanner({
     if (!payload) return;
     dragDropHandledRef.current = true;
     if (!editingEnabledRef.current && !(await ensureEditing())) return;
-    const reason = lockReason(date, payload, assignmentAt(person, date));
+    const reason = lockReason(date, payload, assignmentAt(person, date)) ?? lastDayReason(person, date, payload.tool.kind === "clear");
     if (reason) {
       setMessage({ tone: "error", text: reason });
       return;
@@ -620,7 +636,7 @@ export function OpsRosterPlanner({
     }
     commitDrop(person, date, currentPayload);
     setCellPicker(null);
-  }, [assignmentAt, commitDrop, ensureEditing, isRecurring, lockReason, weekOffCapMessage]);
+  }, [assignmentAt, commitDrop, ensureEditing, isRecurring, lastDayReason, lockReason, weekOffCapMessage]);
 
   const removeAssignmentAtKey = useCallback((sourceKey: string) => {
     if (!editingEnabledRef.current) return;
@@ -647,7 +663,7 @@ export function OpsRosterPlanner({
     const rect = event.currentTarget.getBoundingClientRect();
     if (!editingEnabledRef.current && !(await ensureEditing())) return;
     const currentAssignment = assignmentAt(person, date, assignment);
-    const reason = lockReason(date, activeTool ? { tool: activeTool } : null, currentAssignment);
+    const reason = lockReason(date, activeTool ? { tool: activeTool } : null, currentAssignment) ?? lastDayReason(person, date, Boolean(currentAssignment));
     if (reason) {
       setMessage({ tone: "error", text: reason });
       return;
@@ -668,7 +684,7 @@ export function OpsRosterPlanner({
     const rect = event.currentTarget.getBoundingClientRect();
     void ensureEditing().then((ready) => {
       if (!ready) return;
-      const reason = lockReason(date, null, assignmentAt(person, date));
+      const reason = lockReason(date, null, assignmentAt(person, date)) ?? lastDayReason(person, date, Boolean(assignmentAt(person, date)));
       if (reason) setMessage({ tone: "error", text: reason });
       else openCellPicker(person, date, rect);
     });
@@ -685,9 +701,11 @@ export function OpsRosterPlanner({
       return;
     }
     const cells = people.filter((person) => selectedPeople.has(personKey(person))).flatMap((person) => [...selectedDates].map((date) => ({ person, date })));
-    const locked = cells.find((cell) => lockReason(cell.date, { tool: activeTool }, assignmentAt(cell.person, cell.date)));
+    const bulkReason = (cell: (typeof cells)[number]) => lockReason(cell.date, { tool: activeTool }, assignmentAt(cell.person, cell.date))
+      ?? lastDayReason(cell.person, cell.date, activeTool.kind === "clear");
+    const locked = cells.find((cell) => bulkReason(cell));
     if (locked) {
-      setMessage({ tone: "error", text: lockReason(locked.date, { tool: activeTool }, assignmentAt(locked.person, locked.date)) ?? cutoffMessage });
+      setMessage({ tone: "error", text: bulkReason(locked) ?? cutoffMessage });
       return;
     }
     // Checked as one batch, so applying Week Off to two selected days of the same
@@ -718,6 +736,7 @@ export function OpsRosterPlanner({
           ? nextRosterOccurrenceOnOrAfter(date, today)
           : date;
         if (isRosterChangePastDeadline(cutoffDate, changeDeadlineHour, new Date(nowIso).getTime())) continue;
+        if (lastDayReason(person, date)) continue;
         const key = cellKey(person, date);
         if (next.has(key)) continue;
         next.set(key, { dayType: "working", shiftId, notes: null });
@@ -1104,18 +1123,22 @@ export function OpsRosterPlanner({
           const holiday = holidayByDate.get(date);
           return <th key={date} className={holiday ? styles.holiday : ""}><label><input type="checkbox" checked={selectedDates.has(date)} onChange={() => setSelectedDates((current) => { const next = new Set(current); if (next.has(date)) next.delete(date); else next.add(date); return next; })} /><span>{dayLabel(date)}<strong>{dateLabel(date)}</strong>{holiday ? <small title={holiday.name}>{holiday.name}</small> : null}</span></label><div className={styles.coverage}><span>{dayCoverage?.working ?? 0} on</span><span>{dayCoverage?.weeklyOff ?? 0} off</span><span className={(dayCoverage?.unassigned ?? 0) ? styles.warning : ""}>{dayCoverage?.unassigned ?? 0} open</span></div></th>;
         })}</tr></thead>
-        <tbody>{visiblePeople.length ? visiblePeople.map((person) => <tr key={personKey(person)}><th className={styles.personColumn}><label><input type="checkbox" checked={selectedPeople.has(personKey(person))} onChange={() => setSelectedPeople((current) => { const next = new Set(current); if (next.has(personKey(person))) next.delete(personKey(person)); else next.add(personKey(person)); return next; })} /><span><strong>{person.name}</strong><small>{person.code} · {person.designation || (person.workerType === "employee" ? "Employee" : "Contractor")}</small><em>{person.workerType === "employee" ? "Employee" : "Independent contractor"}</em></span></label></th>{dates.map((date) => {
+        <tbody>{visiblePeople.length ? visiblePeople.map((person) => <tr key={personKey(person)}><th className={styles.personColumn}><label><input type="checkbox" checked={selectedPeople.has(personKey(person))} onChange={() => setSelectedPeople((current) => { const next = new Set(current); if (next.has(personKey(person))) next.delete(personKey(person)); else next.add(personKey(person)); return next; })} /><span><strong>{person.name}</strong><small>{person.code} · {person.designation || (person.workerType === "employee" ? "Employee" : "Contractor")}</small><em>{person.workerType === "employee" ? "Employee" : "Independent contractor"}</em>{person.lastWorkingDate ? <em>Last day {lastWorkingDayLabel(person.lastWorkingDate)}</em> : null}</span></label></th>{dates.map((date) => {
           const assignmentDate = isRecurring ? recurringTemplateDate(templateStart, date) : date;
           const key = cellKey(person, assignmentDate);
-          const assignment = assignments.get(key);
+          const afterLastDay = isAfterLastWorkingDay(date, person.lastWorkingDate);
+          // A repeating pattern simply stops at the last working day. A dated shift saved
+          // past it stays visible so it can be removed.
+          const assignment = afterLastDay && isRecurring ? undefined : assignments.get(key);
           const shift = assignment?.shiftId ? shiftById.get(assignment.shiftId) : null;
           const assignmentPayload = assignment ? rosterAssignmentToDragPayload(assignment, key) : null;
           const assignmentLabel = assignment?.dayType === "weekly_off" ? "Week Off" : shift?.code ?? "Assignment";
           const pickerOpen = cellPicker?.person.id === person.id && cellPicker.person.workerType === person.workerType && cellPicker.date === date;
-          const reason = lockReason(date, activeTool ? { tool: activeTool } : null, assignment);
+          const reason = lastDayReason(person, date) ?? lockReason(date, activeTool ? { tool: activeTool } : null, assignment);
+          const lockedText = afterLastDay ? "After last day" : "Locked";
           const cellLabel = reason ?? (assignment ? `${assignmentLabel} for ${person.name} on ${dateLabel(date)}. Drag to move or click to change.` : `Assign ${activeShift?.code ?? "selected shift"} to ${person.name} on ${dateLabel(date)}`);
           return <td key={date} data-roster-drop-key={key} data-roster-person-key={personKey(person)} data-roster-date={date} className={`${holidayByDate.has(date) ? styles.holiday : ""} ${dirtyKeys.has(key) ? styles.dirty : ""} ${dropTargetKey === key ? styles.dropTarget : ""} ${pickerOpen ? styles.pickerOpen : ""} ${reason ? styles.locked : ""}`} onDragEnter={(event) => { if (interactionAllowed) { event.preventDefault(); setDropTargetKey(key); } }} onDragOver={(event) => { if (interactionAllowed) { event.preventDefault(); event.dataTransfer.dropEffect = event.dataTransfer.effectAllowed === "move" ? "move" : "copy"; setDropTargetKey(key); } }} onDragLeave={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDropTargetKey((current) => current === key ? null : current); }} onDrop={(event) => { event.preventDefault(); const payload = decodeDrop(event); setDraggingLabel(null); setDropTargetKey(null); void dropPayload(person, date, payload); }}>
-            <button type="button" aria-label={cellLabel} title={reason ?? undefined} aria-haspopup={editingEnabled && Boolean(assignment) && !reason ? "dialog" : undefined} aria-expanded={pickerOpen || undefined} disabled={!interactionAllowed} draggable={interactionAllowed && !reason && Boolean(assignmentPayload)} onDragStart={(event) => { if (assignmentPayload && !reason) beginNativeDrag(event, assignmentPayload, assignmentLabel); else event.preventDefault(); }} onDragEnd={finishNativeDrag} onPointerDown={(event) => { if (assignmentPayload && !reason) beginPointerDrag(event, assignmentPayload, assignmentLabel); }} onClick={(event) => void handleCellClick(person, date, assignment, event)} onContextMenu={(event) => handleCellContextMenu(person, date, event)} className={`${styles.cell} ${assignment?.dayType === "weekly_off" ? styles.cellOff : shift ? styles.working : styles.emptyCell}${pickerOpen ? ` ${styles.pickerOpen}` : ""}${reason ? ` ${styles.lockedCell}` : ""}`} style={shift ? { "--shift-color": shift.color || "#cb4b65" } as CSSProperties : undefined}>{assignmentPayload && !reason ? <span className={styles.cellDragGrip} data-roster-drag-handle aria-hidden="true"><GripVertical size={11} /></span> : null}{assignment?.dayType === "weekly_off" ? <><strong>Week Off</strong><small>{reason ? "Locked" : "Rest day"}</small></> : shift ? <><strong>{shift.code}</strong><small>{reason ? "Locked" : `${compactTime(shift.startTime)}–${compactTime(shift.endTime)}`}</small></> : <><span>{reason ? "–" : "+"}</span><small>{reason ? "Locked" : "Assign"}</small></>}</button>
+            <button type="button" aria-label={cellLabel} title={reason ?? undefined} aria-haspopup={editingEnabled && Boolean(assignment) && !reason ? "dialog" : undefined} aria-expanded={pickerOpen || undefined} disabled={!interactionAllowed} draggable={interactionAllowed && !reason && Boolean(assignmentPayload)} onDragStart={(event) => { if (assignmentPayload && !reason) beginNativeDrag(event, assignmentPayload, assignmentLabel); else event.preventDefault(); }} onDragEnd={finishNativeDrag} onPointerDown={(event) => { if (assignmentPayload && !reason) beginPointerDrag(event, assignmentPayload, assignmentLabel); }} onClick={(event) => void handleCellClick(person, date, assignment, event)} onContextMenu={(event) => handleCellContextMenu(person, date, event)} className={`${styles.cell} ${assignment?.dayType === "weekly_off" ? styles.cellOff : shift ? styles.working : styles.emptyCell}${pickerOpen ? ` ${styles.pickerOpen}` : ""}${reason ? ` ${styles.lockedCell}` : ""}`} style={shift ? { "--shift-color": shift.color || "#cb4b65" } as CSSProperties : undefined}>{assignmentPayload && !reason ? <span className={styles.cellDragGrip} data-roster-drag-handle aria-hidden="true"><GripVertical size={11} /></span> : null}{assignment?.dayType === "weekly_off" ? <><strong>Week Off</strong><small>{reason ? lockedText : "Rest day"}</small></> : shift ? <><strong>{shift.code}</strong><small>{reason ? lockedText : `${compactTime(shift.startTime)}–${compactTime(shift.endTime)}`}</small></> : <><span>{reason ? "–" : "+"}</span><small>{reason ? lockedText : "Assign"}</small></>}</button>
           </td>;
         })}</tr>) : <tr><td colSpan={Math.max(2, dates.length + 1)} className={styles.empty}>{workerType === "employee" ? "No active employees are assigned to this station. Independent contractors are listed under Employees & contractors." : workerType === "contractor" ? "No active independent contractors are assigned to this station." : "No active people are assigned to this station."}</td></tr>}</tbody>
       </ReportTable>

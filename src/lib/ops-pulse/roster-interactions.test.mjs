@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { findRosterWeekOffCapBreach, isPastRosterWeek, rosterMonthMinWeekStart, rosterMonthMaxWeekStart } from './roster-interactions.ts';
+import { findRosterWeekOffCapBreach, isPastRosterWeek, rosterMonthMinWeekStart, rosterMonthMaxWeekStart, rosterCoverage } from './roster-interactions.ts';
 
 test('month week floor is the Monday on or before the 1st; forward reaches 4 weeks ahead', () => {
   assert.equal(rosterMonthMinWeekStart('2026-10-28'), '2026-09-28');
@@ -64,4 +64,10 @@ test('replacing an extra Week Off with a shift is always allowed (lets HR fix ol
 test("another person's Week Off in the same week does not count", () => {
   const current = new Map([['employee:other:2026-09-28', off()]]);
   assert.equal(findRosterWeekOffCapBreach(current, [{ targetKey: `${joseph}:2026-09-29`, payload: weekOff }]), null);
+});
+
+test('days after a last working day are not counted as open', () => {
+  const dates = ['2026-12-31', '2027-01-01'];
+  const coverage = rosterCoverage(['contractor:leaver', 'employee:staff'], dates, new Map(), (key, date) => key !== 'contractor:leaver' || date <= '2026-12-31');
+  assert.deepEqual(dates.map((date) => coverage.get(date).unassigned), [2, 1]);
 });

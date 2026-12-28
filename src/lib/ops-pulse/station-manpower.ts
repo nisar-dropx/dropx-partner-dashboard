@@ -1,6 +1,7 @@
 import "server-only";
 import { wfhCreditState } from "@/lib/wfh-attendance-credit";
 import { shiftBounds, shiftPunchMinute } from "@/lib/shift-attendance-view";
+import { rosterEligibleFilter, rosterLastWorkingDate } from "@/lib/roster-last-working-day";
 import { loadRosterSetupHints } from "@/lib/roster-setup-hints";
 import type { CodLocationRow } from "@/lib/ops-pulse/cod";
 import { compareRosterPlanPreference, formatShiftClock, isRosterPlanActiveOn } from "@/lib/roster-plan-preference";
@@ -65,6 +66,8 @@ export type OpsStationManpowerPerson = {
   designation: string;
   designationCode: string;
   locationId: string;
+  /** Set only with includeLeavers, for someone serving notice. */
+  lastWorkingDate?: string | null;
   availability: "Working" | "Completed" | "On leave" | "Roster off" | "Not reported";
   today: {
     workMode?: string | null;
@@ -167,17 +170,18 @@ export async function loadOpsStationManpower(
   companyId: string,
   locations: CodLocationRow[],
   asOf: string,
-  options: { historical?: boolean } = {}
+  /** includeLeavers keeps people serving notice until their last working day (rostering). */
+  options: { historical?: boolean; includeLeavers?: boolean } = {}
 ): Promise<OpsStationManpowerResult> {
   if (!supabaseAdmin) throw new Error("Supabase service role key is not configured.");
   if (!locations.length) return { asOf, people: [] };
   const admin = supabaseAdmin;
   const locationIds = new Set(locations.map((location) => location.id));
   const employeeQuery = admin.from("employees")
-    .select("id,employee_code,full_name,biometric_id,location_id,designation_id")
+    .select("id,employee_code,full_name,biometric_id,location_id,designation_id,people_lifecycle_status,last_working_date")
     .eq("company_id", companyId).is("deleted_at", null);
   const contractorQuery = admin.from("contractors")
-    .select("id,dropx_id,full_name,biometric_id,location_id,designation")
+    .select("id,dropx_id,full_name,biometric_id,location_id,designation,people_lifecycle_status,last_working_date")
     .eq("company_id", companyId).is("deleted_at", null);
   const engagementQuery = admin.from("hr_engagements")
     .select("id,worker_type,employee_id,contractor_id").eq("company_id", companyId);
@@ -189,8 +193,11 @@ export async function loadOpsStationManpower(
       .or(`is_active.eq.true,last_working_date.gte.${asOf}`);
     engagementQuery.lte("start_date", asOf).or(`end_date.is.null,end_date.gte.${asOf}`);
   } else {
-    employeeQuery.eq("is_active", true).not("people_lifecycle_status", "in", '("offboarding","offboarded")');
-    contractorQuery.eq("is_active", true).not("people_lifecycle_status", "in", '("offboarding","offboarded")');
+    for (const query of [employeeQuery, contractorQuery]) {
+      query.eq("is_active", true);
+      if (options.includeLeavers) query.or(rosterEligibleFilter(asOf));
+      else query.not("people_lifecycle_status", "in", '("offboarding","offboarded")');
+    }
     engagementQuery.eq("status", "active"); designationQuery.eq("is_active", true);
   }
 
@@ -241,6 +248,7 @@ export async function loadOpsStationManpower(
         code: employee.employee_code ?? "—",
         name: employee.full_name,
         biometricId: employee.biometric_id,
+        lastWorkingDate: rosterLastWorkingDate(employee.people_lifecycle_status, employee.last_working_date),
         locationId,
         designation,
         designationCode
@@ -262,6 +270,7 @@ export async function loadOpsStationManpower(
         code: contractor.dropx_id ?? "—",
         name: contractor.full_name,
         biometricId: contractor.biometric_id,
+        lastWorkingDate: rosterLastWorkingDate(contractor.people_lifecycle_status, contractor.last_working_date),
         locationId,
         designation,
         designationCode
@@ -450,6 +459,7 @@ export async function loadOpsStationManpower(
       designation: person.designation,
       designationCode: person.designationCode,
       locationId: person.locationId,
+      ...(options.includeLeavers ? { lastWorkingDate: person.lastWorkingDate } : {}),
       availability,
       today: {
         ...bounds,

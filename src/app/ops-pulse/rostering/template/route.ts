@@ -93,7 +93,7 @@ export async function GET(request: Request) {
     const today = indiaToday();
     const fallbackPeriodStart = rosterMonday(today);
     const [manpower, shiftsResult] = await Promise.all([
-      loadOpsStationManpower(companyId, stations, today),
+      loadOpsStationManpower(companyId, stations, today, { includeLeavers: true }),
       db().from("hr_shifts").select("id,code,name,start_time,end_time").eq("company_id", companyId).eq("is_active", true).order("start_time")
     ]);
     if (shiftsResult.error) throw new Error(shiftsResult.error.message);

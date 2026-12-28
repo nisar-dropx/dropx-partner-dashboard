@@ -99,10 +99,12 @@ export function rosterWeek(start: string) {
   return Array.from({ length: 7 }, (_, index) => moveIsoDate(start, index));
 }
 
-export function rosterCoverage(personKeys: string[], dates: string[], assignments: Map<string, RosterAssignmentValue>) {
+/** `isExpected` leaves out days a person is not due to work at all, such as after their last working day. */
+export function rosterCoverage(personKeys: string[], dates: string[], assignments: Map<string, RosterAssignmentValue>, isExpected: (personKey: string, date: string) => boolean = () => true) {
   return new Map(dates.map((date) => {
     const coverage: RosterCoverage = { working: 0, weeklyOff: 0, unassigned: 0 };
     for (const personKey of personKeys) {
+      if (!isExpected(personKey, date)) continue;
       const assignment = assignments.get(`${personKey}:${date}`);
       if (!assignment) coverage.unassigned += 1;
       else if (assignment.dayType === "weekly_off") coverage.weeklyOff += 1;

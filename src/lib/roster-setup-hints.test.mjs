@@ -85,3 +85,47 @@ test("actual Ops loader resolves transferred employee beyond first entry page",a
   assert.equal(result.people[0].today.rosterSetupStatus,null);
   assert(ranged.some(([table,offset])=>table==="hr_roster_entries"&&offset===500));
 });
+test("only rostering asks for people serving notice, and gets their last working day",async()=>{
+  const filters=[];
+  const person={full_name:"Leaving Person",biometric_id:null,location_id:"station"};
+  const tables={
+    employees:[{...person,id:"rejoined",employee_code:"E1",people_lifecycle_status:"active",last_working_date:"2026-10-01"}],
+    contractors:[{...person,id:"leaver",dropx_id:"C1",people_lifecycle_status:"offboarding",last_working_date:"2026-12-31"}]
+  };
+  const admin={from(table){
+    const rows=tables[table]??[];
+    const q={range:async()=>({data:[],error:null}),then:(resolve)=>Promise.resolve({data:rows,error:null}).then(resolve)};
+    for(const name of ["select","eq","is","in","lte","gte","neq","order","limit"]) q[name]=()=>q;
+    q.not=(field)=>{if(table in tables)filters.push([table,"not",field]);return q};
+    q.or=(value)=>{if(table in tables)filters.push([table,"or",value]);return q};
+    return q;
+  }};
+  const cache=new Map();
+  function load(path){
+    if(cache.has(path))return cache.get(path);
+    const m={exports:{}};
+    const code=ts.transpileModule(readFileSync(new URL(path+".ts",import.meta.url),"utf8"),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;
+    new Function("require","module","exports",code)(name=>name==="server-only"?{}:name==="@/lib/supabase-admin"?{supabaseAdmin:admin}:name.startsWith("@/lib/")?load("./"+name.slice(6)):require(name),m,m.exports);
+    cache.set(path,m.exports);return m.exports;
+  }
+  const {loadOpsStationManpower}=load("./ops-pulse/station-manpower");
+  const stations=[{id:"station",station_code:"TTA5",station_name:"Station"}];
+  const roster=await loadOpsStationManpower("company",stations,"2026-12-28",{includeLeavers:true});
+  const eligible="people_lifecycle_status.not.in.(offboarding,offboarded),and(people_lifecycle_status.eq.offboarding,last_working_date.gte.2026-12-28)";
+  assert.deepEqual(filters.splice(0),[["employees","or",eligible],["contractors","or",eligible]]);
+  assert.deepEqual(Object.fromEntries(roster.people.map(p=>[p.id,p.lastWorkingDate])),{rejoined:null,leaver:"2026-12-31"});
+  const dashboard=await loadOpsStationManpower("company",stations,"2026-12-28");
+  assert.deepEqual(filters.splice(0),[["employees","not","people_lifecycle_status"],["contractors","not","people_lifecycle_status"]]);
+  assert(dashboard.people.every(p=>!("lastWorkingDate" in p)));
+});
+test("every Ops rostering screen includes people serving notice until their last working day",()=>{
+  const read=path=>readFileSync(new URL(path,import.meta.url),"utf8");
+  for(const path of ["./ops-pulse/rostering.ts","../app/ops-pulse/rostering/actions.ts","../app/ops-pulse/rostering/template/route.ts"]){
+    const source=read(path);
+    const calls=source.match(/loadOpsStationManpower\(/g).length;
+    assert.equal(source.match(/\{ includeLeavers: true \}/g)?.length,calls,path);
+  }
+  const actions=read("../app/ops-pulse/rostering/actions.ts");
+  assert(actions.includes("!person || isAfterLastWorkingDay(entry.roster_date, person.lastWorkingDate)"));
+  assert(actions.includes("!change.remove && person.lastWorkingDate && isAfterLastWorkingDay(change.date, person.lastWorkingDate)"));
+});

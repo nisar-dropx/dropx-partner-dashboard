@@ -23,6 +23,7 @@ export type OpsRosterPerson = {
   name: string;
   designation: string;
   locationId: string;
+  lastWorkingDate?: string | null;
 };
 
 export type OpsRosterShift = {
@@ -542,7 +543,7 @@ function normalizePlan(row: Record<string, any>): OpsRosterPlan {
 export async function loadOpsRosterWorkspace(companyId: string, location: CodLocationRow) {
   const today = indiaToday();
   const [manpower, planResult, shiftResult] = await Promise.all([
-    loadOpsStationManpower(companyId, [location], today),
+    loadOpsStationManpower(companyId, [location], today, { includeLeavers: true }),
     db().from("hr_roster_plans")
       .select("id,name,location_id,period_start,period_end,status,decision_note,decided_at,approval_history,roster_kind,planning_channel,effective_from,superseded_at,revision_no,submitted_at,created_at,updated_at,created_by,updated_by,hr_roster_entries(id,worker_type,worker_id,roster_date,day_type,shift_id,notes),hr_roster_approval_steps(stage_no,stage_type,status,decision_note,decided_at,decided_by,approver_user_id)")
       .eq("company_id", companyId)
@@ -563,7 +564,8 @@ export async function loadOpsRosterWorkspace(companyId: string, location: CodLoc
     code: person.code,
     name: person.name,
     designation: person.designation,
-    locationId: person.locationId
+    locationId: person.locationId,
+    lastWorkingDate: person.lastWorkingDate ?? null
   }));
   const employeeIds = people.filter((person) => person.workerType === "employee").map((person) => person.id);
   const contractorIds = people.filter((person) => person.workerType === "contractor").map((person) => person.id);
