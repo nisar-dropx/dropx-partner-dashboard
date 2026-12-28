@@ -5,9 +5,22 @@ to their Store Manager in People. Requests go Store Manager, then the next manag
 Finance where the workflow has that stage. Exits use the reporting line, never job titles, and skip
 Team Leads and Shift/Store Incharges as approvers. Abdul is second only where no City Manager exists.
 
-A promotion at the same location now moves the team to the manager's new assignment. A transfer
-still needs an explicit handover. When a new Store Manager joins, map the team to them in People;
-this is not automatic. Leave or trip cover still sends a request to the covering manager.
+A promotion at the same location moves the team to the manager's new assignment. Leave or trip
+cover still sends a request to the covering manager.
+
+**Managers who leave or join** (`dropx-hrms` migration `20261228140000_manager_change_follow_through.sql`,
+function `hr_follow_manager_changes`, run every 5 minutes by the HRMS `approval-emails` cron):
+
+- The day after an approved last working day, the team moves to another live Store Manager at the same
+  dark store, otherwise to the next live manager up the line. Undecided manager steps move too.
+- A new SM or SRSM at a dark store gets the store team once per posting. Staff of another Store Manager
+  or under an incharge stay. A later manual change in People is not undone. Undecided exits, trips and
+  expense requests follow; leave, WFH and attendance are re-resolved by their HRMS routers.
+- A Store Manager who transfers leaves the store team at the store. Other managers keep their team.
+- Suspension moves nothing. HR, Finance and decided steps are never changed, and nobody approves twice.
+- `managers_without_successor` and `approvals_unresolved` in the cron log need HR to choose a manager.
+
+HRMS test: `pnpm test:manager-changes`.
 
 Migration `20261228120000_people_report_handover_and_store_routes.sql`; one-time correction
 `scripts/operations/20261228-one-approval-reporting-line-remap.sql` (audit source
