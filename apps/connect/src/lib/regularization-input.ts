@@ -23,6 +23,27 @@ export function missingPunchReason(currentIn: unknown, currentOut: unknown) {
 }
 
 /**
+ * Recorded punches a correction starts from. For "Missed IN" the only recorded
+ * punch is really the OUT, even though the day shows it as IN; when two punches
+ * exist the later one is the OUT.
+ */
+export function recordedClocksForReason(reason: string, inTime: string, outTime: string) {
+  if (reason !== "missed_in") return { currentIn: inTime, currentOut: outTime };
+  return { currentIn: "", currentOut: regularizationClock(outTime) ? outTime : inTime };
+}
+
+/**
+ * A new request may be raised after a closed one, or after an approved one that
+ * still left the day without an OUT (the database applies the same rule).
+ */
+export function canRaiseRegularization(status: string | null | undefined, inTime: string, outTime: string) {
+  if (!status) return true;
+  const state = status.toLowerCase();
+  if (state === "approved") return Boolean(regularizationClock(inTime)) && !regularizationClock(outTime);
+  return ["returned", "rejected", "cancelled"].includes(state);
+}
+
+/**
  * Clock OUT earlier than clock IN is a valid overnight shift (OUT next calendar day).
  * Matches hr_review_attendance_regularization, which adds one day when out <= in.
  * Only identical IN and OUT are rejected.

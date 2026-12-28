@@ -23,6 +23,7 @@ import {
   type HistoricalBackfillPunch
 } from "./attendance-rebuild-policy";
 import { wfhCreditState, wfhCreditLabel, type WfhCreditState } from "../wfh-attendance-credit";
+import { isManualRegularizationDay, regularizedPunchCount } from "./manual-regularization-day";
 import { regularizationPermissionWaivers } from "./regularization-permission-waivers";
 import { formatShiftClock, preferActiveRosterRow, preferActiveRosterRowsByKey, type RosterPlanPreference } from "../roster-plan-preference";
 import {
@@ -228,13 +229,6 @@ function normalizeDailyRows(rows: Partial<DailyRow>[]): DailyRow[] {
     manual_in_request_id: row.manual_in_request_id ?? null,
     manual_out_request_id: row.manual_out_request_id ?? null
   })).filter((row) => row.enrolment_id && row.punch_date);
-}
-
-function isManualRegularizationDay(row: DailyRow) {
-  return row.in_source === "manual_regularization"
-    || row.out_source === "manual_regularization"
-    || Boolean(row.manual_in_request_id || row.manual_out_request_id)
-    || /attendance regularized/i.test(String(row.remark ?? ""));
 }
 
 function normalizeBiometricId(value: string | null | undefined) {
@@ -2254,7 +2248,7 @@ export async function loadAttendanceReportRows({
       ? punchSummary.lastOutTime
       : row.out_time;
     const effectivePunchCount = regularized
-      ? Math.max(storedPunchCount, 2)
+      ? regularizedPunchCount(storedPunchCount, effectiveInTime, effectiveOutTime)
       : Math.max(storedPunchCount, punches.length);
     const creditState = wfhCreditState({ ...row, in_time: effectiveInTime, out_time: effectiveOutTime, punch_count: effectivePunchCount });
     // Score an approved regularization on its corrected clock span, not on a stored

@@ -1,5 +1,7 @@
 import "server-only";
 import { suspectMorningReversal } from "@/lib/biometric/night-window";
+import { biometricEnrolmentIdCandidates } from "@/lib/biometric/enrolment-resolution";
+import { isManualRegularizationDay } from "@/lib/biometric/manual-regularization-day";
 
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import type { ConnectAttendanceWorker } from "@/lib/connect-attendance-worker";
@@ -251,6 +253,14 @@ async function rebuildAttendanceDay(companyId: string, enrolmentId: string, punc
     .eq("calculated", true)
     .order("punch_time", { ascending: true });
   if (punchesResult.error) return;
+  // An approved regularization owns the day; a late OUT is added to it by the database.
+  const existingDays = await supabaseAdmin
+    .from("attendance_daily")
+    .select("in_source,out_source,manual_in_request_id,manual_out_request_id,remark")
+    .eq("company_id", companyId)
+    .in("enrolment_id", biometricEnrolmentIdCandidates(enrolmentId))
+    .eq("punch_date", punchDate);
+  if (existingDays.error || (existingDays.data ?? []).some(isManualRegularizationDay)) return;
   const times = (punchesResult.data ?? []).map((row) => row.punch_time).filter(Boolean) as string[];
   const first = times[0] ?? null;
   const last = times.length > 1 ? times[times.length - 1] : null;

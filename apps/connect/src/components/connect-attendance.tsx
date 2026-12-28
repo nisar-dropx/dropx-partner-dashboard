@@ -30,8 +30,10 @@ import {
 } from "@/lib/attendance-insights";
 import { readJsonResponse, userFacingError } from "@/lib/user-facing-error";
 import {
+  canRaiseRegularization,
   isOvernightRegularizationPair,
   missingPunchReason,
+  recordedClocksForReason,
   regularizationClock,
   regularizationTimeInput,
   regularizationWorkHoursLabel
@@ -250,8 +252,7 @@ function emptyAttendanceRow(date: string): Row {
 }
 
 function canSubmitRegularization(row: Row) {
-  if (!row.regularization) return true;
-  return ["returned", "rejected", "cancelled"].includes(String(row.regularization.status).toLowerCase());
+  return canRaiseRegularization(row.regularization ? String(row.regularization.status) : null, row.inTime, row.outTime);
 }
 
 function localIsoDate(date = new Date()) {
@@ -957,11 +958,13 @@ function RegularizationSheet({
     const insight = attendanceDayInsight(row);
     return insight.payDayType === "week_off" || insight.payDayType === "paid_holiday" || insight.calendarClass === "week-off";
   })();
+  // After an approved correction this is a new request for the punch still missing, not an edit of the old one.
+  const editable = String(row.regularization?.status ?? "").toLowerCase() === "approved" ? null : row.regularization;
   const [reason, setReason] = useState(() => {
-    const previous = row.regularization?.reasonCode;
+    const previous = editable?.reasonCode;
     return previous && previous !== "other" ? previous : (missingReason || (restDayClaim ? "missed_both" : ""));
   });
-  const [remarks, setRemarks] = useState(row.regularization?.remarks || "");
+  const [remarks, setRemarks] = useState(editable?.remarks || "");
   const [attachment, setAttachment] = useState<File | null>(null);
   const [attachmentOut, setAttachmentOut] = useState<File | null>(null);
   const needsDualProof = reason === "missed_both";
@@ -969,10 +972,7 @@ function RegularizationSheet({
   const requestsInTime = ["missed_in", "incorrect_in", "missed_both", "late_in_permission"].includes(reason);
   const requestsOutTime = ["missed_out", "incorrect_out", "missed_both", "early_out_permission"].includes(reason);
 
-  // When the user picks "Missed IN punch", the existing recorded punch is actually the OUT.
-  // Reclassify: treat row.inTime as the effective currentOut so the API stores it correctly.
-  const effectiveCurrentIn = reason === "missed_in" ? "" : row.inTime;
-  const effectiveCurrentOut = reason === "missed_in" ? (row.inTime || row.outTime) : row.outTime;
+  const { currentIn: effectiveCurrentIn, currentOut: effectiveCurrentOut } = recordedClocksForReason(reason, row.inTime, row.outTime);
   const recordedWorkHours = row.workHours || regularizationWorkHoursLabel(row.inTime, row.outTime);
   const previewIn = requestsInTime ? inTime : effectiveCurrentIn;
   const previewOut = requestsOutTime ? outTime : effectiveCurrentOut;
@@ -1013,11 +1013,11 @@ function RegularizationSheet({
       setError("Enter a short explanation (at least 5 characters).");
       return;
     }
-    if (!attachment && !row.regularization?.hasAttachment) {
+    if (!attachment && !editable?.hasAttachment) {
       setError(`Upload workplace CCTV proof with a visible timestamp matching the ${proofTimeLabel}.`);
       return;
     }
-    if (needsDualProof && !attachmentOut && !row.regularization?.hasAttachmentOut) {
+    if (needsDualProof && !attachmentOut && !editable?.hasAttachmentOut) {
       setError("Upload separate CCTV proof for both IN and OUT times.");
       return;
     }
@@ -1109,7 +1109,7 @@ function RegularizationSheet({
           <Info aria-hidden="true" />
           <span><strong>Workplace CCTV proof is mandatory</strong>Upload a clear screenshot showing you were present at the workplace at the {proofTimeLabel}. The CCTV date and time must be visible; you do not need to be standing near the biometric device. No CCTV available? Contact the Workforce team for an exception review; do not upload a dummy image.</span>
         </div>
-        <label className="dx-attachment required"><Paperclip /><span>{attachment?.name || (row.regularization?.hasAttachment ? "Existing proof attached · choose to replace" : needsDualProof ? "Upload IN-time CCTV proof" : "Upload workplace CCTV proof")}</span><em>Required</em><input accept={REGULARIZATION_PROOF_ACCEPT} required={!row.regularization?.hasAttachment && !needsDualProof} type="file" onChange={async (event) => {
+        <label className="dx-attachment required"><Paperclip /><span>{attachment?.name || (editable?.hasAttachment ? "Existing proof attached · choose to replace" : needsDualProof ? "Upload IN-time CCTV proof" : "Upload workplace CCTV proof")}</span><em>Required</em><input accept={REGULARIZATION_PROOF_ACCEPT} required={!editable?.hasAttachment && !needsDualProof} type="file" onChange={async (event) => {
           const file = event.target.files?.[0] ?? null;
           if (!file) { setAttachment(null); return; }
           if (!isRegularizationProofFile(file)) {
@@ -1128,7 +1128,7 @@ function RegularizationSheet({
           }
           setAttachment(ready);
         }} /></label>
-        {needsDualProof ? <label className="dx-attachment required"><Paperclip /><span>{attachmentOut?.name || (row.regularization?.hasAttachmentOut ? "Existing OUT proof attached · choose to replace" : "Upload OUT-time CCTV proof")}</span><em>Required</em><input accept={REGULARIZATION_PROOF_ACCEPT} required={!row.regularization?.hasAttachmentOut} type="file" onChange={async (event) => {
+        {needsDualProof ? <label className="dx-attachment required"><Paperclip /><span>{attachmentOut?.name || (editable?.hasAttachmentOut ? "Existing OUT proof attached · choose to replace" : "Upload OUT-time CCTV proof")}</span><em>Required</em><input accept={REGULARIZATION_PROOF_ACCEPT} required={!editable?.hasAttachmentOut} type="file" onChange={async (event) => {
           const file = event.target.files?.[0] ?? null;
           if (!file) { setAttachmentOut(null); return; }
           if (!isRegularizationProofFile(file)) {
@@ -1149,7 +1149,7 @@ function RegularizationSheet({
         }} /></label> : null}
         <p className="dx-evidence-format">JPG, PNG, WebP or HEIC · maximum 5 MB · timestamp must match the requested attendance time{needsDualProof ? " · upload one file per corrected punch" : ""}</p>
         {error ? <p className="dx-form-error">{error}</p> : null}
-        <div className="dx-sheet-actions"><button className="secondary" onClick={onClose} type="button">Cancel</button><button disabled={saving || (!attachment && !row.regularization?.hasAttachment) || (needsDualProof && !attachmentOut && !row.regularization?.hasAttachmentOut)} type="submit">{saving ? "Submitting..." : "Submit request"}</button></div>
+        <div className="dx-sheet-actions"><button className="secondary" onClick={onClose} type="button">Cancel</button><button disabled={saving || (!attachment && !editable?.hasAttachment) || (needsDualProof && !attachmentOut && !editable?.hasAttachmentOut)} type="submit">{saving ? "Submitting..." : "Submit request"}</button></div>
       </form>
     </aside>
   </>;

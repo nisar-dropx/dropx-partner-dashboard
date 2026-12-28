@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  canRaiseRegularization,
   isOvernightRegularizationPair,
   missingPunchReason,
+  recordedClocksForReason,
   regularizationClock,
   regularizationTimeInput,
   regularizationWorkHoursLabel,
@@ -127,6 +129,21 @@ test('single-punch corrections and permissions retain the untouched punch', () =
   assert.equal(regularizationClock('24:00'), '');
   assert.equal(regularizationClock('--:--'), '');
   assert.equal(missingPunchReason('--:--', '--:--'), 'missed_both');
+});
+
+test('Missed IN keeps the last punch as OUT; a lone punch becomes the OUT', () => {
+  assert.deepEqual(recordedClocksForReason('missed_in', '13:35', '20:25'), { currentIn: '', currentOut: '20:25' });
+  assert.deepEqual(recordedClocksForReason('missed_in', '18:15', '--:--'), { currentIn: '', currentOut: '18:15' });
+  assert.deepEqual(recordedClocksForReason('incorrect_in', '12:07', '--:--'), { currentIn: '12:07', currentOut: '--:--' });
+});
+
+test('an approved day can be raised again only while its OUT is missing', () => {
+  assert.equal(canRaiseRegularization(null, '', ''), true);
+  assert.equal(canRaiseRegularization('approved', '09:00', '--:--'), true);
+  assert.equal(canRaiseRegularization('approved', '09:00', '18:15'), false);
+  assert.equal(canRaiseRegularization('approved', '--:--', '--:--'), false);
+  for (const status of ['pending', 'pending_manager', 'pending_hr']) assert.equal(canRaiseRegularization(status, '09:00', ''), false);
+  for (const status of ['Returned', 'rejected', 'cancelled']) assert.equal(canRaiseRegularization(status, '09:00', '18:00'), true);
 });
 
 test('work hours label shows the span people will be scored on', () => {

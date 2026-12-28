@@ -151,6 +151,13 @@ test('an approved regularization that is still short is scored on its corrected 
   assert.equal(row.outTime, '14:00'); assert.equal(row.attendanceStatus, 'Half Day'); assert.equal(body.summary.halfDay, 1);
 });
 
+test('an approved IN correction with no OUT needs review, it is not Absent', async () => {
+  const f = fixture(); f.data.attendance_daily[2] = daily(5, 0, { punch_count: 2, out_time: null, in_source: 'manual_regularization', manual_in_request_id: 'approved-correction', remark: 'Attendance regularized: missed in' });
+  const body = await f.run(); const row = body.rows.find(r => r.date === date(5));
+  assert.equal(row.attendanceStatus, 'Needs Review'); assert.equal(row.payDayType, 'needs_review'); assert.equal(row.punchCount, 1);
+  assert.equal(body.summary.absent, 2); assert.equal(body.summary.needsReview, 1);
+});
+
 test('pending replacement roster cannot replace the approved baseline', async () => {
   const f = fixture(); const pending = { ...weekly, id: 'pending', effective_from: '2026-10-05', revision_no: 20, status: 'pending' };
   f.data.hr_roster_plans.push(pending);
