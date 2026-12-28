@@ -496,7 +496,8 @@ async function ensureDropxAccess(input: {
       company_id: source.companyId,
       user_id: userId,
       role_id: peopleRole.data.id,
-      role_code: peopleRole.data.code,
+      // The portal role code (PEOPLE_HRE), not hr_roles' internal CENTRAL_* code: HR checks read it.
+      role_code: rolesById.get(peopleProduct?.default_role_id ?? primaryRoleId)?.code ?? peopleRole.data.code,
       location_ids: peopleLocationIds,
       all_locations: peopleAllLocations,
       is_active: includesPeople,
