@@ -1,6 +1,7 @@
 "use client";
 import { useMemo, useRef, useState } from "react";
 import {useSearchParams} from "next/navigation";
+import { RedisputeTableButton } from "./loss-redispute-status";
 import { LossFinalOutcomeBatch } from "./loss-final-outcome-batch";
 import { LossCaseResponse } from "./loss-case-response";
 import { LossLscTicketBatch } from "./loss-lsc-ticket-batch";
@@ -134,6 +135,7 @@ export function LossRedisputeDesk({rows,windows,canActivate,stations=[],clusterO
   return <section className={`${styles.panel} ${ui.desk} ${cards.desk}`} aria-busy={busy}>
     <div className={styles.panelHead}><div><h2>{title}</h2><small>{shown.length} shipments · ₹{shown.reduce((sum,w)=>sum+(byKey.get(keyOf(w))?.amount||0),0).toLocaleString('en-IN',{maximumFractionDigits:2})}</small></div>
       <input className={cards.search} aria-label="Find redispute or Shipment ID" placeholder="Search Shipment ID, station or ticket" value={query} disabled={busy} onChange={e=>{setQuery(e.target.value);clearSelection();}}/>
+      <RedisputeTableButton months={filters.month} />
       {mayExport?<button type="button" className={styles.button} disabled={exporting} onClick={()=>void download()}>{exporting?'Preparing…':'Download all results'}</button>:null}
     </div>
     {mayExport?<div className={styles.toolbar}><button type="button" className={styles.button} disabled={exporting||!shown.some(w=>redisputeProgress(w).readyForTicket)} onClick={()=>void download(true)}>Download for TT · {shown.filter(w=>redisputeProgress(w).readyForTicket).length} ready</button><small>Approved station submissions, with reasons and evidence. Exporting does not mark a TT as filed.</small></div>:null}
