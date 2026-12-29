@@ -1,0 +1,48 @@
+.modal {
+  width: min(1500px, 96vw); max-width: 96vw; max-height: 92dvh; margin: auto; padding: 16px;
+  border: 1px solid #d9e3ef; border-radius: 14px; background: white; color: #21334d;
+  box-sizing: border-box; font-size: 12px; text-align: left; overflow: auto; overscroll-behavior: contain;
+  box-shadow: 0 20px 70px #14253c33;
+}
+.modal::backdrop { background: #16283f80; }
+.modal[open] { display: flex; flex-direction: column; gap: 12px; }
+.modal > * { flex-shrink: 0; }
+.head, .tools, .metrics { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.head h2 { margin: 0; font-size: 17px; }
+.head span { margin-right: auto; color: #556580; }
+.tools { align-items: flex-end; }
+.tools > div { flex: 1 1 150px; }
+.tools > div:nth-child(n+4) { flex-basis: 190px; }
+.tools > input { flex: 1 1 200px; border: 1px solid #dbe3ed; padding: 8px; min-height: 38px; border-radius: 8px; font: inherit; }
+.tools :global(.fc-multi-menu) { width: 100%; box-sizing: border-box; min-width: 0; }
+.tools :global(.fc-multi-menu-head) { flex-wrap: wrap; }
+.tools :global(.fc-multi-search) input { min-width: 0; }
+.metrics { background: #f1f6fb; border-radius: 7px; padding: 8px 12px; gap: 8px 20px; color: #475e7b; }
+.metrics strong, .metrics b { color: #182f4b; font-variant-numeric: tabular-nums; }
+.summary summary { cursor: pointer; font-weight: 650; width: fit-content; }
+.summary .scroll { margin-top: 8px; max-height: 22dvh; }
+.scroll { overflow: auto; border: 1px solid #e1e8f0; border-radius: 8px; }
+.modal > .scroll { min-height: 150px; flex-shrink: 1; max-height: 56dvh; }
+.scroll table { width: 100%; border-spacing: 0; border-collapse: separate; font-size: 12px; font-variant-numeric: tabular-nums; }
+.scroll td, .scroll th { white-space: nowrap; text-align: left; padding: 7px 9px; border-bottom: 1px solid #e8eef5; }
+.scroll th { position: sticky; top: 0; z-index: 2; color: #fff; background: #203d62; }
+.scroll th button { background: transparent; border: none; cursor: pointer; color: inherit; padding: 0; font: inherit; }
+.scroll td { background: white; }
+.scroll tr:nth-child(even) td { background: #f7f9fc; }
+.scroll tr:hover td { background: #edf5ff; }
+.scroll td:first-child, .scroll th:first-child { position: sticky; left: 0; font-weight: 650; border-right: 1px solid #dce5ee; }
+.scroll td:first-child { z-index: 1; }
+.scroll th:first-child { z-index: 3; }
+.scroll td[data-money=true] { text-align: right; }
+.badge { display: inline-block; padding: 3px 6px; font-weight: 600; font-size: 11px; background: #e9eff7; color: #394e6a; border-radius: 5px; }
+.badge[data-status="Awaiting Amazon response"], .badge[data-status="Partially recovered"] { background: #fff1cf; color: #844808; }
+.badge[data-status="Rejected"], .badge[data-status="Needs review"] { background: #ffe9e7; color: #a22e26; }
+.badge[data-status="Recovered"], .badge[data-status^="Approved"] { background: #daf5ea; color: #125f46; }
+.modal > small { color: #52657e; font-size: 11px; }
+@media (max-width: 650px) {
+  .modal { padding: 10px; }
+  .head span { order: 1; width: 100%; }
+  .head h2 { margin-right: auto; }
+  .tools > div, .tools > div:nth-child(n+4) { flex-basis: 45%; }
+  .modal > .scroll { min-height: 240px; }
+}
