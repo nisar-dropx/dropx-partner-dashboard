@@ -55,6 +55,7 @@ export function AdhocReasonSelector({
   const vehicles = rule && data ? eligibleAdhocVehicles(rule, data.vehicles, date) : [];
   const breakdown = isBreakdownVehicleReason(rule);
   const showDropdown = usesAdhocVehicleDropdown(rule);
+  const leaveRule = data?.rules.find(r => r.reason_key === "company_driver_leave");
 
   return (
     <span style={{ display: "grid", gap: 8 }}>
@@ -90,6 +91,12 @@ export function AdhocReasonSelector({
         </span>
       ) : null}
 
+      {leaveRule && rule === leaveRule && (
+        <small>Use for a replacement van when the driver is on leave. Enter the driver’s name in remarks. For a driver alone, use Ad hoc Driver.</small>
+      )}
+      {breakdown && rule?.source_code === "OWN" && leaveRule && (
+        <small role="status">For vehicle failure only. If the driver is on leave, select “{leaveRule.label}”.</small>
+      )}
       {showDropdown ? (
         <>
           <span>{breakdown ? "Vehicle being replaced *" : "Vehicle / partner being replaced *"}</span>

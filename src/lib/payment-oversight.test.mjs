@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { canOverseePayment, paymentPendingAge } from './payment-oversight-policy.ts';
 import { resolvePaymentCover, paymentRoutingDay } from './payment-delegation-policy.ts';
 import { matchesCurrentPaymentAssignee, hasInitialApprovalForStage } from './payment-stage-policy.ts';
-import { isPendingPaymentApproval } from './payment-pending-approval.ts';
+import { isPendingPaymentApproval, paymentOwnerLabel } from './payment-pending-approval.ts';
 import { buildPaymentApprovalFlow } from './payment-approval-flow.ts';
 
 const auth = { hasAllLocationAccess:false, locationScopeIds:['NLRE'], permissions:{payment_approvals:{canView:true}} };
@@ -62,4 +62,14 @@ test('acting approval satisfies its recorded required stage without granting ano
   const steps=[{step_order:1,is_required:true,candidates:[{role_id:'cm',scope:'station'}]},{step_order:2,is_required:true,candidates:[{role_id:'bh',scope:'company'}]}];
   assert.equal(hasInitialApprovalForStage(steps,2,[{action:'approved',approver_role_id:'hlm',approval_step_order:1}]),true);
   assert.equal(hasInitialApprovalForStage(steps,2,[{action:'approved',approver_role_id:'cm',approval_step_order:2}]),false);
+});
+
+test('payment owner distinguishes shared queues from unassigned and closed stages', () => {
+  const row = {status:'pending',approval_status:'PENDING',current_approver_role_ids:['one','two'],
+    approval_routing_reason:'Current People assignment; shared company role pool'};
+  assert.equal(paymentOwnerLabel(row), 'Shared approval queue');
+  assert.equal(paymentOwnerLabel({...row,current_approver_user_id:'id'},'Owner'), 'Owner');
+  assert.equal(paymentOwnerLabel({...row,approval_status:'NO_APPROVER_CONFIGURED'}), 'Approver not configured');
+  assert.equal(paymentOwnerLabel({...row,approval_routing_reason:null}), 'Approver not configured');
+  assert.equal(paymentOwnerLabel({...row,approval_status:'PROCESSED'}), '—');
 });

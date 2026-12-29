@@ -146,7 +146,7 @@ async function loadApprovalFlow(companyId: string, request: PaymentRequestRow, h
   const personName = new Map(((people.data ?? []) as Array<{ id: string; full_name: string | null; email: string | null }>)
     .map((person) => [person.id, person.full_name || person.email || "Unknown user"]));
   const roleName = new Map(((roles.data ?? []) as Array<{ id: string; name: string | null }>).map((role) => [role.id, role.name || "Role"]));
-  const rolesLabel = (ids: string[]) => ids.map((id) => roleName.get(id)).filter(Boolean).join(" / ") || "Not configured";
+  const rolesLabel = (ids: string[]) => [...new Set(ids.map((id) => roleName.get(id)).filter(Boolean))].join(" / ") || "Not configured";
 
   return {
     steps: flow.map((step) => ({

@@ -1,7 +1,7 @@
 import { PaymentTracker } from "@/components/payment-tracker";
 
 import { ReportTable } from "@/components/report-table";
-import { isPendingPaymentApproval } from '@/lib/payment-pending-approval';
+import { isPendingPaymentApproval, paymentOwnerLabel } from '@/lib/payment-pending-approval';
 import { AppShell } from "@/components/app-shell";
 import { PageHead } from "@/components/page-head";
 import { PaymentApprovalFilters, type PaymentApprovalFilterOption } from "@/components/payment-approval-filters";
@@ -276,7 +276,7 @@ async function loadApprovals(companyId: string, authorization: AuthorizationCont
     return [JSON.stringify(row), row];
   })).values()];
   const ownerIds = [...new Set(requests.map(row => row.current_approver_user_id).filter((id): id is string => Boolean(id)))];
-  const roleIds = [...new Set(requests.map(row => row.current_approver_role_id).filter((id): id is string => Boolean(id)))];
+  const roleIds = [...new Set(requests.flatMap(row => [row.current_approver_role_id, ...(row.current_approver_role_ids || [])]).filter((id): id is string => Boolean(id)))];
   const [owners, roles] = await Promise.all([
     ownerIds.length ? supabaseAdmin.from("profiles").select("id,full_name,email").eq("company_id", companyId).in("id", ownerIds) : { data: [] },
     roleIds.length ? supabaseAdmin.from("user_roles").select("id,name").eq("company_id", companyId).in("id", roleIds) : { data: [] }
@@ -285,8 +285,9 @@ async function loadApprovals(companyId: string, authorization: AuthorizationCont
   const roleNames = new Map((roles.data ?? []).map(row => [row.id, row.name]));
   return {
     requests: requests.map(row => ({ ...row,
-      currentOwner: ownerNames.get(row.current_approver_user_id) ?? (isPendingPaymentApproval(row) ? "Approver not configured" : "—"),
-      currentRole: roleNames.get(row.current_approver_role_id) ?? ""
+      currentOwner: paymentOwnerLabel(row, ownerNames.get(row.current_approver_user_id)),
+      currentRole: row.current_approver_user_id ? roleNames.get(row.current_approver_role_id) ?? ""
+        : [...new Set([row.current_approver_role_id, ...(row.current_approver_role_ids || [])].map(id => roleNames.get(id)).filter(Boolean))].join(" / ")
     })),
     eligibleIds,
     canDownloadProcessData: Boolean(authorization.roleId && (processHeadsResult.count ?? 0) > 0),

@@ -9,3 +9,16 @@ export function isPendingPaymentApproval(request: {
   if (['DRAFT', 'FINAL_APPROVED', 'OWNER_APPROVED', 'RE_APPROVED', 'REJECTED', 'RETURNED', 'CANCELLED', 'PROCESSING', 'PROCESSED'].includes(status)) return false;
   return Boolean(request.current_approver_user_id || request.current_approver_role_id || request.current_approver_role_ids?.length || ['PENDING', 'RESUBMITTED', 'RE_PENDING', 'NO_APPROVER_CONFIGURED'].includes(status));
 }
+
+/** A shared stage deliberately has no named assignee. A missing target is different. */
+export function paymentOwnerLabel(
+  row: Parameters<typeof isPendingPaymentApproval>[0] & { approval_routing_reason?: string | null },
+  person?: string | null
+) {
+  if (!isPendingPaymentApproval(row)) return "—";
+  if (row.approval_status === "NO_APPROVER_CONFIGURED") return "Approver not configured";
+  if (row.current_approver_user_id) return person || "Assigned approver";
+  if ((row.current_approver_role_id || row.current_approver_role_ids?.length) &&
+      /shared company role pool/i.test(row.approval_routing_reason || "")) return "Shared approval queue";
+  return "Approver not configured";
+}
