@@ -60,3 +60,14 @@ test("all breakdown reasons strictly filter Fleet, source, date and existing rep
   assert.equal(eligibleAdhocVehicles({reason_key:"odcd_absent",source_code:"ODCD",required_statuses:[]}, [{source:"ODCD",status:"active",deploymentDate:"2026-10-01",unavailable:false}], "2026-11-04").length, 0);
   assert.equal(eligibleAdhocVehicles({reason_key:"odcd_absent",source_code:"ODCD",required_statuses:[]}, [{source:"ODCD",odcdWorker:"Test DA",status:"active",deploymentDate:"2026-10-01",unavailable:false}], "2026-11-04").length, 1);
 });
+
+test("company driver leave is limited to unavailable company vans without a conflicting reservation", () => {
+  const rule = { reason_key:"company_driver_leave", source_code:"OWN", required_statuses:["inactive","on_leave"], approval_steps:null };
+  const van = { source:"OWN", status:"inactive", replacementEligible:true, deploymentDate:"2026-12-01", unavailable:false };
+  const choices = [van, {...van,status:"on_leave"}, {...van,status:"under_service"}, {...van,status:"breakdown"},
+    {...van,unavailable:true}, {...van,source:"VNV"}, {...van,source:"ODCD"}, {...van,replacementEligible:false},
+    {...van,deploymentDate:"2026-12-30"}, {...van,status:"operational"}];
+  assert.deepEqual(eligibleAdhocVehicles(rule,choices,"2026-12-29"),choices.slice(0,2));
+  assert.equal(isBreakdownVehicleReason(rule),false);
+  assert.equal(usesAdhocVehicleDropdown(rule),true);
+});

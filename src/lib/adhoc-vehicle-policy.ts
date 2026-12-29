@@ -44,6 +44,8 @@ export function eligibleAdhocVehicles(rule: AdhocRule, vehicles: AdhocVehicle[],
   return vehicles.filter(
     (v) =>
       v.source === rule.source_code &&
+      (rule.reason_key !== 'company_driver_leave' ||
+        (v.source === 'OWN' && v.replacementEligible === true && ['inactive', 'on_leave'].includes(v.status))) &&
       (rule.reason_key !== 'odcd_absent' || Boolean(v.odcdWorker)) &&
       (!v.deploymentDate || v.deploymentDate <= date) &&
       (isBreakdownVehicleReason(rule)
