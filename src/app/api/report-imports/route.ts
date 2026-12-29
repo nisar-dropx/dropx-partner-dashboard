@@ -1,7 +1,8 @@
 import { inboundServingStation } from "@/lib/inbound-serving-station";
 import { amazonProductionCounts } from "@/lib/amazon-production-counts";
+import { mapWithConcurrency } from "@/lib/bounded-concurrency";
 export const dynamic = "force-dynamic";
-export const maxDuration = 300;
+export const maxDuration = 800;
 
 import crypto from "crypto";
 import * as XLSX from "xlsx";
@@ -1877,32 +1878,33 @@ async function recalculateCps(
   options: { strict?: boolean } = {}
 ) {
   if (!supabaseAdmin) return;
+  const admin = supabaseAdmin;
   const pairs = Array.from(new Map(touched
     .filter((item) => item.stationCode && item.workDate)
     .map((item) => [`${item.workDate}|${item.stationCode}`, { workDate: item.workDate!, stationCode: item.stationCode! }])
   ).values());
 
-  for (const pair of pairs) {
+  await mapWithConcurrency(pairs, 6, async (pair) => {
     const [shipments, fuel, cashbook, target] = await Promise.all([
-      supabaseAdmin
+      admin
         .from("cps_shipment_daily")
         .select("total_delivery, total_activity, c_return, mfn, mfn_return, da_total_pay")
         .eq("company_id", companyId)
         .eq("work_date", pair.workDate)
         .eq("station_code", pair.stationCode),
-      supabaseAdmin
+      admin
         .from("cps_fuel_daily")
         .select("amount, provider, product, vehicle_no")
         .eq("company_id", companyId)
         .eq("transaction_date", pair.workDate)
         .eq("station_code", pair.stationCode),
-      supabaseAdmin
+      admin
         .from("cps_cashbook_daily")
         .select("amount, cps_head, cps_sub_head, category, expense_type")
         .eq("company_id", companyId)
         .eq("expense_date", pair.workDate)
         .eq("station_code", pair.stationCode),
-      supabaseAdmin
+      admin
         .from("cps_station_targets")
         .select("target_cps")
         .eq("company_id", companyId)
@@ -1918,7 +1920,7 @@ async function recalculateCps(
       if (options.strict) {
         throw new Error(`CPS source read failed for ${pair.stationCode} on ${pair.workDate}: ${readableError(readError)}`);
       }
-      continue;
+      return;
     }
 
     const totalDelivery = (shipments.data ?? []).reduce((sum, row) => sum + Number(row.total_delivery ?? 0), 0);
@@ -1969,7 +1971,7 @@ async function recalculateCps(
     addBreakup("VAN CPS", "Vehicle cashbook spend", "Cashbook", vehicleCost);
     addBreakup("Other CPS", "Other operating expense", "Cashbook", otherCost);
 
-    const deletedBreakup = await supabaseAdmin
+    const deletedBreakup = await admin
       .from("cps_cost_breakup_daily")
       .delete()
       .eq("company_id", companyId)
@@ -1979,13 +1981,13 @@ async function recalculateCps(
       throw new Error(`CPS breakup reset failed for ${pair.stationCode} on ${pair.workDate}: ${readableError(deletedBreakup.error)}`);
     }
     if (breakupRows.length) {
-      const insertedBreakup = await supabaseAdmin.from("cps_cost_breakup_daily").insert(breakupRows);
+      const insertedBreakup = await admin.from("cps_cost_breakup_daily").insert(breakupRows);
       if (insertedBreakup.error && options.strict) {
         throw new Error(`CPS breakup save failed for ${pair.stationCode} on ${pair.workDate}: ${readableError(insertedBreakup.error)}`);
       }
     }
 
-    const savedCps = await supabaseAdmin.from("cps_station_daily").upsert({
+    const savedCps = await admin.from("cps_station_daily").upsert({
       company_id: companyId,
       work_date: pair.workDate,
       station_code: pair.stationCode,
@@ -2017,7 +2019,7 @@ async function recalculateCps(
     if (savedCps.error && options.strict) {
       throw new Error(`CPS daily save failed for ${pair.stationCode} on ${pair.workDate}: ${readableError(savedCps.error)}`);
     }
-  }
+  });
 }
 
 function databaseSetupError(message: string) {
@@ -2998,17 +3000,22 @@ export async function POST(request: Request) {
       ? audited.filter((row) => row.normalized && row.duplicateScope !== "file")
       : valid;
     const dates = factRows.map((row) => row.normalized?.workDate).filter(Boolean).sort() as string[];
+    let amazonStaleMessage: string | null = null;
     if (sourceType === "amazon_shipments" && isServiceImport) {
       if (!requestedReportDate) {
         throw new Error("Automated Amazon shipment imports must include the expected D-1 report date.");
       }
       const latestSourceDate = dates.at(-1);
       if (!latestSourceDate || latestSourceDate < requestedReportDate) {
-        throw new Error(
-          `Amazon shipment file is stale: expected data through ${requestedReportDate}, but the latest source date is ${latestSourceDate ?? "missing"}. The automation will retry after Amazon republishes the file.`
-        );
+        amazonStaleMessage =
+          `Amazon shipment file is stale: expected data through ${requestedReportDate}, but the latest source date is ${latestSourceDate ?? "missing"}. Available rows were imported; the automation will retry after Amazon republishes the file.`;
       }
     }
+    const coverageDates = dates.length
+      ? dates
+      : (sourceType === "iocl_fuel" || sourceType === "bpcl_fuel") && requestedReportDate
+        ? [requestedReportDate]
+        : [];
     const amazonWeeks = sourceType === "amazon_shipments"
       ? Array.from(new Map(factRows.map((row) => {
         const workDate = row.normalized?.workDate;
@@ -3108,13 +3115,24 @@ export async function POST(request: Request) {
       completed_at: new Date().toISOString(),
       imported_row_count: valid.length,
       message,
-      report_from: dates[0] ?? null,
-      report_to: dates.at(-1) ?? null,
+      report_from: coverageDates[0] ?? null,
+      report_to: coverageDates.at(-1) ?? null,
       row_count: audited.length,
       skipped_row_count: skipped,
       status: "Completed"
     }).eq("id", batch.data.id).eq("company_id", companyId));
     if (update.error) throw new Error(update.error.message);
+
+    if (amazonStaleMessage) {
+      return Response.json({
+        error: amazonStaleMessage,
+        duplicateRows,
+        imported: factRowCount,
+        message: `${message} ${amazonStaleMessage}`,
+        skipped,
+        totalRows: audited.length
+      }, { status: 409 });
+    }
 
     return Response.json({
       duplicateRows,

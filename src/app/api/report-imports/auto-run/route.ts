@@ -1,5 +1,5 @@
 export const dynamic = "force-dynamic";
-export const maxDuration = 300;
+export const maxDuration = 800;
 
 import { getAuthorization, hasPermission } from "@/lib/authorization";
 import {
@@ -13,10 +13,6 @@ import {
   type AutoRunResult,
   type WorkforceReadyResponse
 } from "@/lib/report-auto-worker";
-
-function todayIst(): string {
-  return new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" }).format(new Date());
-}
 
 function yesterdayIst(): string {
   return new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" }).format(
@@ -137,7 +133,7 @@ export async function POST(request: Request) {
 
   try {
     if (isWorkforceAutoSource(sourceType)) {
-      const isoWeek = isoWeekFromYmd(ymdOrNull(body.report_date) || todayIst());
+      const isoWeek = isoWeekFromYmd(reportDate);
       const ready = await reportAutoGet<WorkforceReadyResponse>(
         "/api/admin/reports/workforce-supp/ready",
         { isoWeek, reportId: sourceType }
