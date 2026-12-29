@@ -17,8 +17,10 @@
 .tools :global(.fc-multi-menu) { width: 100%; box-sizing: border-box; min-width: 0; }
 .tools :global(.fc-multi-menu-head) { flex-wrap: wrap; }
 .tools :global(.fc-multi-search) input { min-width: 0; }
-.metrics { background: #f1f6fb; border-radius: 7px; padding: 8px 12px; gap: 8px 20px; color: #475e7b; }
-.metrics strong, .metrics b { color: #182f4b; font-variant-numeric: tabular-nums; }
+.metrics { background: #f1f6fb; border-radius: 7px; padding: 8px 12px; gap: 5px 16px; font-size: 11px; color: #475e7b; }
+.metrics span { white-space: nowrap; }
+.metrics b { margin-left: 2px; color: #182f4b; font-variant-numeric: tabular-nums; }
+.summary .scroll td, .summary .scroll th { padding: 5px 8px; font-size: 11px; }
 .summary summary { cursor: pointer; font-weight: 650; width: fit-content; }
 .summary .scroll { margin-top: 8px; max-height: 22dvh; }
 .scroll { overflow: auto; border: 1px solid #e1e8f0; border-radius: 8px; }

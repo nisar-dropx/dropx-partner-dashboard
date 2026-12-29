@@ -73,21 +73,36 @@ export function statusResults(rows: StatusRow[], query: string, filters: StatusF
   return { matches, facets };
 }
 
+// Store amounts as integer paise. Outcomes use the case value, collections
+// use actual receipts/deductions, including partial recoveries.
+export type StatusAmount = { count: number; paise: number };
 export function statusSummary(rows: StatusRow[]) {
-  const months = new Map<string, { month: string; cases: number; awaiting: number; rejected: number;
-    approved: number; recovered: number; amount: number; collected: number; balance: number }>();
-  for (const r of rows) {
-    const m = months.get(r.month) || { month: r.month, cases: 0, awaiting: 0, rejected: 0,
-      approved: 0, recovered: 0, amount: 0, collected: 0, balance: 0 };
-    m.cases++;
-    if (r.status === "Awaiting Amazon response") m.awaiting++;
-    if (r.status === "Rejected") m.rejected++;
-    if (r.status === "Approved · non-recoverable") m.approved++;
-    if (r.recovery === "Recovered") m.recovered++;
-    m.amount += Math.round(r.amount * 100);
-    m.collected += Math.round(r.recovered * 100);
-    m.balance += Math.round(r.outstanding * 100);
-    months.set(r.month, m);
+  const empty = (): StatusAmount => ({ count: 0, paise: 0 });
+  const summary = () => ({
+    cases: empty(), outcomes: new Map<string, StatusAmount>(), full: empty(),
+    collected: empty(), balance: empty(),
+  });
+  const total = summary();
+  const months = new Map<string, ReturnType<typeof summary>>();
+  const add = (bucket: StatusAmount, rupees: number) => {
+    bucket.count++;
+    bucket.paise += Math.round(rupees * 100);
+  };
+  for (const row of rows) {
+    const month = months.get(row.month) ?? summary();
+    months.set(row.month, month);
+    for (const group of [total, month]) {
+      add(group.cases, row.amount);
+      const outcome = group.outcomes.get(row.status) ?? empty();
+      add(outcome, row.amount);
+      group.outcomes.set(row.status, outcome);
+      if (row.recovery === "Recovered") add(group.full, row.recovered);
+      if (row.recovered > 0) add(group.collected, row.recovered);
+      if (row.outstanding > 0) add(group.balance, row.outstanding);
+    }
   }
-  return [...months.values()].sort((a,b) => b.month.localeCompare(a.month));
+  const outcomes = [...new Set(["Awaiting Amazon response", "Approved · non-recoverable", "Rejected",
+    ...[...total.outcomes.keys()].sort()])];
+  const monthly = [...months.entries()].sort(([a], [b]) => b.localeCompare(a));
+  return { total, outcomes, monthly };
 }

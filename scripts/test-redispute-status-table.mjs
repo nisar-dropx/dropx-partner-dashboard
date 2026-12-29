@@ -15,8 +15,8 @@ test('workflow decisions stay independent of amounts collected', () => {
   assert.equal(rows[5].recovery,'Allocation required');
   assert.equal(rows[6].outstanding,0);
   assert.equal(rows[6].recovered,0);
-  assert.equal(statusSummary(rows)[0].awaiting,2);
-  assert.equal(statusSummary(rows)[0].recovered,0);
+  assert.equal(statusSummary(rows).total.outcomes.get("Awaiting Amazon response").count,2);
+  assert.equal(statusSummary(rows).total.full.count,0);
 });
 test('one case per loss month, one entry per person, no unscoped ledger rows or identifiers', () => {
   const a=item('lost',{recovery:{allocations:[{designation:'DA'},{designation:'TL'},{designation:'DA'}]}});
@@ -29,7 +29,7 @@ test('one case per loss month, one entry per person, no unscoped ledger rows or 
   assert.equal(rows[0].recovered,100);
   assert.equal(rows[1].recovered,0);
   assert.doesNotMatch(JSON.stringify(rows),/Private|employee_ref|987/);
-  assert.equal(statusSummary(rows)[1].collected,10000);
+  assert.equal(statusSummary(rows).monthly[1][1].collected.paise,10000);
 });
 test('draft deductions, waivers and unapproved receipts are not cash recovered', () => {
   const get = (entry,props={})=>redisputeRows([item('lost',props)],[entry])[0];
@@ -55,4 +55,22 @@ test('full dataset facets retain unavailable selections and respect search, OR a
   assert.equal(empty.matches.length,0);
   assert.deepEqual([...empty.facets.roles],['DA','TL']);
   assert.equal(statusResults(rows,'none',filters).matches.length,0);
+});
+
+test('monthly and filtered totals pair case counts with values, keeping partial collections separate', () => {
+  const rows=redisputeRows([
+    item('lost',{amount:100.57}), item('lost',{case_key:'B',amount:70.21}),
+    item('awaiting_review',{case_key:'C',amount:15.62}),
+    item('won',{case_key:'D',amount:85.01,month:'2026-11'}),
+  ],[line,{...line,case_key:'B',deducted:70.21}]);
+  const { total,monthly }=statusSummary(rows);
+  assert.deepEqual(total.cases,{count:4,paise:27141});
+  assert.deepEqual(total.outcomes.get('Rejected'),{count:2,paise:17078});
+  assert.deepEqual(total.outcomes.get('Awaiting review'),{count:1,paise:1562});
+  assert.deepEqual(total.full,{count:1,paise:7021});
+  assert.deepEqual(total.collected,{count:2,paise:10021});
+  assert.deepEqual(total.balance,{count:2,paise:8619});
+  assert.equal(monthly[0][0],'2026-11');
+  const filtered=statusResults(rows,'',initialFilters(['2026-10']));
+  assert.deepEqual(statusSummary(filtered.matches).total,monthly[1][1]);
 });
