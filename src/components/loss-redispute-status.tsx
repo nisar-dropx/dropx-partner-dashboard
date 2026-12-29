@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { dimensions, initialFilters, statusResults, statusSummary, type Dimension, type StatusRow } from "@/lib/ops-pulse/loss-redispute-status";
+import { dimensions, initialFilters, statusResults, statusSummary, type Dimension, type StatusRow, type StatusAmount } from "@/lib/ops-pulse/loss-redispute-status";
 import { monthLabel } from "@/lib/ops-pulse/nl-loss-policy";
 import { compareReportValues } from "@/lib/report-table-values";
 import { FleetMultiSelect } from "./fleet-multi-select";
@@ -19,6 +19,11 @@ const columns = [
 ] as const;
 type Column = typeof columns[number][0];
 const money = new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR" });
+const compactMoney = new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR", minimumFractionDigits: 0, maximumFractionDigits: 2 });
+const pair = (item?: StatusAmount) =>
+  (item?.count ?? 0).toLocaleString("en-IN") + " · " + compactMoney.format((item?.paise ?? 0) / 100);
+const outcomeLabel = (status: string) => status === "Awaiting Amazon response" ? "Awaiting Amazon"
+  : status === "Approved · non-recoverable" ? "Approved" : status;
 const date = new Intl.DateTimeFormat("en-IN", { timeZone: "Asia/Kolkata", day: "numeric", month: "short", year: "numeric", hour: "numeric", minute: "2-digit" });
 function display(r: StatusRow, k: Column) {
   if (k === "month") return monthLabel(r.month);
@@ -64,7 +69,7 @@ function StatusTable({ months, dismiss }: { months: string[]; dismiss: () => voi
   }, [version]);
 
   const { matches, facets } = useMemo(() => statusResults(rows || [], query, filters), [rows, query, filters]);
-  const summary = useMemo(() => statusSummary(matches), [matches]);
+  const { total, outcomes, monthly } = useMemo(() => statusSummary(matches), [matches]);
   const ordered = useMemo(() => [...matches].sort((a,b) =>
     compareReportValues(String(a[sort.key]), String(b[sort.key]), sort.direction) || a.key.localeCompare(b.key)
   ), [matches, sort]);
@@ -93,22 +98,23 @@ function StatusTable({ months, dismiss }: { months: string[]; dismiss: () => voi
           onChange={e => setQuery(e.target.value)} />
         <button type="button" className={styles.button} onClick={() => { setQuery(""); setFilters(initialFilters()); }}>Clear filters</button>
       </div>
-      <div className={ui.metrics}>
-        <strong>{matches.length.toLocaleString("en-IN")} cases</strong>
-        <span>Awaiting Amazon <b>{summary.reduce((n,m) => n + m.awaiting, 0)}</b></span>
-        <span>Rejected <b>{summary.reduce((n,m) => n + m.rejected, 0)}</b></span>
-        <span>Fully recovered <b>{summary.reduce((n,m) => n + m.recovered, 0)}</b></span>
-        <span>Recovered <b>{money.format(summary.reduce((n,m) => n + m.collected, 0) / 100)}</b></span>
+      <div className={ui.metrics} aria-label="Case counts and values">
+        <span>Cases <b>{pair(total.cases)}</b></span>
+        {outcomes.map(status => <span key={status}>{outcomeLabel(status)} <b>{pair(total.outcomes.get(status))}</b></span>)}
+        <span>Fully recovered <b>{pair(total.full)}</b></span>
+        <span>Collected incl. partial <b>{pair(total.collected)}</b></span>
+        <span>Balance <b>{pair(total.balance)}</b></span>
       </div>
       {matches.length ? <>
         <details className={ui.summary}>
-          <summary>Monthly breakdown</summary>
+          <summary>Monthly breakdown · count and value</summary>
           <div className={ui.scroll}>
             <table aria-label="Monthly redispute totals">
-              <thead><tr>{["Loss month","Cases","Awaiting Amazon","Approved","Rejected","Fully recovered","Loss","Recovered","Balance"].map(h => <th key={h}>{h}</th>)}</tr></thead>
-              <tbody>{summary.map(m => <tr key={m.month}>
-                <td>{monthLabel(m.month)}</td><td>{m.cases}</td><td>{m.awaiting}</td><td>{m.approved}</td><td>{m.rejected}</td>
-                <td>{m.recovered}</td><td>{money.format(m.amount/100)}</td><td>{money.format(m.collected/100)}</td><td>{money.format(m.balance/100)}</td>
+              <thead><tr>{["Loss month", "Cases", ...outcomes.map(outcomeLabel), "Fully recovered", "Collected incl. partial", "Balance"].map(h => <th key={h}>{h}</th>)}</tr></thead>
+              <tbody>{monthly.map(([month, m]) => <tr key={month}>
+                <td>{monthLabel(month)}</td><td>{pair(m.cases)}</td>
+                {outcomes.map(status => <td key={status}>{pair(m.outcomes.get(status))}</td>)}
+                <td>{pair(m.full)}</td><td>{pair(m.collected)}</td><td>{pair(m.balance)}</td>
               </tr>)}</tbody>
             </table>
           </div>
