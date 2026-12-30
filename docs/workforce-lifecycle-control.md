@@ -45,3 +45,11 @@ An active, scoped Finance Accounts Executive or Finance Manager can restore a DA
 After payment details are submitted, use Review to compare the actual beneficiary, remaining amount, reason, DA activity and proof of service. Return mismatches. Finance approval is independent of the requester and applies to one payment snapshot. Changed amounts, account details or supporting answers require another review. The payment transfer and bank file steps remain separate. Existing bank credit reconciliation remains available for transfers already sent. Account screening checks registered Team Lead bank numbers and cannot verify ownership of unrelated UPI handles or external payment portals.
 
 Run node scripts/test-fin-da-controls.mjs before release. Deploy the payment page and install the matching migration together. Check fin_review_list and a scoped fin_restore_options call, then inspect fin_da_due counts before enabling the scheduled sweep. No backfill or retrospective payment approvals.
+
+### Salary advances skip the second review (30 December 2026)
+
+A salary advance whose manager and Finance steps were approved in the DropX app goes straight to Ready to pay. `fin_review_state` reports it as approved with `appApproved: true` and names the app approver, so the queue, `fin_gate` and bank export all follow one rule. No `fin_payment_reviews` row is written, and advances already waiting move without a backfill. The app approvals themselves are unchanged.
+
+The exemption covers only the payment linked to an approved advance, for exactly the approved amount, by account transfer to the worker's own registered bank account, IFSC and name. An edited amount, a different account, an incomplete approval chain or any other payment still needs Finance review. Migration: `20261230110000_fin_app_approved_advances_ready.sql`.
+
+`20261230111500_fin_advance_release_from_approved.sql` also requires the stored payment to be releasable before the write, so a stale click cannot release an advance that was just returned, rejected or cancelled. If the worker's registered account changes while a transfer is processing, bank response reconciliation still settles it; a manual Processed needs Finance review.

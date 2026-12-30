@@ -153,5 +153,109 @@ assert.equal(await batch(rows),2);
 await assert.rejects(batch(rows),/already reviewed/);
 await processRow();
 await assert.rejects(batch(rows),/already processing/);
+// Advances approved in the DropX app skip the second Finance review.
+const adv='00000000-0000-0000-0000-000000000011', pay='00000000-0000-0000-0000-000000000012', head='00000000-0000-0000-0000-000000000013';
+await db.exec(`alter table contractors add column full_name text; alter table employees add column full_name text;
+alter table payment_heads add column name text;
+alter table payment_requests add column source_system text,add column source_record_id text,add column category text;
+alter table hr_pay_advance_requests add column payment_request_id uuid,add column external_source text,add column status text,
+ add column decided_by uuid,add column decided_at timestamptz,add column approved_amount numeric,add column worker_name text;
+create table hr_pay_advance_steps(company_id uuid,request_id uuid,step_type text,status text,approver_user_id uuid,approved_amount numeric);
+update profiles set full_name='Final Approver' where id='${person}';
+update contractors set full_name='Worker';
+insert into payment_heads values('${head}','${co}','SALARY_ADVANCE','Salary advance');
+insert into hr_pay_advance_requests values('${co}','${adv}','${actor}','contractor','${pay}','one_app','approved','${person}',now(),1000,'Worker');
+insert into hr_pay_advance_steps values('${co}','${adv}','manager','approved','${actor}',1000),('${co}','${adv}','finance','approved','${person}',1000);
+insert into payment_requests(id,company_id,location_id,request_no,payment_head_id,amount,amount_requested,status,approval_status,payment_mode,
+ account_holder_name,bank_account_no,ifsc,payment_process_role_ids,requested_by,source_type,source_id,source_system,source_record_id,category)
+ values('${pay}','${co}','${station}','PA1','${head}',1000,1000,'approved','APPROVED','account_transfer','Worker','100200','test',
+ array['${actor}'::uuid],'${person}','pay_advance','${adv}','PEOPLE_HRMS_PAY_ADVANCE','${adv}','pay_advance');`);
+const advState=()=>query(`select fin_review_state(p,'${actor}') v from payment_requests p where id='${pay}'`);
+const release=()=>db.exec(`update payment_requests set status='processing',approval_status='PROCESSING' where id='${pay}'`);
+await assert.rejects(release(),/Finance approval required/);
+const appApproved=fs.readFileSync("supabase/migrations/20261230110000_fin_app_approved_advances_ready.sql","utf8");
+await db.exec(appApproved); await db.exec(appApproved);
+const ready=await advState();
+assert.equal(ready.approved,true); assert.equal(ready.appApproved,true);
+assert.equal(ready.reviewer,'Final Approver (DropX app)');
+assert.equal(await query(`select count(*)::int v from fin_payment_reviews where request_id='${pay}'`),0);
+await assert.rejects(db.exec(`select fin_approve('${co}','${actor}','${pay}','${ready.token}',null)`),/already reviewed/);
+for(const change of [
+ `update payment_requests set amount=1500 where id='${pay}'`,
+ `update payment_requests set amount_requested=1500 where id='${pay}'`,
+ `update payment_requests set amount_approved=1500 where id='${pay}'`,
+ `update payment_requests set bank_account_no='999' where id='${pay}'`,
+ `update payment_requests set beneficiary_account_number='999' where id='${pay}'`,
+ `update payment_requests set ifsc='other' where id='${pay}'`,
+ `update payment_requests set beneficiary_ifsc='test',ifsc='other' where id='${pay}'`,
+ `update payment_requests set beneficiary_account_holder='Someone else' where id='${pay}'`,
+ `update payment_requests set payment_mode='upi_payment',payment_reference='x@upi' where id='${pay}'`,
+ `update payment_requests set source_system=null where id='${pay}'`,
+ `update payment_requests set payment_head_id='${co}' where id='${pay}'`,
+ `update hr_pay_advance_requests set payment_request_id='${co}' where id='${adv}'`,
+ `update hr_pay_advance_requests set status='pending' where id='${adv}'`,
+ `update hr_pay_advance_requests set company_id='${person}' where id='${adv}'`,
+ `update hr_pay_advance_steps set status='skipped' where step_type='manager'`,
+ `update hr_pay_advance_steps set status='pending' where step_type='finance'`,
+ `update hr_pay_advance_steps set approved_amount=500 where step_type='finance'`]){
+ await db.exec(`begin; ${change}`);
+ assert.equal((await advState()).approved,false,change);
+ await assert.rejects(release(),/Finance approval required/,change);
+ await db.exec('rollback');
+}
+await db.exec(`begin; update payment_requests set status='returned',approval_status='RETURNED' where id='${pay}'`);
+assert.equal((await advState()).approved,false);
+await db.exec('rollback');
+// Other payments still need review.
+await db.exec(`insert into payment_requests(id,company_id,location_id,request_no,payment_head_id,amount,status,account_holder_name,bank_account_no,ifsc)
+ values('${adv}','${co}','${station}','OTHER','${head}',1000,'approved','Worker','100200','test')`);
+await assert.rejects(db.exec(`update payment_requests set status='processing' where id='${adv}'`),/Finance approval required/);
+const releaseGuard=fs.readFileSync("supabase/migrations/20261230111500_fin_advance_release_from_approved.sql","utf8");
+await db.exec(releaseGuard); await db.exec(releaseGuard);
+const inTx=async(setup,check)=>{await db.exec(`begin; ${setup}`); await check(); await db.exec('rollback');};
+const expectReady=async v=>assert.equal((await advState()).approved,v);
+const setPay=s=>`update payment_requests set ${s} where id='${pay}';`;
+// Every worker type, legacy rows, resubmission and partial balances.
+await inTx(`insert into employees(company_id,id,bank_account_no,ifsc,full_name) values('${co}','${actor}','100200','TEST','Worker');
+ update hr_pay_advance_requests set worker_type='employee' where id='${adv}';`,()=>expectReady(true));
+await inTx(`update workforce set bank_account_no='100200',ifsc_code='test',full_name='Worker' where id='${person}';
+ update hr_pay_advance_requests set worker_type='workforce',worker_id='${person}' where id='${adv}';`,()=>expectReady(true));
+for(const ok of [
+ `update hr_pay_advance_requests set external_source='payment_advance_requests' where id='${adv}'; update hr_pay_advance_steps set approved_amount=null;`,
+ `insert into hr_pay_advance_steps values('${co}','${adv}','manager','skipped','${actor}',null);`,
+ setPay(`beneficiary_account_no='100200',beneficiary_account_number='100200',beneficiary_ifsc='TEST',beneficiary_account_holder=' Worker ',amount_approved=1000`),
+ setPay(`status='resubmitted',approval_status='RE_APPROVED'`),
+ setPay(`status='owner_approved'`),
+ setPay(`status='processing',bank_paid_amount=400`)]) await inTx(ok,()=>expectReady(true));
+await inTx(`update profiles set full_name=' ' where id='${person}';`,async()=>assert.equal((await advState()).reviewer,'DropX app approval'));
+for(const bad of [
+ setPay(`amount=null`), setPay(`amount_requested=null`), setPay(`bank_account_no=null`), setPay(`ifsc=' '`),
+ setPay(`account_holder_name=null`), setPay(`source_record_id='x'`), setPay(`source_id=null`), setPay(`category='expense'`),
+ setPay(`company_id='${person}'`), setPay(`payment_portal='portal'`), setPay(`payment_reference='ref'`),
+ setPay(`adhoc_workforce_id='${person}'`), setPay(`details='{"adhoc_driver":{"reason_key":"x"}}'`),
+ setPay(`status='resubmitted',approval_status='RE_PENDING'`),
+ `update hr_pay_advance_requests set external_source=null where id='${adv}'`,
+ `update hr_pay_advance_requests set status='disbursed' where id='${adv}'`,
+ `update hr_pay_advance_requests set decided_at=null where id='${adv}'`,
+ `update hr_pay_advance_requests set approved_amount=null where id='${adv}'`,
+ `update hr_pay_advance_steps set approver_user_id='${actor}' where step_type='finance'`,
+ `insert into hr_pay_advance_steps values('${co}','${adv}','hr','queued','${actor}',null)`,
+ `update contractors set bank_account_no=null`, `delete from contractors`]) await inTx(bad,()=>expectReady(false));
+// A stale click cannot release a closed advance.
+for(const closed of ['returned','rejected','cancelled'])
+ await inTx(setPay(`status='${closed}',approval_status='${closed.toUpperCase()}'`),()=>assert.rejects(release(),/no longer approved/));
+// A changed advance can still be cleared by an independent reviewer.
+await inTx(setPay(`bank_account_no='999'`),async()=>{
+ await db.exec(`select fin_approve('${co}','${actor}','${pay}','${(await advState()).token}',null)`);
+ const s=await advState(); assert.equal(s.approved,true); assert.equal(s.appApproved,false);
+ await release();
+});
+// Direct completion and bank reconciliation after the profile changed mid-flight.
+await inTx(setPay(`status='processed',approval_status='PROCESSED'`),()=>expectReady(true));
+await inTx(setPay(`status='processing'`)+`update contractors set bank_account_no='555'; select set_config('app.payment_request_bank_settlement','allowed',true);`
+ +setPay(`status='processed',bank_paid_amount=1000`),async()=>{});
+await db.exec(`select fin_require_review(p) from payment_requests p where id='${pay}'`);
+await release();
+await db.exec(`update payment_requests set status='processed',approval_status='PROCESSED' where id='${pay}'`);
 console.log("Finance review, protected inactivity, archive, restoration and picker checks passed.");
 await db.close();
