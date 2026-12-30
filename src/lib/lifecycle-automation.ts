@@ -94,21 +94,6 @@ export async function enqueueActivationAutomation(input: {
   const { configured } = workforceAmazonWorkerConfig();
   if (configured) {
     const tasks: Array<Promise<unknown>> = [];
-    if (input.pan) {
-      tasks.push(
-        callWorkforceAmazonWorker("/api/admin/marsh/enroll", {
-          method: "POST",
-          body: JSON.stringify({
-            profileType: input.profileType,
-            profileId: input.profileId,
-            pan: input.pan,
-            payload,
-            stationCode: input.stationCode,
-            partnerCode: input.partnerCode
-          })
-        }).catch((error) => console.error("[lifecycle-automation] marsh enroll mirror", error))
-      );
-    }
     tasks.push(
       callWorkforceAmazonWorker("/api/admin/idfy/enroll", {
         method: "POST",

@@ -5,8 +5,6 @@ import { supabaseAdmin } from "@/lib/supabase-admin";
 
 type ProfileType = "employee" | "contractor" | "workforce";
 
-const PAN_RE = /^[A-Z]{5}[0-9]{4}[A-Z]$/;
-
 function normalizePan(value: string | null | undefined) {
   return String(value ?? "").trim().toUpperCase();
 }
@@ -22,25 +20,9 @@ function normalizeName(value: string | null | undefined) {
     .replace(/\s+/g, " ");
 }
 
-/** HO employees + Last Mile EDSP workforce; Amazon Now / ODH / Flipkart stay out of Marsh. */
-export function marshInScope(input: {
-  profileType: ProfileType;
-  stationCode?: string | null;
-  partnerCode?: string | null;
-  channel?: string | null;
-}) {
-  const partner = `${input.partnerCode || ""} ${input.channel || ""} ${input.stationCode || ""}`.toUpperCase();
-  if (/AMAZON\s*NOW|ODH|FLIPKART/.test(partner)) return false;
-  if (input.profileType === "employee") return true;
-  if (input.profileType === "workforce" || input.profileType === "contractor") {
-    return !/NOW|ODH/.test(partner);
-  }
-  return false;
-}
-
 /**
- * Queue Marsh + IDfy activation jobs directly in Supabase.
- * Prefer this over the Workforce-worker HTTP hop so a missing admin key cannot silently skip enroll.
+ * Queue IDfy activation jobs directly in Supabase.
+ * Marsh enroll is not queued here; the worker applies eligible people at month end.
  */
 export async function enqueueActivationJobsDirect(input: {
   companyId: string;
@@ -72,49 +54,8 @@ export async function enqueueActivationJobsDirect(input: {
   const marsh = { enqueued: [] as string[], skipped: [] as string[] };
   const pan = normalizePan(input.pan);
 
-  if (!pan) {
-    marsh.skipped.push("missing_pan");
-  } else if (!PAN_RE.test(pan)) {
-    marsh.skipped.push("invalid_pan");
-  } else if (
-    !marshInScope({
-      profileType: input.profileType,
-      stationCode: input.stationCode,
-      partnerCode: input.partnerCode,
-      channel: input.channel
-    })
-  ) {
-    marsh.skipped.push("out_of_scope");
-  } else {
-    for (const policyType of ["GMC", "GPA"] as const) {
-      const { data: membership } = await supabaseAdmin
-        .from("insurance_memberships")
-        .select("status")
-        .eq("company_id", input.companyId)
-        .eq("pan", pan)
-        .eq("policy_type", policyType)
-        .maybeSingle();
-      if (membership && /active/i.test(String(membership.status || ""))) {
-        marsh.skipped.push(`${policyType}:already_active`);
-        continue;
-      }
-      const { error } = await supabaseAdmin.from("insurance_enroll_jobs").insert({
-        company_id: input.companyId,
-        pan,
-        policy_type: policyType,
-        profile_type: input.profileType,
-        profile_id: input.profileId,
-        payload: input.payload,
-        status: "queued"
-      });
-      if (error) {
-        if (/duplicate|unique/i.test(error.message)) marsh.skipped.push(`${policyType}:job_open`);
-        else marsh.skipped.push(`${policyType}:${error.message}`);
-      } else {
-        marsh.enqueued.push(policyType);
-      }
-    }
-  }
+  // Approval no longer enrolls. Eligible people are queued by the worker at month end.
+  marsh.skipped.push(pan ? "month_end_bulk_only" : "missing_pan");
 
   let idfy: { enqueued: boolean; skipped?: string } = { enqueued: false };
   let bgv: IdfyBgvDecision;

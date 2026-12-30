@@ -649,7 +649,7 @@ export function MarshInsurancePanel({ canEdit, initial }: Props) {
           <div>
             <h2>Automation scope</h2>
             <p className="subtle">
-              HO and Last Mile EDSP enroll automatically. Amazon Now and Flipkart ODH stay on hold for Marsh. Delivery associates skip IDfy (Amazon BGC). Flipkart field staff and Amazon Now roles below Shift Incharge also skip IDfy.
+              Marsh enroll is a month-end bulk only, starting 31 January 2027. Eligible: Amazon Now Shift Incharge and Store Manager; EDSP and XPT Delivery Associate and Station Support Associate; Flipkart ODH Team Lead; every HO person; and managers above Store Manager. Pickers, Wish Masters and Field Associates are not enrolled. Delivery associates skip IDfy (Amazon BGC).
             </p>
           </div>
         </div>
@@ -657,8 +657,8 @@ export function MarshInsurancePanel({ canEdit, initial }: Props) {
           <li>
             <i>1</i>
             <div>
-              <strong>On activation</strong>
-              <span>Enqueue GMC + GPA enroll when PAN is valid and membership is not already Active.</span>
+              <strong>At month end</strong>
+              <span>Queue GMC + GPA for eligible people who are not already Active. Approval does not enroll anyone.</span>
             </div>
           </li>
           <li>
