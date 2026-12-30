@@ -10,6 +10,8 @@ export type NavItem = {
     accessAnyOf?: string[];
     hideBadge?: boolean;
     badgeCode?: string;
+    /** Direct browser destination when href identifies a section with a redirect. */
+    documentHref?: string;
     href?: string;
     label: string;
     /** In-page tabs or sections that can be granted independently. */

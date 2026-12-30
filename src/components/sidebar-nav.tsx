@@ -98,7 +98,12 @@ export function SidebarNav({ active, items, prefetch = true, opsDesign = false }
               submenuRefs.current[item.label] = node;
             }}
           >
-            {item.children.map((child) => child.href ? (
+            {item.children.map((child) => child.href && child.documentHref ? (
+              <a className="nav-subitem" href={child.documentHref} key={child.label}>
+                <span className="nav-label">{child.label}</span>
+                <PaymentNavBadge code={child.hideBadge ? undefined : child.badgeCode ?? child.code} />
+              </a>
+            ) : child.href ? (
               <PendingLink className="nav-subitem" disableWhenCurrent href={child.href} key={child.label} prefetch={prefetch}>
                 <span className="nav-label">{child.label}</span>
                 <PaymentNavBadge code={child.hideBadge || (item.code === "people_all" && child.code === "people_all") ? undefined : child.badgeCode ?? child.code} />
