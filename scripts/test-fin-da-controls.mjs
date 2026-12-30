@@ -257,5 +257,69 @@ await inTx(setPay(`status='processing'`)+`update contractors set bank_account_no
 await db.exec(`select fin_require_review(p) from payment_requests p where id='${pay}'`);
 await release();
 await db.exec(`update payment_requests set status='processed',approval_status='PROCESSED' where id='${pay}'`);
-console.log("Finance review, protected inactivity, archive, restoration and picker checks passed.");
+// A real People Finance decision, not a label, is needed for a reimbursement.
+const er='00000000-0000-0000-0000-000000000014';
+await db.exec(`
+alter table payment_heads add column payment_process_role_ids uuid[];
+alter table payment_requests add column created_at timestamptz;
+create table hr_expense_claims(company_id uuid,id uuid,claim_request_id uuid,payment_request_id uuid,
+ payment_head_id uuid,location_id uuid,claimant_user_id uuid,employee_id uuid,contractor_id uuid,worker_type text,
+ status text,claim_no text,purpose text,total_approved numeric,total_claimed numeric,decided_at timestamptz);
+create table hr_expense_claim_requests(company_id uuid,id uuid,consumed_claim_id uuid,status text,
+ claimant_user_id uuid,employee_id uuid,contractor_id uuid,worker_type text);
+create table hr_expense_approval_steps(company_id uuid,claim_id uuid,stage_code text,status text,
+ step_order int,decided_by uuid,approver_user_id uuid,decided_at timestamptz);
+create table payment_request_approvals(company_id uuid,request_id uuid,payment_request_id uuid,approval_cycle int,
+ role_code text,status text,action text,decided_by uuid,approver_user_id uuid,decided_at timestamptz);
+create table hr_expense_events(company_id uuid,claim_id uuid,event_type text,actor_user_id uuid,metadata jsonb);
+create table hr_expense_items(company_id uuid,claim_id uuid,amount numeric,approved_amount numeric);
+insert into payment_heads values('${er}','${co}','EMPLOYEE_REIMBURSEMENT','Employee reimbursement',array['${actor}'::uuid]);
+insert into hr_expense_claims values('${co}','${er}','${er}','${er}','${er}','${station}','${actor}',null,'${actor}','contractor',
+ 'approved_for_payment','C1','Travel',800,900,now());
+insert into hr_expense_claim_requests values('${co}','${er}','${er}','approved','${actor}',null,'${actor}','contractor');
+insert into hr_expense_approval_steps values('${co}','${er}','finance','approved',2,'${person}','${person}',now()),
+ ('${co}','${er}','manager','approved',1,'${station}','${station}',now());
+insert into payment_request_approvals values('${co}','${er}','${er}',1,'FINANCE','approved','approved','${person}','${person}',now());
+insert into hr_expense_events values('${co}','${er}','sent_to_payment','${person}',
+ '{"payment_request_id":"${er}","request_no":"ER1","policy_payable_total":800}');
+insert into hr_expense_items values('${co}','${er}',500,400),('${co}','${er}',400,400);
+insert into payment_requests(id,company_id,location_id,request_no,payment_head_id,amount,amount_requested,status,approval_status,payment_mode,
+ account_holder_name,bank_account_no,ifsc,payment_process_role_ids,requested_by,source_type,source_id,source_system,source_record_id,category,
+ approval_cycle,created_at,requested_for_name,remarks,details)
+ values('${er}','${co}','${station}','ER1','${er}',800,900,'approved','APPROVED','account_transfer','Worker','100 200','test',
+ array['${actor}'::uuid],'${actor}','employee_reimbursement','${er}','PEOPLE_HRMS_REIMBURSEMENT','${er}','employee_reimbursement',
+ 1,now(),'Worker','Finance-approved reimbursement C1: Travel',
+ '{"purpose":"Travel","claim_no":"C1","released_by_finance_user_id":"${person}","policy_payable_total":800,"claimed_total":900,"worker_type":"contractor"}');`);
+const erState=()=>query(`select fin_review_list('${co}',null,array['${er}'::uuid]) v`);
+const erUpdate=fields=>`update payment_requests set ${fields} where id='${er}'`;
+const startER=()=>db.exec(erUpdate("status='processing',approval_status='PROCESSING'"));
+assert.equal((await erState()).approved,false);
+const claimRule=fs.readFileSync('supabase/migrations/20261230180000_fin_verified_reimbursements.sql','utf8');
+await db.exec(claimRule); await db.exec(claimRule);
+assert.equal((await erState()).approved,true);
+assert.equal((await erState()).reviewer,'Final Approver (People Finance)');
+assert.equal((await advState()).appApproved,true);
+assert.equal(await query(`select count(*)::int v from fin_payment_reviews where request_id='${er}'`),0);
+for(const bad of [
+ erUpdate(`source_type=null`), erUpdate(`payment_head_id='${head}'`), erUpdate(`amount=900`),
+ erUpdate(`amount_requested=1200`),erUpdate(`amount_approved=900`),erUpdate(`approval_cycle=2`),
+ erUpdate(`beneficiary_account_no='555'`),erUpdate(`beneficiary_account_holder='Other'`),
+ erUpdate(`beneficiary_ifsc='other'`),erUpdate(`payment_mode='upi_payment',payment_reference='x@upi'`),
+ erUpdate(`requested_by='${person}'`), erUpdate(`payment_reference='extra'`),
+ `update contractors set bank_account_no='999'`, `delete from hr_expense_events`,
+ `delete from payment_request_approvals`, `delete from hr_expense_approval_steps where stage_code='finance'`,
+ `update hr_expense_claims set status='paid'`, `update hr_expense_claims set company_id='${actor}'`,
+ `update hr_expense_claim_requests set status='cancelled'`, `update hr_expense_items set approved_amount=450`,
+ `update hr_expense_approval_steps set status='pending' where stage_code='manager'`,
+ `update hr_expense_approval_steps set decided_by='${actor}' where stage_code='finance'`,
+ erUpdate(`status='returned'`), erUpdate(`status='cancelled'`), erUpdate(`status='rejected'`)
+]) await inTx(bad,async()=>{
+ assert.equal((await erState()).approved,false,bad);
+ await assert.rejects(startER(),/Finance approval required|no longer approved/,bad);
+});
+await inTx(erUpdate("amount_requested=800"),async()=>assert.equal((await erState()).approved,true));
+await startER();
+await db.exec("update hr_expense_claims set status='payment_processing'");
+await db.exec(erUpdate("status='processed',approval_status='PROCESSED',bank_paid_amount=800"));
+console.log("Finance review, verified reimbursements, protected inactivity, archive, restoration and picker checks passed.");
 await db.close();
