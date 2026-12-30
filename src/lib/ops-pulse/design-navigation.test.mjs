@@ -47,11 +47,11 @@ test('attendance query selects Shift Attendance on both public and internal comm
 
 // Exercise the real PendingLink too: route ranking alone missed its independent
 // pathname-only current state, which also highlighted and disabled Command Center.
-function renderNavigation(pathname, search, active) {
+function renderNavigation(pathname, search, active, extraItems = []) {
   const require = createRequire(import.meta.url);
   const mocks = {
     "next/navigation": { usePathname: () => pathname, useSearchParams: () => new URLSearchParams(search), useRouter: () => ({}) },
-    "next/link": ({ prefetch, scroll, ...props }) => createElement("a", props),
+    "next/link": ({ prefetch, scroll, ...props }) => createElement("a", { ...props, "data-next-link": true }),
     "@/components/payment-notification-provider": { PaymentNavBadge: () => null },
     "@/lib/ops-pulse/design-navigation": { activeOpsHref, searchOpsNavigation },
   };
@@ -65,7 +65,7 @@ function renderNavigation(pathname, search, active) {
   }
   mocks["@/components/pending-link"] = load("../../components/pending-link.tsx");
   const { OpsDesignNavigation } = load("../../components/ops-design-navigation.tsx");
-  const items = [...nav, { code: "ops_rostering", label: "Shift Attendance", href: "/ops-pulse?view=manpower", icon: "S" }];
+  const items = [...nav, ...extraItems, { code: "ops_rostering", label: "Shift Attendance", href: "/ops-pulse?view=manpower", icon: "S" }];
   return renderToStaticMarkup(createElement(OpsDesignNavigation, { items, active }));
 }
 
@@ -86,4 +86,18 @@ test("rendered command-center navigation retains its single selected item with d
   const selected = (html.match(/<a\b[^>]*>.*?<\/a>/gs)).filter(link => link.includes('aria-current="page"'));
   assert.equal(selected.length, 1);
   assert.match(selected[0], /Command Center/);
+});
+
+test("Losses remains highlighted and links directly to initial disputes from every section", () => {
+  const extra = [{ code: "ops_attendance_reports", label: "Team Ops", children: [
+    { code: "ops_losses", label: "Losses", href: "/team-ops/losses", documentHref: "/team-ops/losses/nl?view=initial" },
+  ] }];
+  for (const section of ["recovery", "exceptions", "nl"]) {
+    const html = renderNavigation(`/team-ops/losses/${section}`, "view=final", "Team Ops", extra);
+    const link = html.match(/<a\b[^>]*>.*?<\/a>/gs).find(tag => tag.includes(">Losses<"));
+    assert.match(link, /href="\/team-ops\/losses\/nl\?view=initial"/);
+    assert.match(link, /aria-current="page"/);
+    assert.doesNotMatch(link, /data-next-link|aria-disabled/);
+    assert.match(html, /data-next-link/);
+  }
 });

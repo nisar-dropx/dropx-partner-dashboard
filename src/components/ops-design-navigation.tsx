@@ -44,12 +44,16 @@ export function OpsDesignNavigation({ items, active }: { items: NavItem[]; activ
     if (currentGroup) setExpanded(previous => ({ ...previous, [currentGroup]: true }));
   }, [currentGroup, pathname]);
   const visible = searchOpsNavigation(items, query);
-  const link = (item: { code?: string; href?: string; label: string; hideBadge?: boolean; badgeCode?: string }, child = false, icon?: LucideIcon) => {
+  const link = (item: { code?: string; href?: string; documentHref?: string; label: string; hideBadge?: boolean; badgeCode?: string }, child = false, icon?: LucideIcon) => {
     const Symbol = icon;
     const content = <>{Symbol && <Symbol size={16} aria-hidden="true" />}<span>{item.label}</span><PaymentNavBadge code={item.hideBadge ? undefined : item.badgeCode ?? item.code} /></>;
+    const className = `ops-design-link ${child ? "ops-design-child" : ""} ${selected === item.href ? "is-current" : ""}`;
+    if (item.href && item.documentHref) {
+      return <a key={item.label} className={className} href={item.documentHref} aria-current={selected === item.href ? "page" : undefined}>{content}</a>;
+    }
     // Only the selected route may use PendingLink's current-page handling.
     // Its pathname-only fallback would also select / on ?view=manpower.
-    return item.href ? <PendingLink key={item.label} className={`ops-design-link ${child ? "ops-design-child" : ""} ${selected === item.href ? "is-current" : ""}`} href={item.href} prefetch={false} disableWhenCurrent={selected === item.href} aria-current={selected === item.href ? "page" : undefined}>{content}</PendingLink> : <span key={item.label} className="ops-design-link unavailable">{content}</span>;
+    return item.href ? <PendingLink key={item.label} className={className} href={item.href} prefetch={false} disableWhenCurrent={selected === item.href} aria-current={selected === item.href ? "page" : undefined}>{content}</PendingLink> : <span key={item.label} className="ops-design-link unavailable">{content}</span>;
   };
   return <div className="ops-design-navigation">
     <div className="ops-menu-search-control" onKeyDown={event => { if (searchOpen && event.key === "Escape") { event.preventDefault(); event.stopPropagation(); closeSearch(); } }}>
