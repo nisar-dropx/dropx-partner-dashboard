@@ -53,3 +53,15 @@ A salary advance whose manager and Finance steps were approved in the DropX app 
 The exemption covers only the payment linked to an approved advance, for exactly the approved amount, by account transfer to the worker's own registered bank account, IFSC and name. An edited amount, a different account, an incomplete approval chain or any other payment still needs Finance review. Migration: `20261230110000_fin_app_approved_advances_ready.sql`.
 
 `20261230111500_fin_advance_release_from_approved.sql` also requires the stored payment to be releasable before the write, so a stale click cannot release an advance that was just returned, rejected or cancelled. If the worker's registered account changes while a transfer is processing, bank response reconciliation still settles it; a manual Processed needs Finance review.
+
+### People reimbursements in Payment Process
+
+Migration `20261230180000_fin_verified_reimbursements.sql` reuses the final Finance
+decision for a linked People employee or contractor reimbursement. It checks
+the approved request, all configured steps, Finance actor, handoff event,
+payment approval, approved line amounts, processor roles and registered payee
+at review and release. A policy cap may reduce the payable total below the
+original claim. Only the approved total is eligible. A returned or edited
+instruction falls back to the existing review. Ad hoc, station and recruiter
+expenses retain their checks. No money moves and no reviews are inserted by
+the migration. Run `node scripts/test-fin-da-controls.mjs` to verify both paths.
