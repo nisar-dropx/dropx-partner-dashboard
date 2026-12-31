@@ -4,6 +4,10 @@
   ],
   "crons": [
     {
+      "path": "/api/cron/lsc-redisputes",
+      "schedule": "*/5 3-17 * * *"
+    },
+    {
       "path": "/api/cron/attendance-reconciliation",
       "schedule": "*/15 * * * *"
     },

@@ -1,3 +1,4 @@
+import { explainRejections } from "@/lib/ops-pulse/lsc-clarifications";
 import {selectedLossPeriods, matchesLossPeriod, lossPeriodFacets} from "./loss-period-filters";
 import { assertLossPeriodOpen, loadLossPeriodClosures } from "./loss-period-close";
 import {
@@ -122,9 +123,10 @@ export async function loadNlLive(auth: AuthorizationContext, filters: NlFilters,
   const all = ((meta.data ?? []) as LiveMeta[]).filter(r => inStage(r.source_status, r.status, r.stage));
   const caseId=(r:{month:string;case_key:string})=>`${r.month}|${r.case_key}`;
   const responseWindows=stageView==='final'?await readAllRows(db.from('nl_case_response_windows')
-    .select('month,case_key,enabled,workflow_status,recovery_month,recovery_cycle_month,final_note,outcome_on,followup_status,updated_at,updated_by_name,tt_reference,response_details')
+    .select('month,case_key,enabled,workflow_status,recovery_month,recovery_cycle_month,version,final_note,outcome_on,followup_status,updated_at,updated_by_name,tt_reference,response_details')
     .eq('company_id',company).order('month').order('case_key')):{data:[],error:null};
   if(responseWindows.error)throw Error('Redispute outcomes could not be loaded. Retry.');
+  await explainRejections(company, responseWindows.data || []);
   if((responseWindows.data||[]).some(w=>w.workflow_status==='lost'&&!w.recovery_cycle_month)){
     const targets=await db.rpc('nl_redispute_cycle_targets',{p_company:company});
     if(targets.error)throw Error('Open NL recovery periods could not be loaded. Retry.');
