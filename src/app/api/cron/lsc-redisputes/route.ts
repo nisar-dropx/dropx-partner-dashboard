@@ -38,7 +38,21 @@ export async function GET(req:Request){
     const previous=new Map<string,string>();
     for(const row of prior.data||[])if(!previous.has(row.ticket)&&row.findings.files&&!row.findings.failed)
       previous.set(row.ticket,row.findings.stamp);
-    await scanLsc(session.data.cookie,coverage,previous,async(entry,findings)=>{
+    // Keep the send reservation across timeouts and crashes. Never replay an uncertain send.
+    const history=await db.from("nl_lsc_runs").select("started_at,coverage").eq("company_id",company_id)
+      .gte("started_at",new Date(Date.now()-4*86400000).toISOString());
+    if(history.error)throw Error("reminder-log");
+    const attempts=new Map<string,number>();
+    for(const run of history.data)for(const [id,time] of Object.entries(run.coverage?.attempts||{}))
+      attempts.set(id,Math.max(attempts.get(id)||0,Number(time)));
+    const reservations:Record<string,number>={};
+    await scanLsc(session.data.cookie,coverage,previous,attempts,async ticket=>{
+      reservations[ticket]=Date.now();
+      Object.assign(coverage,{attempts:reservations});
+      const saved=await db.from("nl_lsc_runs").update({coverage}).eq("company_id",company_id)
+        .eq("slot",slot).eq("state","reading").select("slot").single();
+      if(saved.error||!saved.data)throw Error("reservation");
+    },async(entry,findings)=>{
       const {error}=await db.from("nl_lsc_observations").insert({company_id,slot,ticket:entry.ticket,station:entry.station,findings});
       if(error)throw Error("save");
     });

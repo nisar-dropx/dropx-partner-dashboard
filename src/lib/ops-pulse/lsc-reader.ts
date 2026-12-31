@@ -1,3 +1,4 @@
+import {reminderPolicy,reminderText} from "./lsc-reminder";
 import chromium from "@sparticuz/chromium";
 import puppeteer, {type Page, type CDPSession} from "puppeteer-core";
 import {mkdtemp,readFile,rm,stat} from "node:fs/promises";
@@ -32,12 +33,12 @@ async function openCase(page:Page,id:string) {
     target?.click();return !!target;
   },id);
   if(!clicked) throw Error("case-link");
-  await page.waitForFunction((ticket)=>document.body.innerText.includes("DROP-"+ticket) &&
+  await page.waitForFunction((ticket)=>document.body.innerText.includes("DROP-{"+ticket+"}") &&
     document.body.innerText.includes("Activities"),{timeout:12500},id);
   await guard(page);
   await page.evaluate(()=>Array.from(document.querySelectorAll<HTMLElement>("button,[role=button]"))
     .find(b=>b.innerText.trim()==="Expand all")?.click());
-  await sleep(1100);
+  await sleep(650);
 }
 async function workbook(cdp:CDPSession,dir:string,click:()=>Promise<void>){
   let guid="";
@@ -68,7 +69,32 @@ async function workbook(cdp:CDPSession,dir:string,click:()=>Promise<void>){
     cdp.removeAllListeners("Browser.downloadWillBegin");
   }
 }
-export async function scanLsc(cookie:string,coverage:Coverage,previous:Map<string,string>,
+async function remind(page:Page,ticket:string,body:string) {
+  await guard(page);
+  if(await page.evaluate(()=>document.body.innerText)!==body)return "changed";
+  const field=await page.$('textarea[placeholder="Ask a question..."]');
+  if(!field || !await field.evaluate(e=>!(e as HTMLTextAreaElement).value && !(e as HTMLTextAreaElement).disabled))return "no-composer";
+  await field.type(reminderText);
+  const oldHistory=body.split("Activities").pop();
+  const ok=await page.evaluate((id,value,history)=>{
+    const box=document.querySelector<HTMLTextAreaElement>('textarea[placeholder="Ask a question..."]');
+    const submits=Array.from(document.querySelectorAll("button")).filter(b=>b.innerText.trim()==="Submit"&&!b.disabled);
+    if(document.body.innerText.split("Activities").pop()!==history||box?.value!==value||!document.body.innerText.includes("DROP-{"+id+"}")||submits.length!==1)return false;
+    submits[0].click();
+    return true;
+  },ticket,reminderText,oldHistory);
+  if(!ok)return "not-submitted";
+  try{
+    await page.waitForFunction((value,history)=>{
+      const latest=document.body.innerText.split("Activities").pop()?.trim()||"";
+      return latest!==history?.trim() && /^Collapse all\s+DSP commented/.test(latest) && latest.split("Question:")[1]?.trim().startsWith(value);
+    },{timeout:15000},reminderText,oldHistory);
+    return "verified";
+  }catch{return "check-delivery";}
+}
+
+export async function scanLsc(cookie:string,coverage:Coverage,previous:Map<string,string>,attempts:Map<string,number>,
+ reserve:(ticket:string)=>Promise<void>,
  save:(ticket:Listing,findings:Record<string,unknown>)=>Promise<void>) {
   coverage.stage="browser";
   const browser=await puppeteer.launch({executablePath:await chromium.executablePath(),args:chromium.args,
@@ -94,6 +120,14 @@ export async function scanLsc(cookie:string,coverage:Coverage,previous:Map<strin
     await page.waitForFunction(()=>document.querySelector("tr td") || document.querySelector("input[type=password]"),{timeout:19000});
     await guard(page);
     if(!await page.evaluate(()=>/DROP,\s*how can we help/i.test(document.body.innerText))) throw Error("account-check");
+    await page.evaluate(()=>Array.from(document.querySelectorAll<HTMLElement>('[role="combobox"]'))
+      .find(b=>b.innerText.includes("10 results"))?.click());
+    await sleep(350);
+    const bigger=await page.evaluate(()=>{
+      const option=Array.from(document.querySelectorAll<HTMLElement>('[role="option"]')).find(b=>b.innerText.trim()==="50 results");
+      option?.click();return !!option;
+    });
+    if(bigger)await sleep(1300);
     coverage.stage="listing";
     const seen=new Set<string>();
     let exhausted=false;
@@ -101,19 +135,30 @@ export async function scanLsc(cookie:string,coverage:Coverage,previous:Map<strin
       const rows=await list(page);
       if(!rows.length||seen.has(rows[0].ticket)) throw Error("listing-changed");
       coverage.pages++;coverage.listed+=rows.length;
-      for(const entry of rows){
+      const ordered=[...rows].sort((a,b)=>Number(a.resolved)-Number(b.resolved));
+      for(const entry of ordered){
+        if(seen.has(entry.ticket)) continue;
         seen.add(entry.ticket);
         if(!entry.payment||!entry.loss||!/^[A-Z0-9]{3,10}$/.test(entry.station)) continue;
         const stamp=entry.updated+"|"+entry.resolved;
         if(entry.resolved && previous.get(entry.ticket)===stamp)continue;
-        if(Date.now()>=deadline||coverage.read>=32) return;
+        if(Date.now()>=deadline||coverage.read>=45) return;
         coverage.stage="activities";
         await openCase(page,entry.ticket);
         const body=await page.evaluate(()=>document.body.innerText);
-        if(!body.includes("Delivery-station") || !body.split("Delivery-station")[1]?.trim().startsWith(entry.station))
+        if(body.split("Delivery-station")[1]?.trim().split(/\s/)[0]!==entry.station)
           throw Error("station-check");
         const activity=body.split(/\nActivities\s*\n/).pop()||"";
         if(activity===body)throw Error("activity-section");
+        let reminder=entry.resolved?"resolved":reminderPolicy(body,entry.ticket,Date.now(),attempts.get(entry.ticket)||0);
+        if(reminder==="due" && Date.now()<deadline-20000){
+          coverage.stage="reminder";
+          if(attempts.has(entry.ticket) && Date.now()-attempts.get(entry.ticket)!<72*3600000)throw Error("repeat");
+          await reserve(entry.ticket);
+          attempts.set(entry.ticket,Date.now());
+          reminder=await remind(page,entry.ticket,body);
+          if(reminder==="check-delivery")coverage.failed++;
+        }
         const attachments=await page.$$('button[aria-label*="Download"],[role="button"][aria-label*="Download"],a[aria-label*="Download"]');
         const shipments:Shipment[]=[];
         let files=0,failed=0;
@@ -130,7 +175,7 @@ export async function scanLsc(cookie:string,coverage:Coverage,previous:Map<strin
         if(!files || failed) coverage.failed++;
         await guard(page);
         const parsed=reconcile(entry.station,shipments,activity,entry.resolved && files>0 && !failed);
-        await save(entry,{stamp,files,failed,resolved:entry.resolved,...parsed});
+        await save(entry,{stamp,reminder,files,failed,resolved:entry.resolved,...parsed});
         coverage.read++;
         coverage.stage="return";
         await page.goBack({waitUntil:"domcontentloaded",timeout:16000});
