@@ -1,3 +1,4 @@
+import {isEddCronHost} from "@/lib/ops-pulse/edd-cron-scope";
 import {supabaseAdmin} from "@/lib/supabase-admin";
 import {initialCoverage,scanLsc} from "@/lib/ops-pulse/lsc-reader";
 
@@ -9,6 +10,7 @@ const company_id="43866344-b550-4e8a-9a2d-9d23f3d8a997";
 export async function GET(req:Request){
   if(!process.env.CRON_SECRET || req.headers.get("authorization")!=="Bearer "+process.env.CRON_SECRET)
     return new Response(null,{status:401});
+  if(!isEddCronHost(new URL(req.url).hostname))return Response.json({state:"other-product"});
   const db=supabaseAdmin;
   if(!db || (process.env.VERCEL_ENV && process.env.VERCEL_ENV!=="production"))return new Response(null,{status:503});
   const ist=new Date(Date.now()+330*60000).toISOString();
