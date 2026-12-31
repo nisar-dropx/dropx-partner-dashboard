@@ -1,3 +1,11 @@
+import { realpathSync } from "node:fs";
+import { relative } from "node:path";
+
+// pnpm links the public package directory. Trace the physical assets so the
+// function never contains both a symlink and children under that same link.
+const chromiumAssets = "./" + relative(process.cwd(),
+  realpathSync("node_modules/@sparticuz/chromium/bin")).replaceAll("\\", "/") + "/*.br";
+
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   compress: true,
@@ -26,7 +34,7 @@ const nextConfig = {
       bodySizeLimit: "20mb"
     },
     outputFileTracingIncludes: {
-      "/api/cron/lsc-redisputes": ["./node_modules/@sparticuz/chromium/bin/**/*"],
+      "/api/cron/lsc-redisputes": [chromiumAssets],
       "/api/ops-pulse/physical-audit/export": ["./assets/report-fonts/**/*"],
       "/api/ops-pulse/physical-audit/reports": ["./assets/report-fonts/**/*"],
       "/api/cron/report-bot": ["./assets/report-fonts/**/*"],
