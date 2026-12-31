@@ -1,3 +1,4 @@
+import { explainRejections } from "@/lib/ops-pulse/lsc-clarifications";
 import {recoveryOrigin, selectedOrigins} from "./nl-recovery-origin";
 import {selectedLossPeriods, lossPeriodFacets} from "./loss-period-filters";
 import { loadLossPeriodClosures } from "./loss-period-close";
@@ -243,9 +244,10 @@ export async function loadRecoveryView(
     slp ? inStage(r) : hasFinalLossOutcome(isRecoverable(r.source_status, accepted), r.source_status, r.status, r.stage),
   );
   const responseWindows = slp ? {data:[],error:null} : await readAllRows(supabaseAdmin.from("nl_case_response_windows")
-    .select("month,case_key,enabled,workflow_status,recovery_month,recovery_cycle_month,final_note,outcome_on,followup_status,updated_at,updated_by_name,tt_reference,response_details")
+    .select("month,case_key,enabled,workflow_status,recovery_month,recovery_cycle_month,version,final_note,outcome_on,followup_status,updated_at,updated_by_name,tt_reference,response_details")
     .eq("company_id",company).order("month").order("case_key"));
   if(responseWindows.error)throw Error("Redispute outcomes could not be loaded completely. Retry.");
+  await explainRejections(company, responseWindows.data || []);
   if(!slp && (responseWindows.data||[]).some(w=>w.workflow_status==='lost'&&!w.recovery_cycle_month)){
     const targets=await supabaseAdmin.rpc('nl_redispute_cycle_targets',{p_company:company});
     if(targets.error)throw Error('Open NL recovery periods could not be loaded. Retry.');

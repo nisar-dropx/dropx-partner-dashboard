@@ -1,3 +1,4 @@
+import { explainRejections } from "@/lib/ops-pulse/lsc-clarifications";
 import { finalOutcomeError } from "@/lib/ops-pulse/loss-final-outcome";
 import { refreshLossPayroll } from "@/lib/ops-pulse/loss-payroll-refresh";
 import { readAllRows } from "@/lib/supabase-pagination";
@@ -50,6 +51,7 @@ export async function GET(request: Request) {
         { error: "This Shipment ID has no active response window." },
         403,
       );
+    await explainRejections(ctx.scope.company, window.data ? [window.data] : []);
     return reply({
       window: window.data ?? { version: 0, enabled: false },
       events: events.data,

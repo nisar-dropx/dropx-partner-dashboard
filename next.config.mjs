@@ -16,6 +16,7 @@ const nextConfig = {
     return config;
   },
   experimental: {
+    serverComponentsExternalPackages: ["@sparticuz/chromium", "puppeteer-core", "exceljs"],
     // A custom webpack function turns the separate build worker off by default;
     // keep it on so each compilation's memory is released when it finishes.
     webpackBuildWorker: true,
@@ -25,6 +26,7 @@ const nextConfig = {
       bodySizeLimit: "20mb"
     },
     outputFileTracingIncludes: {
+      "/api/cron/lsc-redisputes": ["./node_modules/@sparticuz/chromium/bin/**/*"],
       "/api/ops-pulse/physical-audit/export": ["./assets/report-fonts/**/*"],
       "/api/ops-pulse/physical-audit/reports": ["./assets/report-fonts/**/*"],
       "/api/cron/report-bot": ["./assets/report-fonts/**/*"],
