@@ -1,0 +1,18 @@
+import assert from "node:assert/strict";
+import {reminderPolicy} from "../src/lib/ops-pulse/lsc-reminder.ts";
+const head="Payments-Network Losses-DROP-{12121212}\nStatus\n\nIn progress\nCategory of support\nPayments\nType of support\nRecoveries/Network Losses\nDate opened\n15 December 2026\nDescription\nLoss bucket\nActivities\n\nCollapse all\n\n";
+const ack="Amazon response\n\nDec 17, 2026\n\nWe have received your case and we are working on it.";
+const test=(b,d="2026-12-31T11:30:00Z",p=0)=>reminderPolicy(b,"12121212",Date.parse(d),p);
+assert.equal(test(head+ack),"due");
+assert.equal(test(head+ack.replace("17","29")),"cooldown");
+const reminder=head+"DSP commented\nDec 31, 2026\nQuestion:\nAny update?\n"+ack;
+assert.equal(test(reminder,"2027-01-03T18:29:59Z"),"cooldown");
+assert.equal(test(reminder,"2027-01-03T18:30:00Z"),"due");
+assert.equal(test(head+ack,"2027-01-03T18:30:00Z",Date.parse("2027-01-02T12:00:00Z")),"cooldown");
+for(const v of ["Pending DSP action","Resolved"])assert.equal(test(head.replace("In progress",v)+ack),"out-of-scope");
+assert.equal(test(head.replace("12121212","22222222")+ack),"out-of-scope");
+assert.equal(test(head+"Amazon response\nDec 17, 2026\nNon-recoverable"),"decision-review");
+assert.equal(test(head+"Amazon response\nDec 17, 2026\nPlease provide CCTV"),"evidence-review");
+assert.equal(test(head.replace("Collapse","Expand")+ack),"check-history");
+assert.equal(test(head+ack.replace("Dec 17","Unknown")),"cooldown");
+console.log("PASS: three-day IST guard, DSP cooldown, follow-up scope, action and decision exclusions");
