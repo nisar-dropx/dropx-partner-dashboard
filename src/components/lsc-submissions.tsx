@@ -1,7 +1,7 @@
 "use client";
 
 import { useId, useMemo, useState } from "react";
-import { downloadLscSubmission, planLscSubmissions, type LscSubmissionPlan } from "@/lib/ops-pulse/lsc-submission";
+import { downloadLscSubmission, planLscSubmissions, type LscSubmissionPlan, type LscLocalDetails } from "@/lib/ops-pulse/lsc-submission";
 import { monthLabel, type NlCase } from "@/lib/ops-pulse/nl-loss-policy";
 import type { RedisputeWindow } from "./loss-redispute-desk";
 import styles from "./nl-loss.module.css";
@@ -20,20 +20,14 @@ export function LscSubmissions({ shown, rows, current, disabled }: Props) {
   const [open, setOpen] = useState(false);
   const [saving, setSaving] = useState("");
   const [error, setError] = useState("");
-  const result = useMemo(() => {
-    if (!open) return null;
-    // The source snapshot and the latest queue can straddle a ticket update.
-    // Treat an existing reference in either as a reason to hold the shipment.
-    const tickets = new Map<string, string>();
-    for (const row of rows) {
-      if (row.redispute?.tt_reference) tickets.set(row.month + "|" + row.case_key, row.redispute.tt_reference);
-    }
-    const checked = current.map(w => {
-      const ref = tickets.get(w.month + "|" + w.case_key);
-      return ref && !w.tt_reference ? { ...w, tt_reference: ref } : w;
-    });
-    return planLscSubmissions(shown, rows, checked);
-  }, [open, shown, rows, current]);
+  const [local, setLocal] = useState<Record<string, LscLocalDetails>>({});
+  const result = useMemo(() => open ? planLscSubmissions(shown, rows, current, local) : null,
+    [open, shown, rows, current, local]);
+
+  function edit(key: string, field: keyof LscLocalDetails, value: string) {
+    setError("");
+    setLocal(prev => ({ ...prev, [key]: { ...prev[key], [field]: value } }));
+  }
 
   const included = result?.plans.reduce((n, p) => n + p.rows.length, 0) ?? 0;
   async function download(plan: LscSubmissionPlan) {
@@ -41,7 +35,7 @@ export function LscSubmissions({ shown, rows, current, disabled }: Props) {
     setSaving(plan.filename);
     setError("");
     try { await downloadLscSubmission(plan); }
-    catch { setError("Could not prepare " + plan.filename + ". Check the evidence and filter size, then retry."); }
+    catch { setError("Could not prepare " + plan.filename + ". Check the evidence and attachment size, then retry."); }
     finally { setSaving(""); }
   }
 
@@ -56,14 +50,48 @@ export function LscSubmissions({ shown, rows, current, disabled }: Props) {
         <div className={cards.listTools}>
           <strong>{result.plans.length} Excel {result.plans.length === 1 ? "file" : "files"}</strong>
           <span>{included} {included === 1 ? "TID" : "TIDs"} included · {result.held.length} on hold</span>
-          <span>All filtered pages are included. Row selection does not change these files.</span>
+          <span>All filtered pages are included. Each NL file must cover the full station and month.</span>
         </div>
-        {result.plans.length > 0 && <div className={ui.result}>
+        {(result.plans.length > 0 || result.held.length > 0) && <div className={ui.result}>
           <strong>Before filing, check each TID in <a href="https://logistics.amazon.in/supportcentral" target="_blank" rel="noopener noreferrer">LSC ↗</a> for an existing ticket.</strong>{" "}
-          Open each link to check access and evidence. File one NL ticket per station and month, and a separate ticket with CCTV for each SLP shipment.
+          Open each link to check the evidence. File each SLP case separately with CCTV.{" "}
+          <a href="https://logistics.amazon.in/supportcentral/knowledgeArticle/kA05G000000y8DFSAY"
+            target="_blank" rel="noopener noreferrer">Check approval requirements ↗</a>{" "}
+          for a missed SLA, a repeat ticket or a dispute more than one month after invoicing.
         </div>}
+        {result.editors.length > 0 && <details className={ui.result}>
+          <summary style={{cursor:"pointer"}}>
+            <strong>Ticket details for Excel</strong> · {result.editors.filter(r => r.problem).length} to complete
+          </summary>
+          <p className={styles.hint}>Use the original dispute ticket ID or link. These entries stay on this page and only change the downloaded file.</p>
+          <div className={ui.previewScroll}>
+            {result.editors.map(r => {
+              const values = local[r.id] ?? {};
+              return <div key={r.id} className={cards.cardHead}>
+                <strong>{r.station} · {r.month} · {r.tid}</strong>
+                {r.savedReference ? <span style={{overflowWrap:"anywhere"}}>TT · {r.savedReference}</span> :
+                  <label style={{flex:"1 1 210px"}}>Dispute TT · required
+                    <input aria-label={"Dispute TT for " + r.tid} placeholder="ID or HTTPS ticket link" autoComplete="off"
+                      maxLength={2000} disabled={disabled || !!saving} value={values.cloakReference ?? ""}
+                      onChange={e => edit(r.id, "cloakReference", e.target.value)}/>
+                  </label>}
+                <label style={{flex:"1 1 180px"}}>Other TT details · optional
+                  <input aria-label={"Other TT details for " + r.tid} autoComplete="off" maxLength={1000}
+                    disabled={disabled || !!saving} value={values.otherTicket ?? ""}
+                    onChange={e => edit(r.id, "otherTicket", e.target.value)}/>
+                </label>
+                <label style={{flex:"1 1 180px"}}>Reverse or orphan ID · optional
+                  <input aria-label={"Reverse or orphan ID for " + r.tid} autoComplete="off" maxLength={16} inputMode="numeric"
+                    disabled={disabled || !!saving} value={values.reverseTid ?? ""}
+                    onChange={e => edit(r.id, "reverseTid", e.target.value)}/>
+                </label>
+                {r.problem && <span className={ui.disabled}>{r.problem}</span>}
+              </div>;
+            })}
+          </div>
+        </details>}
         {error && <p className={styles.notice} role="alert">{error}</p>}
-        {result.held.length > 0 && <details className={ui.result}>
+        {result.held.length > 0 && <details className={styles.notice} open>
           <summary style={{cursor:"pointer"}}>On hold · {result.held.length} excluded from attachments</summary>
           <ul className={ui.previewScroll}>
             {result.held.map((item, i) => <li key={i}>

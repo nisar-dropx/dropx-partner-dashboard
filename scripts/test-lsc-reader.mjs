@@ -25,6 +25,14 @@ for(const body of ["All are recoverable","INR 3,000 recoverable","Please provide
  assert.ok(test("Amazon response\nDec 31, 2026\n"+body)[0].holds.length);
 }
 assert.ok(test("DSP commented\nDec 31, 2026\n"+ids[0]+" - Recoverable - no footage")[0].holds.length);
+const quoted="Amazon response\nDec 17, 2026\nWe documented it as case number 12345678\n"+ids[0]+" - Non-Recoverable";
+assert.equal(test(quoted)[0].matches.length,0);
+assert.ok(test(mixed+"\nCase reopened\nDec 30, 2026")[0].holds.includes("refile-or-reopen"));
+assert.ok(test(mixed+"\nAmazon replied\nDec 30, 2026\nUnder review")[0].holds.includes("check-comment"));
+s.getCell("A2").value={text:ids[0],hyperlink:"https://example.org/"+ids[0]};
+assert.equal((await readShipmentFile(Buffer.from(await book.xlsx.writeBuffer())))[0].tid,ids[0]);
+s.getCell("A2").value={text:ids[0],hyperlink:"https://example.org/"+ids[1]};
+await assert.rejects(readShipmentFile(Buffer.from(await book.xlsx.writeBuffer())),/conflicting-link/);
 s.getCell("A2").value={formula:"1+1",result:630000000001};
 await assert.rejects(readShipmentFile(Buffer.from(await book.xlsx.writeBuffer())));
 const db=new PGlite();

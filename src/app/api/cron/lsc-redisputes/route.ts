@@ -1,6 +1,6 @@
 import {isEddCronHost} from "@/lib/ops-pulse/edd-cron-scope";
 import {supabaseAdmin} from "@/lib/supabase-admin";
-import {initialCoverage,needsRecheck,trackedCases} from "@/lib/ops-pulse/lsc-coverage";
+import {initialCoverage,needsRecheck,scanSlot,trackedCases} from "@/lib/ops-pulse/lsc-coverage";
 import {scanLsc} from "@/lib/ops-pulse/lsc-reader";
 
 export const dynamic="force-dynamic";
@@ -15,15 +15,16 @@ export async function GET(req:Request){
   const db=supabaseAdmin;
   if(!db || (process.env.VERCEL_ENV && process.env.VERCEL_ENV!=="production"))return new Response(null,{status:503});
   const ist=new Date(Date.now()+330*60000).toISOString();
-  const hour=[19,14,9].find(h=>h<=Number(ist.slice(11,13)));
-  if(!hour)return Response.json({state:"idle"});
-  let slot=ist.slice(0,10)+"T"+String(hour).padStart(2,"0");
+  const plan=scanSlot(ist,new URL(req.url).searchParams.get("mode"));
+  if(!plan)return Response.json({state:"idle"});
+  let slot=plan.slot;
   // One claim per IST window, including concurrent invocations and deployment retries.
   const coverage=initialCoverage();
+  coverage.diagnostic=plan.diagnostic;
   const latest=await db.from("nl_lsc_runs").select("state,coverage").eq("company_id",company_id).eq("slot",slot).maybeSingle();
   if(latest.error)return new Response(null,{status:503});
   if(latest.data){
-    if(!needsRecheck(latest.data))return Response.json({state:"claimed"});
+    if(plan.diagnostic||!needsRecheck(latest.data))return Response.json({state:"claimed"});
     slot+="-recheck";
     coverage.diagnostic=true;
   }
@@ -40,22 +41,30 @@ export async function GET(req:Request){
     coverage.tracked=targets.size;
     coverage.missing=targets.size;
     coverage.stage="session-store";
+    // A dedicated LSC connection is isolated from shared workforce jobs.
+    // Never switch identities after an access failure or use station logins.
+    const dedicated=await db.from("workforce_sessions").select("status,created_at").eq("account_key","lsc")
+      .order("created_at",{ascending:false}).limit(1).maybeSingle();
+    if(dedicated.error)throw Error("session-store");
+    if(dedicated.data && dedicated.data.status!=="active")throw Error("session-required");
     const session=await db.from("workforce_sessions").select("cookie,created_at").eq("status","active")
-      .eq("account_key","default").order("created_at",{ascending:false}).limit(1).maybeSingle();
+      .eq("account_key",dedicated.data?"lsc":"default").order("created_at",{ascending:false}).limit(1).maybeSingle();
     if(session.error)throw Error("session-store");
     session_created_at=session.data?.created_at??null;
     if(!session_created_at||!session.data?.cookie)throw Error("session-required");
     const paused=await db.from("nl_lsc_runs").select("slot").eq("company_id",company_id)
       .eq("session_created_at",session_created_at).eq("state","session-required").limit(1);
     if(paused.error||paused.data?.length)throw Error("session-required");
-    const prior=await db.from("nl_lsc_observations").select("ticket,findings,observed_at")
+    const prior=await db.from("nl_lsc_observations").select("slot,ticket,findings,observed_at")
       .eq("company_id",company_id).gte("observed_at",new Date(Date.now()-86400000).toISOString())
       .order("observed_at",{ascending:false}).limit(200);
     if(prior.error) throw Error("history");
+    // A verification run cannot satisfy the next operational scan's history requirement.
+    const normal=(prior.data||[]).filter(row=>/^\d{4}-\d{2}-\d{2}T(?:09|14|19)$/.test(row.slot));
     const previous=new Map<string,string>();
     const lastRead=new Map<string,number>();
-    for(const row of prior.data||[])if(!lastRead.has(row.ticket))lastRead.set(row.ticket,Date.parse(row.observed_at));
-    for(const row of prior.data||[])if(!previous.has(row.ticket)&&row.findings.files&&!row.findings.failed)
+    for(const row of normal)if(!lastRead.has(row.ticket))lastRead.set(row.ticket,Date.parse(row.observed_at));
+    for(const row of normal)if(!previous.has(row.ticket)&&row.findings.files&&!row.findings.failed)
       previous.set(row.ticket,row.findings.stamp);
     // Keep the send reservation across timeouts and crashes. Never replay an uncertain send.
     const history=await db.from("nl_lsc_runs").select("started_at,coverage").eq("company_id",company_id)

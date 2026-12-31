@@ -23,6 +23,8 @@ type Shipment = {
   month: string;
   bucket: string;
   cloakReference: string;
+  otherTicket: string;
+  reverseTid: string;
   reason: string;
   note: string;
   cctvWaived: boolean;
@@ -39,6 +41,11 @@ export type LscSubmissionPlan = {
 };
 export type LscSubmissionHold = { tid: string; station: string; month: string; reason: string };
 
+export type LscLocalDetails = { cloakReference?: string; otherTicket?: string; reverseTid?: string };
+type TicketEditor = {
+  id: string; tid: string; station: string; month: string; savedReference: string; problem: string | null;
+};
+
 const key = (r: Identity) => r.month + "|" + r.case_key;
 const text = (v: unknown) => typeof v === "string" ? v.trim() : "";
 const tidPattern = /^\d{10,16}$/;
@@ -47,6 +54,33 @@ const stationPattern = /^[A-Z0-9]{3,10}$/;
 const slpMarker = /\b(?:SLP|security\s+and\s+loss\s+prevention)\b/i;
 const maxRows = 500; // Must be readable by readShipmentFile.
 const maxBytes = 5 * 1024 * 1024;
+
+// A portal name is not a dispute reference. Accept a ticket number or an HTTPS
+// deep link. Keep spreadsheet cells as text even when an ID looks numeric.
+function validReference(value: string) {
+  if (value.length < 3 || value.length > 2000 || /[\s\u0000-\u001f]/.test(value)) return false;
+  if (/^https:\/\//i.test(value)) {
+    try {
+      const link = new URL(value);
+      return !!link.hostname && !link.username && !link.password &&
+        /[0-9]/.test(link.pathname + link.search + link.hash);
+    } catch { return false; }
+  }
+  return /^[a-z0-9][a-z0-9_.:/-]{2,159}$/i.test(value) && /\d/.test(value) &&
+    !/^(?:0+$|[a-z]+:\/\/)/i.test(value);
+}
+
+function ticketProblem(ref: string, other: string, reverse: string, tid: string) {
+  if (!validReference(ref)) return "Enter the original dispute ticket ID or HTTPS ticket link.";
+  if (other.length > 1000 || /^[=+@-]|[\u0000-\u001f]/.test(other)) return "Enter other ticket details as plain text.";
+  if (reverse && (!tidPattern.test(reverse) || reverse === tid)) return "Check the reverse or orphan tracking ID.";
+  return null;
+}
+
+function knownTicket(row: NlCase, w: Window) {
+  return !!(row.redispute?.tt_reference || w.tt_reference || w.tt_url ||
+    w.final_note || w.outcome_on || !["preparing", "approved"].includes(w.followup_status));
+}
 
 function uniqueIndex<T extends Identity>(items: readonly T[]) {
   const index = new Map<string, T | null>();
@@ -63,8 +97,7 @@ function sourceProblem(row: NlCase, w: Window) {
   if (!tidPattern.test(text(d?.tid)) || d.tid_approximate ||
       (tidPattern.test(row.case_key) && row.case_key !== text(d.tid)))
     return "Confirm the exact tracking ID.";
-  if (w.tt_reference || w.tt_url || w.final_note || w.outcome_on ||
-      !["preparing", "approved"].includes(w.followup_status))
+  if (knownTicket(row, w))
     return "Check the existing ticket or decision.";
   if (!text(w.submitted_by)) return "Check the original station submission.";
   if (!text(d.category)) return "Confirm the loss bucket.";
@@ -98,7 +131,8 @@ function stationDetails(w: Window): StationEvidence {
 
 // Only approved shipments in the active filter are candidates. Check for collisions against
 // the whole accessible queue, including tickets the filter hides. No filing or state change.
-export function planLscSubmissions(shown: readonly Window[], rows: readonly NlCase[], current: readonly Window[]) {
+export function planLscSubmissions(shown: readonly Window[], rows: readonly NlCase[], current: readonly Window[],
+  local: Readonly<Record<string, LscLocalDetails>> = {}) {
   const source = uniqueIndex(rows), windows = uniqueIndex(current), selected = uniqueIndex(shown);
   const seenTids = new Set<string>(), duplicateTids = new Set<string>();
   for (const row of rows) {
@@ -108,13 +142,27 @@ export function planLscSubmissions(shown: readonly Window[], rows: readonly NlCa
     seenTids.add(tid);
   }
   const plans: LscSubmissionPlan[] = [], held: LscSubmissionHold[] = [];
+  const editors: TicketEditor[] = [];
   const batches = new Map<string, LscSubmissionPlan>();
+  const incomplete = new Set<string>(), hidden = new Map<string, number>();
+  const nlGroup = (station: string, month: string) => ["nl", station, month, ""].join("|");
+  // Never expand an active filter implicitly or prepare a partial NL ticket.
+  for (const w of current) {
+    const row = source.get(key(w));
+    if (!row || row.report !== "nl" || !w.enabled || w.workflow_status !== "approved" ||
+        knownTicket(row, w) || selected.has(key(w))) continue;
+    const group = nlGroup(text(row.station_code), w.month);
+    hidden.set(group, (hidden.get(group) ?? 0) + 1);
+  }
   for (const candidate of shown) {
     if (!candidate.enabled || candidate.workflow_status !== "approved") continue;
     const id = key(candidate), row = source.get(id), w = windows.get(id);
     const tid = text(row?.details?.tid) || candidate.case_key;
     const station = text(row?.station_code), month = candidate.month;
-    const hold = (reason: string) => held.push({ tid, station, month, reason });
+    const hold = (reason: string) => {
+      held.push({ tid, station, month, reason });
+      if (row?.report === "nl" && (!w || !knownTicket(row, w))) incomplete.add(nlGroup(station, month));
+    };
     if (!row || !w || !selected.get(id) || w.version !== candidate.version ||
         !w.enabled || w.workflow_status !== "approved") {
       hold("Refresh and check the source record and approval.");
@@ -125,8 +173,17 @@ export function planLscSubmissions(shown: readonly Window[], rows: readonly NlCa
       continue;
     }
     const evidence = stationDetails(w);
-    const issue = sourceProblem(row, w) || stationEvidenceError(evidence);
+    const issue = sourceProblem(row, w);
     if (issue) { hold(issue); continue; }
+    const editId = JSON.stringify([station, month, w.case_key, tid, w.version]);
+    const draft = local[editId];
+    const savedReference = validReference(evidence.tt_reference) ? evidence.tt_reference : "";
+    const cloakReference = savedReference || text(draft?.cloakReference);
+    const otherTicket = text(draft?.otherTicket), reverseTid = text(draft?.reverseTid);
+    const problem = ticketProblem(cloakReference, otherTicket, reverseTid, tid);
+    editors.push({ id: editId, station, month, tid, savedReference, problem });
+    const validation = problem || stationEvidenceError({ ...evidence, tt_reference: cloakReference });
+    if (validation) { hold(validation); continue; }
     const kind = row.report === "slp" ? "slp" : "nl";
     const batchKey = [kind, station, month, kind === "slp" ? tid : ""].join("|");
     let plan = batches.get(batchKey);
@@ -138,14 +195,18 @@ export function planLscSubmissions(shown: readonly Window[], rows: readonly NlCa
       };
       batches.set(batchKey, plan);
     }
-    plan.rows.push({ tid, kind, station, month, bucket: text(row.details.category), cloakReference: evidence.tt_reference,
+    plan.rows.push({ tid, kind, station, month, bucket: text(row.details.category), cloakReference, otherTicket, reverseTid,
       reason: evidence.reason, note: evidence.note, cctvWaived: evidence.cctv_not_required === true,
       evidenceUrl: evidence.evidence_url, cctvUrl: evidence.cctv_url || "" });
   }
-  for (const plan of batches.values()) {
+  for (const [group, plan] of batches) {
     const { kind, rows, station, month } = plan;
-    if (rows.length > maxRows) {
-      for (const { tid } of rows) held.push({ tid, station, month, reason: "This group exceeds the attachment limit. Narrow the filter." });
+    const omitted = hidden.get(group) ?? 0;
+    const block = omitted ? `Filters hide ${omitted} approved NL shipment(s) for this station and month. Clear filters to keep the ticket together.`
+      : incomplete.has(group) ? "Resolve the other holds for this station and month before preparing one NL ticket."
+      : rows.length > maxRows ? "This station group exceeds the 500-shipment limit. Review the group manually." : "";
+    if (block) {
+      for (const { tid } of rows) held.push({ tid, station, month, reason: block });
       continue;
     }
     rows.sort((a, b) => a.tid.localeCompare(b.tid));
@@ -155,10 +216,10 @@ export function planLscSubmissions(shown: readonly Window[], rows: readonly NlCa
       claim + " and includes the supporting links. Please share the outcome and reason for each tracking ID.";
     plans.push(plan);
   }
-  return { plans, held };
+  return { plans, held, editors };
 }
 
-// Use the external eight-column LSC format. A second sheet with internal report metadata
+// Keep Amazon's seven template columns first, followed by remarks and links. A second sheet
 // would disclose workflow details and break the matching reader's round trip.
 export async function buildLscSubmissionWorkbook(plan: LscSubmissionPlan): Promise<Uint8Array<ArrayBuffer>> {
   const { station, month, kind, rows } = plan;
@@ -170,9 +231,10 @@ export async function buildLscSubmissionWorkbook(plan: LscSubmissionPlan): Promi
   const workbook = new ExcelJS.Workbook();
   workbook.creator = "DropX Logistics";
   const sheet = workbook.addWorksheet("Sheet1", { views: [{ state: "frozen", ySplit: 1 }] });
-  const headers = ["Tracking Id:", "Loss Month:", "Station Code:", "Loss bucket:", "Link to dispute TT raised:",
+  const headers = ["Tracking ID", "Loss Month", "Station Code", "Loss Bucket", "Link to Dispute TT raised",
+    "Other TT details (if available)", "Reverse/Orphan tracking id",
     "Reason for re-dispute", "CCTV LINK", "Additional link"];
-  sheet.columns = [20, 16, 16, 28, 29, 76, 36, 36].map((width, i) => ({ header: headers[i], width }));
+  sheet.columns = [20, 16, 16, 28, 32, 36, 26, 76, 36, 36].map((width, i) => ({ header: headers[i], width }));
   const heading = sheet.getRow(1);
   heading.height = 30;
   heading.eachCell(cell => {
@@ -182,21 +244,22 @@ export async function buildLscSubmissionWorkbook(plan: LscSubmissionPlan): Promi
   });
   for (const r of rows) {
     // Only literal strings go to Excel, never formulas, rich text or arbitrary cell objects.
-    const fields = [r.tid, r.bucket, r.cloakReference, r.reason, r.note, r.cctvUrl, r.evidenceUrl];
+    const fields = [r.tid, r.bucket, r.cloakReference, r.otherTicket, r.reverseTid, r.reason, r.note, r.cctvUrl, r.evidenceUrl];
     if (fields.some(v => typeof v !== "string") || !tidPattern.test(r.tid) || !r.bucket ||
+        ticketProblem(r.cloakReference, r.otherTicket, r.reverseTid, r.tid) ||
         r.kind !== kind || r.station !== station || r.month !== month || (kind === "slp" && r.cctvWaived) ||
         stationEvidenceError({ reason: r.reason, note: r.note, tt_reference: r.cloakReference,
           evidence_url: r.evidenceUrl, cctv_url: r.cctvUrl, cctv_not_required: r.cctvWaived === true && !r.cctvUrl }))
       throw Error("Check the shipment details and evidence links.");
     const remarks = r.note.toLowerCase().includes(r.reason.toLowerCase()) ? r.note : r.reason + "\n" + r.note;
     const record = sheet.addRow([r.tid, new Date(month + "-01T00:00:00Z"), station, r.bucket,
-      r.cloakReference, remarks, r.cctvUrl, r.evidenceUrl]);
-    record.getCell(1).numFmt = "@";
+      r.cloakReference, r.otherTicket, r.reverseTid, remarks, r.cctvUrl, r.evidenceUrl]);
+    for (const n of [1, 5, 6, 7]) record.getCell(n).numFmt = "@";
     record.getCell(2).numFmt = "mmm-yy";
     record.eachCell(cell => { cell.alignment = { wrapText: true, vertical: "top" }; });
   }
   const bytes = new Uint8Array(await workbook.xlsx.writeBuffer());
-  if (bytes.byteLength > maxBytes) throw Error("Attachment too large. Narrow the filter.");
+  if (bytes.byteLength > maxBytes) throw Error("Attachment too large. Review this station group manually.");
   return bytes;
 }
 

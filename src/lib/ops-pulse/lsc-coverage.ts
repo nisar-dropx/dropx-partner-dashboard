@@ -60,3 +60,23 @@ export function needsRecheck(last:{state:string;coverage?:Partial<Coverage>}|nul
   return last?.state==="complete" && last.coverage?.complete===true &&
     last.coverage.read===0 && last.coverage.files===0 && last.coverage.cached===undefined;
 }
+
+type ReminderEvidence = { flags:string[]; unmatched:unknown[]; rows:{holds:string[];matches:unknown[]}[] };
+export function canRemind(entry:{direct:boolean;resolved:boolean}, c:Pick<Coverage,"diagnostic">,
+  invalid:boolean, evidence:ReminderEvidence) {
+  return !entry.direct && !entry.resolved && !c.diagnostic && !invalid &&
+    evidence.rows.length>0 && !evidence.unmatched.length &&
+    evidence.flags.every(f=>f==="evidence-request") && evidence.rows.every(row=>
+      !row.matches.length && row.holds.every(h=>
+        h==="not-resolved"||h==="no-explicit-verdict"||h==="evidence-request"));
+}
+
+// Only authenticated production operators can request the once-per-IST-day
+// check. The route always sets diagnostic for this slot, even outside cron hours.
+export function scanSlot(ist:string,mode:string|null) {
+  const day=ist.slice(0,10);
+  if(mode==="verify")return {slot:day+"-verify",diagnostic:true};
+  if(mode!==null)return null;
+  const hour=[19,14,9].find(h=>h<=Number(ist.slice(11,13)));
+  return hour ? {slot:day+"T"+String(hour).padStart(2,"0"),diagnostic:false} : null;
+}

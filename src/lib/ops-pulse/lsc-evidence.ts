@@ -35,7 +35,14 @@ export async function readShipmentFile(bytes:Buffer) {
       const val=(key:string)=>row.getCell(cols.get(key)!).value;
       const id=val("tid"), station=val("station"), date=val("month");
       if (id==null && station==null) return;
-      const tid=String(id).trim();
+      // Some station workbooks link the TID to shipment history. Never open
+      // the link or use its destination as a substitute for a missing ID.
+      let tid=String(id).trim();
+      if (id && typeof id==="object" && "hyperlink" in id && typeof id.text==="string") {
+        tid=id.text.trim();
+        const linked=id.hyperlink.match(/\d{10,}/g) || [];
+        if(!linked.length||linked.some(x=>x!==tid)) throw Error("conflicting-link");
+      }
       if (!/^\d{10,16}$/.test(tid) || (typeof id==="number" && !Number.isSafeInteger(id)) ||
           typeof station!=="string" || !/^[A-Z0-9]{3,10}$/.test(station.trim())) throw Error("invalid-row");
       const month=date instanceof Date?date.toISOString().slice(0,7):
@@ -49,15 +56,18 @@ export async function readShipmentFile(bytes:Buffer) {
 
 export function parseReplies(text:string) {
   // Only activity blocks explicitly attributed to Amazon. No DSP comments or submission reasons.
-  const blocks=text.replace(/\u00a0/g," ").split(/^\s*(Amazon response|DSP commented|DSP response|Amazon commented|Case created|DSP created|DSP replied|Case reopened|Case resolved)\s*$/gmi);
+  const blocks=text.replace(/\u00a0/g," ").split(/^\s*(Amazon response|DSP commented|DSP response|Amazon commented|Amazon replied|Case created|DSP created|DSP replied|Case reopened|Case resolved|Case closed)\s*$/gmi);
   const decisions:{tid:string;date:string;outcome:"lost"|"won";reason:string}[]=[];
   const flags = new Set<string>();
   for (let i=1;i<blocks.length;i+=2) {
+    if (/^Case reopened$/i.test(blocks[i])) flags.add("refile-or-reopen");
+    if (/^amazon (?:commented|replied)$/i.test(blocks[i])) flags.add("check-comment");
     if (!/^amazon response$/i.test(blocks[i])) continue;
     const body=blocks[i+1].trim();
     const stamp=body.match(/^([A-Z][a-z]{2,8} \d{1,2}, \d{4})\b/);
     if (!stamp || !Number.isFinite(Date.parse(stamp[1]+" UTC"))) {flags.add("check-date");continue;}
     const date=new Date(stamp[1]+" UTC").toISOString().slice(0,10);
+    if (/documented it as case number/i.test(body)) continue;
     if (/separate (?:case|ticket)|raise (?:a )?new|re-?open/i.test(body)) flags.add("refile-or-reopen");
     if (/(?:please|kindly|need|provide|share|submit|request).{0,65}(?:footage|CCTV|video|proof|evidence)/i.test(body)) flags.add("evidence-request");
     let count=0;
