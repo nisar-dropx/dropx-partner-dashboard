@@ -140,7 +140,7 @@ export default async function LossesSectionPage({
     if (windows.error || grants.error) throw Error('Exceptions could not be loaded. Retry after the exception update is available.');
     const scope=new Set(view.rows.map(r=>r.month+'|'+r.case_key));
     const scopedWindows=(windows.data||[]).filter(w=>scope.has(w.month+'|'+w.case_key));
-    await explainRejections(auth.companyId, scopedWindows);
+    if(auth.companyId) await explainRejections(auth.companyId, scopedWindows);
     const resolvedMonths=new Map(view.rows.map(r=>[r.month+'|'+r.case_key,r.redispute?.recovery_month]));
     for(const w of scopedWindows)if(w.workflow_status==='lost'&&!w.recovery_month)w.recovery_month=resolvedMonths.get(w.month+'|'+w.case_key)||null;
     const resolvedCycles=new Map(view.rows.map(r=>[r.month+'|'+r.case_key,r.redispute?.recovery_cycle_month]));
