@@ -5,6 +5,7 @@ import { RedisputeTableButton } from "./loss-redispute-status";
 import { LossFinalOutcomeBatch } from "./loss-final-outcome-batch";
 import { LossCaseResponse } from "./loss-case-response";
 import { LossLscTicketBatch } from "./loss-lsc-ticket-batch";
+import { LscSubmissions } from "./lsc-submissions";
 import type { LscTicketDetails } from "@/lib/ops-pulse/loss-lsc-ticket";
 import { FleetMultiSelect } from "./fleet-multi-select";
 import "./loss-list-controls.css";
@@ -138,7 +139,12 @@ export function LossRedisputeDesk({rows,windows,canActivate,stations=[],clusterO
       <RedisputeTableButton months={filters.month} />
       {mayExport?<button type="button" className={styles.button} disabled={exporting} onClick={()=>void download()}>{exporting?'Preparing…':'Download all results'}</button>:null}
     </div>
-    {mayExport?<div className={styles.toolbar}><button type="button" className={styles.button} disabled={exporting||!shown.some(w=>redisputeProgress(w).readyForTicket)} onClick={()=>void download(true)}>Download for TT · {shown.filter(w=>redisputeProgress(w).readyForTicket).length} ready</button><small>Approved station submissions, with reasons and evidence. Exporting does not mark a TT as filed.</small></div>:null}
+    {mayExport && <div className={styles.toolbar}>
+      <button type="button" className={styles.button} disabled={exporting||!shown.some(w=>redisputeProgress(w).readyForTicket)} onClick={()=>void download(true)}>
+        Internal TT list · {shown.filter(w=>redisputeProgress(w).readyForTicket).length} approved
+      </button>
+      {canActivate && <LscSubmissions shown={shown} rows={rows} current={current} disabled={busy||exporting}/>}
+    </div>}
     <p className={styles.hint}>Upload final outcomes directly for submitted cases. A different reviewer must confirm them. Recoverable balances return to the latest open NL month. Non-recoverable cases stop further recovery.</p>
     <div className={`${ui.controls} ${cards.filters}`}>
       {([['month','Loss month'],['submission','Station submission'],['amazon','Amazon stage / outcome'],['status','Review status'],['region','Region'],['cluster','Cluster / AOM'],['station','Station'],['type','Loss type'],['due','Follow-up']] as [QueueDimension,string][]).map(([key,label])=><div className="loss-multi-filter" key={key}><FleetMultiSelect label={label} allLabel={key==='month'?'All loss months':`All ${label.toLowerCase()}`} alwaysSearch values={filters[key]} disabled={busy} options={(key==='month'?[...facets[key]].reverse():facets[key]).map(value=>({value,helper:key==='month'?value:undefined,label:key==='month'?monthLabel(value):key==='cluster'?clusterLabels.get(value)||value:key==='status'?redisputeStatus({enabled:value!=='cancelled',workflow_status:value,followup_status:value}):value}))} onChange={values=>{setFilters(f=>({...f,[key]:values}));clearSelection();}}/></div>)}
