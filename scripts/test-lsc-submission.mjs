@@ -44,12 +44,13 @@ test("seven NL rows in one attachment, three SLP rows in three separate attachme
     await copy.xlsx.load(file);
     assert.equal(copy.worksheets.length, 1);
     const sheet = copy.worksheets[0];
-    assert.deepEqual(sheet.getRow(1).values.slice(1), ["Tracking Id:", "Loss Month:", "Station Code:",
-      "Loss bucket:", "Link to dispute TT raised:", "Reason for re-dispute", "CCTV LINK", "Additional link"]);
+    assert.deepEqual(sheet.getRow(1).values.slice(1), ["Tracking ID", "Loss Month", "Station Code",
+      "Loss Bucket", "Link to Dispute TT raised", "Other TT details (if available)", "Reverse/Orphan tracking id",
+      "Reason for re-dispute", "CCTV LINK", "Additional link"]);
     assert.equal(sheet.rowCount, plan.rows.length + 1);
     assert.doesNotMatch(JSON.stringify(sheet.getSheetValues()), /internal-only/);
     plan.rows.forEach((r, i) => {
-      const [, tid, date, station, bucket, cloak, remarks, footage, evidence] = sheet.getRow(i + 2).values;
+      const [, tid, date, station, bucket, cloak, , , remarks, footage, evidence] = sheet.getRow(i + 2).values;
       assert.equal(tid, r.tid);
       assert.equal(date.toISOString().slice(0, 7), r.month);
       assert.deepEqual([station, bucket, cloak, remarks, footage, evidence],
@@ -67,9 +68,10 @@ test("only the filtered approved rows are prepared, grouped by original month an
     items.push(item);
   }
   const { plans, held } = arrange(items, items.filter((_, i) => i !== 3));
-  assert.deepEqual(held, []);
+  assert.equal(held.length, 1);
+  assert.match(held[0].reason, /Filters hide/);
   assert.deepEqual(plans.map(p => [p.station, p.month, p.rows.length]),
-    [["TEST", "2026-10", 1], ["USA1", "2026-10", 1], ["TEST", "2026-09", 1]]);
+    [["USA1", "2026-10", 1], ["TEST", "2026-09", 1]]);
 });
 
 test("missing, stale, conflicting, non-final and already filed records stay out", () => {
@@ -127,9 +129,9 @@ test("a CCTV waiver applies only to NL and never replaces other evidence", async
   const book = new ExcelJS.Workbook();
   await book.xlsx.load(await buildLscSubmissionWorkbook(plans[0]));
   const sheet = book.worksheets[0];
-  assert.match(sheet.getCell("F2").text, /^=1\+1/);
-  assert.equal(sheet.getCell("F2").formula, undefined);
-  assert.equal(sheet.getCell("G2").text, "");
+  assert.match(sheet.getCell("H2").text, /^=1\+1/);
+  assert.equal(sheet.getCell("H2").formula, undefined);
+  assert.equal(sheet.getCell("I2").text, "");
 });
 
 test("the attachment writer rejects cross-group combinations, duplicates and missing footage", async () => {
@@ -142,4 +144,59 @@ test("the attachment writer rejects cross-group combinations, duplicates and mis
   const wide = arrange(Array.from({ length: 501 }, (_, i) => fixture(i)));
   assert.equal(wide.plans.length, 0);
   assert.equal(wide.held.length, 501);
+});
+
+test("local additions fill real TT fields, preserve zeroes and never change the original evidence", async () => {
+  const c = fixture(1), d = fixture(2);
+  c.window.response_details.tt_reference = "  cloak ";
+  const original = structuredClone([c, d]);
+  const plan = (local = {}) => planLscSubmissions([c.window, d.window], [c.row, d.row], [c.window, d.window], local);
+  const start = plan();
+  assert.equal(start.plans.length, 0);
+  assert.equal(start.held.length, 2);
+  assert.match(start.held[1].reason, /other holds/);
+  const { id } = start.editors[0];
+  const fields = { cloakReference: "https://example.org/tickets/1234", otherTicket: "Reference ABC-001", reverseTid: "000000034567" };
+  const local = { [id]: fields };
+  const result = plan(local);
+  assert.equal(result.held.length, 0);
+  assert.equal(result.plans.length, 1);
+  assert.equal(result.plans[0].rows.length, 2);
+  const file = await buildLscSubmissionWorkbook(result.plans[0]);
+  const book = new ExcelJS.Workbook();
+  await book.xlsx.load(file);
+  const sheet = book.worksheets[0];
+  assert.deepEqual(sheet.getRow(2).values.slice(5, 8), Object.values(fields));
+  for (const col of ["E", "F", "G"]) assert.equal(sheet.getCell(col + "2").formula, undefined);
+  assert.equal((await readShipmentFile(Buffer.from(file))).length, 2);
+  assert.deepEqual([c, d], original);
+  c.window.version++;
+  assert.equal(plan(local).plans.length, 0);
+});
+
+test("placeholder, unsafe and incomplete local references fail closed at planning and export", async () => {
+  const f = fixture(7);
+  f.window.response_details.tt_reference = "Cloack Portal";
+  const run = fields => planLscSubmissions([f.window], [f.row], [f.window], { [id]: fields });
+  const id = arrange([f]).editors[0].id;
+  const valid = { cloakReference: "TT-9898" };
+  const { plans: [plan] } = run(valid);
+  for (const patch of [{ cloakReference: "cloak" }, { cloakReference: "Cloak Portal" }, { cloakReference: "N/A" },
+    { cloakReference: "=1+1" }, { cloakReference: "http://example.org/123" }, { cloakReference: "https://name:pw@example.org/123" },
+    { otherTicket: "=1+1" }, { otherTicket: "@foo" }, { reverseTid: "=1+1" }, { reverseTid: f.row.details.tid }]) {
+    assert.equal(run({ ...valid, ...patch }).plans.length, 0);
+    await assert.rejects(buildLscSubmissionWorkbook({ ...plan, rows: [{ ...plan.rows[0], ...patch }] }));
+  }
+});
+
+test("a filtered NL group waits for hidden approved peers but excludes known filed cases and independent SLP", () => {
+  const a = fixture(1), b = fixture(2), c = fixture(3, "slp");
+  assert.equal(arrange([a, b, c], [a]).plans.length, 0);
+  assert.equal(arrange([a, b, c], [a, c]).plans[0].kind, "slp");
+  b.row.redispute = { tt_reference: "12121212" };
+  assert.equal(arrange([a, b, c], [a]).plans.length, 1);
+  const result = arrange([a, b, c]);
+  assert.equal(result.plans.length, 2);
+  assert.equal(result.held.length, 1);
+  assert.match(result.held[0].reason, /existing ticket/);
 });

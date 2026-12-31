@@ -1,38 +1,66 @@
-export const reminderText = "Hi NL Team, please share the status and expected resolution date for the pending TIDs in this case. Please include the specific reason for each recoverable decision and let us know if any further evidence is needed. Thank you.";
+export const reminderText = "Hi Team, please share the status and expected resolution date for the pending TIDs in this case. Please include the specific reason for each recoverable decision and let us know if any further evidence is needed. Thank you.";
 
 // LSC displays dates without times. Wait until even the end of the displayed IST day
 // is 72 hours old. Include DropX's own messages to avoid duplicate follow-ups.
-function dayEndIst(raw:string){
-  if(!/^(?:[A-Z][a-z]{2,8} \d{1,2}, \d{4}|\d{1,2} [A-Z][a-z]{2,8} \d{4})$/.test(raw))return NaN;
-  return Date.parse(raw+" UTC") + (24*60-330)*60000;
+function dayEndIst(raw: string) {
+  const parts = /^(?:([a-z]+) (\d{1,2}),|(\d{1,2}) ([a-z]+)) (\d{4})$/i.exec(raw);
+  if (!parts) return NaN;
+  const name = (parts[1] || parts[4]).toLowerCase();
+  const month = ["january","february","march","april","may","june","july","august","september","october","november","december"]
+    .findIndex(m => m === name || m.slice(0,3) === name || (m === "september" && name === "sept"));
+  const day = Number(parts[2] || parts[3]), year = Number(parts[5]);
+  const stamp = Date.UTC(year, month, day);
+  if (month < 0 || year < 2000 || new Date(stamp).getUTCMonth() !== month) return NaN;
+  return stamp + (24*60-330)*60000;
 }
+
+const event = /^[ \t]*(Amazon response|Amazon commented|Amazon replied|DSP commented|DSP response|DSP replied|DSP created|Case created|Case reopened|Case resolved|Case closed)[ \t]*$/gmi;
+const filingRequest = /\b(?:separate|new|fresh|another|different)\s+(?:LSC\s+)?(?:case|ticket|TT)\b|\bre[- ]?open\b|\b(?:COM|CRM)\s+approval\b/i;
+const verdict = /\b(?:non[- ]?)?recoverable\b|\breversal(?:s)?\b|\b(?:validated|approved|rejected|resolved|case closed|final decision|investigation outcomes?)\b/i;
+const proof = /\b(?:cctv|footage|proof|evidence|video|photos?|documents?|images?|attachments?|recordings?|links?|details|information|clarification)\b/i;
+
+function wantsEvidence(message: string) {
+  // A promise from Amazon to share an update is not a request to the DSP.
+  const request = /\b(?:please|kindly|can you|could you|request you to|you (?:must|need to)|we (?:need|require)|awaiting your)\b.{0,90}\b(?:provide|share|send|submit|upload|attach|confirm|resubmit|furnish|clarify)\b/i;
+  return request.test(message) ||
+    (proof.test(message) && /\b(?:required|needed|missing|unavailable|insufficient|inaccessible|not (?:available|accessible|provided|received)|please|kindly|awaiting|we (?:need|require)|from your (?:side|end))\b/i.test(message)) ||
+    /(?:^|[.!?]\s+)(?:provide|share|send|submit|upload|attach|resubmit)\b/i.test(message);
+}
+
 export function reminderPolicy(body:string,ticket:string,now:number,priorAttempt:number) {
-  const section=body.split(/\nActivities\s*\n/);
+  const section=body.replace(/\r\n?/g,"\n").replace(/\u00a0/g," ").split(/\nActivities\s*\n/);
   const head=section[0].split(/\nDescription\s*\n/);
   if(section.length!==2 || head.length!==2 || !/^\d{8}$/.test(ticket) ||
     !head[0].includes("DROP-{"+ticket+"}") ||
-    !/Status\s+(In progress|Open)\s+Category of support\s+Payments\s+Type of support\s+Recoveries\/(Network Losses|Security and Loss Prevention)\s+Date opened/.test(head[0]) ||
-    !/loss bucket|network losses|re-?dispute/i.test(head[1]))return "out-of-scope";
-  const log=section[1].trim();
-  if(!/^Collapse all/.test(log))return "check-history";
-  const opened=head[0].match(/Date opened\s+([^\n]+)/)?.[1]?.trim()||"";
-  const blocks=log.split(/^\s*(Amazon response|DSP commented)\s*$/gmi);
-  if(blocks.length<3 || !/^Collapse all\s*$/.test(blocks[0]))return "check-history";
+    !/Status\s+(In progress|Open)\s+Category of support\s+Payments\s+Type of support\s+Recoveries\/(Network Losses|Security and Loss Prevention)\s+Date opened/i.test(head[0]) ||
+    !/loss bucket|network losses|re-?dispute|\bSLP\b/i.test(head[1]))return "out-of-scope";
+  const opened=head[0].match(/Date opened\s+([^\n]+)/i)?.[1]?.trim()||"";
+  const blocks=section[1].trim().split(event);
+  if(blocks.length<3 || !/^Collapse all\s*$/i.test(blocks[0]))return "check-history";
   let last=Math.max(dayEndIst(opened),priorAttempt);
-  let amazon="";
-  let latestAmazon=0;
+  let requested=0, supplied=0;
   for(let i=1;i<blocks.length;i+=2){
-    const block=blocks[i+1].trim(),date=dayEndIst(block.split("\n")[0].trim());
+    const label=blocks[i].toLowerCase();
+    const [stamp,...lines]=blocks[i+1].trim().split("\n");
+    const date=dayEndIst(stamp.trim());
     last=Math.max(last,date);
-    if(blocks[i]==="Amazon response"){
-      if(date>=latestAmazon){amazon=block;latestAmazon=date;}
-      // The automatic receipt quotes the original claim, not an outcome.
-      if(!/documented it as case number/i.test(block) &&
-         /recoverable|reversals?|validated|case closed|approved|rejected|resolved|final decision|investigation outcomes/i.test(block))return "decision-review";
+    const message=lines.join(" ").replace(/\s+/g," ").trim();
+    if (/^case (?:closed|resolved|reopened)$/.test(label)) return "decision-review";
+    if (label.startsWith("dsp ")) {
+      // A routine chaser or a same-day comment cannot prove a request was answered.
+      if (proof.test(message) && /\b(?:shared|uploaded|provided|submitted|attached)\b/i.test(message) &&
+          /https:\/\//i.test(message) && !/\b(?:not|unable|cannot|missing|unavailable)\b|\?/i.test(message.replace(/https:\/\/\S+/ig,"")))
+        supplied=Math.max(supplied,date);
+      continue;
     }
+    if (!label.startsWith("amazon ")) continue;
+    if (!message) return "check-history";
+    // A receipt may quote the original submission including its proposed outcome.
+    if (/documented it as case number/i.test(message)) continue;
+    if (verdict.test(message) || filingRequest.test(message)) return "decision-review";
+    if (wantsEvidence(message)) requested=Math.max(requested,date);
   }
-  if(!Number.isFinite(last) || now-last<72*3600000)return "cooldown";
-  if(/(?:provide|share|require|submit|attach|separate case|additional information)/i.test(amazon) &&
-      !/we have received your case and we are working on it|documented it as case number/i.test(amazon))return "evidence-review";
+  if(!Number.isFinite(now) || !Number.isFinite(last) || now-last<72*3600000)return "cooldown";
+  if(requested && supplied<=requested)return "evidence-review";
   return "due";
 }

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
 import {PGlite} from "@electric-sql/pglite";
-import {trackedCases,initialCoverage,finishCoverage,confirmedHeader,needsRecheck} from "../src/lib/ops-pulse/lsc-coverage.ts";
+import {trackedCases,initialCoverage,finishCoverage,canRemind,scanSlot,confirmedHeader,needsRecheck} from "../src/lib/ops-pulse/lsc-coverage.ts";
 
 const first={ticket:"00999999",station:"EXAM",portal_station:null,case_path:"500aaaaaaaaaaaaAAA",month:"2026-10",tid:"001234567890"};
 const second={...first,tid:"001234567891",case_path:null};
@@ -32,6 +32,22 @@ assert.equal(check(good,false).complete,false);
 assert.equal(needsRecheck({state:"complete",coverage:{read:0,files:0,complete:true}}),true);
 assert.equal(needsRecheck({state:"complete",coverage:{read:0,files:0,complete:true,cached:2}}),false);
 assert.equal(needsRecheck({state:"reading"}),false);
+const row={holds:["no-explicit-verdict","not-resolved"],matches:[]};
+const evidence={flags:[],unmatched:[],rows:[row]};
+const entry={direct:false,resolved:false};
+assert.ok(canRemind(entry,check({tracked:22,visible:1}),false,evidence));
+for(const extra of [{direct:true},{resolved:true}])assert.ok(!canRemind({...entry,...extra},check({}),false,evidence));
+assert.ok(!canRemind(entry,check({diagnostic:true}),false,evidence));
+assert.ok(!canRemind(entry,check({}),true,evidence));
+for(const extra of [{rows:[]},{flags:["unmapped-response"]},{unmatched:[{}]},{rows:[{...row,matches:[{}]}]},
+  ...["hidden","duplicate","check-station-or-month"].map(h=>({rows:[row,{...row,holds:[h]}]}))])
+  assert.ok(!canRemind(entry,check({}),false,{...evidence,...extra}));
+const midnight="2027-01-01T00:30:00.000Z";
+assert.equal(scanSlot(midnight,null),null);
+assert.deepEqual(scanSlot(midnight,"verify"),{slot:"2027-01-01-verify",diagnostic:true});
+assert.equal(scanSlot("2027-01-01T14:00:00Z","other"),null);
+for(const h of ["09","14","19"])assert.deepEqual(scanSlot("2027-01-01T"+h+":00:00Z",null),
+  {slot:"2027-01-01T"+h,diagnostic:false});
 const db=new PGlite();
 await db.exec("create role anon;create role authenticated;create role service_role;");
 const sql=readFileSync("supabase/migrations/20261231173435_lsc_pending_shipments.sql","utf8");

@@ -6,7 +6,7 @@ import {join} from "node:path";
 import {tmpdir} from "node:os";
 import {maxFileBytes,readShipmentFile,reconcile,type Shipment} from "./lsc-evidence";
 
-import {confirmedHeader,finishCoverage,lscHome as home,type Coverage,type Listing,type Target} from "./lsc-coverage";
+import {confirmedHeader,finishCoverage,canRemind,lscHome as home,type Coverage,type Listing,type Target} from "./lsc-coverage";
 const origin=new URL(home).origin;
 const sleep=(ms:number)=>new Promise<void>(r=>setTimeout(r,ms));
 async function guard(page:Page) {
@@ -61,7 +61,7 @@ async function openCase(page:Page,id:string,path?:string) {
   await guard(page);
   await page.evaluate(()=>Array.from(document.querySelectorAll<HTMLElement>("button,[role=button]"))
     .find(b=>b.innerText.trim()==="Expand all")?.click());
-  await page.waitForFunction(()=>/\nActivities\s+Collapse all\s+(Amazon response|DSP commented)/i.test(document.body.innerText),{timeout:7000});
+  await page.waitForFunction(()=>/\nActivities\s+Collapse all\s+(Amazon (?:response|commented|replied)|DSP (?:commented|response|replied|created)|Case (?:created|reopened|resolved|closed))\b/i.test(document.body.innerText),{timeout:7000});
   await guard(page);
 }
 async function workbook(cdp:CDPSession,dir:string,click:()=>Promise<void>){
@@ -93,20 +93,24 @@ async function workbook(cdp:CDPSession,dir:string,click:()=>Promise<void>){
     cdp.removeAllListeners("Browser.downloadWillBegin");
   }
 }
-async function remind(page:Page,ticket:string,body:string) {
+async function remind(page:Page,ticket:string,body:string,reserve:(ticket:string)=>Promise<void>) {
   await guard(page);
   if(await page.evaluate(()=>document.body.innerText)!==body)return "changed";
   const field=await page.$('textarea[placeholder="Ask a question..."]');
   if(!field || !await field.evaluate(e=>!(e as HTMLTextAreaElement).value && !(e as HTMLTextAreaElement).disabled))return "no-composer";
   await field.type(reminderText);
   const oldHistory=body.split("Activities").pop();
-  const ok=await page.evaluate((id,value,history)=>{
+  // Check before claiming, then re-read the same fields after the durable reservation.
+  const submit=(id:string,value:string,history:string|undefined,click:boolean)=>{
     const box=document.querySelector<HTMLTextAreaElement>('textarea[placeholder="Ask a question..."]');
     const submits=Array.from(document.querySelectorAll("button")).filter(b=>b.innerText.trim()==="Submit"&&!b.disabled);
     if(document.body.innerText.split("Activities").pop()!==history||box?.value!==value||!document.body.innerText.includes("DROP-{"+id+"}")||submits.length!==1)return false;
-    submits[0].click();
+    if(click)submits[0].click();
     return true;
-  },ticket,reminderText,oldHistory);
+  };
+  if(!await page.evaluate(submit,ticket,reminderText,oldHistory,false))return "not-submitted";
+  await reserve(ticket);
+  const ok=await page.evaluate(submit,ticket,reminderText,oldHistory,true);
   if(!ok)return "not-submitted";
   try{
     await page.waitForFunction((value,history)=>{
@@ -226,15 +230,6 @@ export async function scanLsc(cookie:string,coverage:Coverage,previous:Map<strin
         if(mismatch)coverage.unverifiedStations++;
         const changed=!entry.direct && header.resolved!==entry.resolved;
         let reminder=header.resolved?"resolved":reminderPolicy(body,entry.ticket,Date.now(),attempts.get(entry.ticket)||0);
-        if(reminder==="due" && (entry.direct||coverage.diagnostic||mismatch||changed||!exhausted||coverage.visible<targets.size))reminder="review-only";
-        if(reminder==="due" && Date.now()<deadline-20000){
-          coverage.stage="reminder";
-          if(attempts.has(entry.ticket) && Date.now()-attempts.get(entry.ticket)!<72*3600000)throw Error("repeat");
-          await reserve(entry.ticket);
-          attempts.set(entry.ticket,Date.now());
-          reminder=await remind(ticketPage,entry.ticket,body);
-          if(reminder!=="verified")coverage.failed++;
-        }
         const attachments=await ticketPage.$$('button[aria-label*="Download"],[role="button"][aria-label*="Download"],a[aria-label*="Download"]');
         const shipments:Shipment[]=[];
         let files=0,failed=0;
@@ -255,6 +250,18 @@ export async function scanLsc(cookie:string,coverage:Coverage,previous:Map<strin
         if(invalid)coverage.failed++;
         const parsed=reconcile(entry.station,shipments,activity,header.resolved && !invalid);
         if(entry.target&&!invalid)coverage.verified++;
+        // A second case with a problem cannot disqualify this one. Only act
+        // on the verified listing and its own complete, consistent workbook.
+        if(reminder==="due" && (!canRemind(entry,coverage,invalid,parsed) || Date.now()>=deadline-20000))reminder="review-only";
+        if(reminder==="due"){
+          coverage.stage="reminder";
+          reminder=await remind(ticketPage,entry.ticket,body,async ticket=>{
+            if(attempts.has(ticket)&&Date.now()-attempts.get(ticket)!<72*3600000)throw Error("repeat");
+            await reserve(ticket);
+            attempts.set(ticket,Date.now());
+          });
+          if(reminder!=="verified")coverage.failed++;
+        }
         if(coverage.diagnostic)parsed.flags.push("read-only-recheck");
         await save(entry,{stamp,reminder,files,failed:invalid?failed||1:0,resolved:header.resolved,
           source:entry.direct?"case-link":"listing",missing:missing.length,stationMismatch:mismatch,...parsed});

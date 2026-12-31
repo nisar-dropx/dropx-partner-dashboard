@@ -15,4 +15,45 @@ assert.equal(test(head+"Amazon response\nDec 17, 2026\nNon-recoverable"),"decisi
 assert.equal(test(head+"Amazon response\nDec 17, 2026\nPlease provide CCTV"),"evidence-review");
 assert.equal(test(head.replace("Collapse","Expand")+ack),"check-history");
 assert.equal(test(head+ack.replace("Dec 17","Unknown")),"cooldown");
-console.log("PASS: three-day IST guard, DSP cooldown, follow-up scope, action and decision exclusions");
+
+const activity=(label,date,msg)=>label+"\n"+date+"\n"+msg+"\n";
+for (const label of ["Amazon Response","AMAZON COMMENTED","Amazon replied"]) {
+  assert.equal(test(head+activity(label,"Dec 17, 2026","All shipments are recoverable.")),"decision-review");
+  assert.equal(test(head+activity(label,"Dec 17, 2026","Please provide the CCTV.")+ack),"evidence-review");
+  assert.equal(test(head+ack+"\n"+activity(label,"Dec 17, 2026","Please provide the CCTV.")),"evidence-review");
+}
+for (const label of ["DSP response","DSP replied","dsp COMMENTED","DSP created","Case created","Amazon commented"]) {
+  const recent=activity(label,"30 December 2026","We are reviewing the matter.");
+  assert.equal(test(head+ack+"\n"+recent),"cooldown");
+  assert.equal(test(head+recent+ack),"cooldown");
+}
+for (const event of ["Case reopened","CASE RESOLVED","Case closed"]) {
+  assert.equal(test(head+activity(event,"Dec 20, 2026","")+ack),"decision-review");
+}
+for (const message of ["Please raise a new ticket for these TIDs.","Raise a separate LSC case.","COM approval needed for this.","Re-open this claim."]) {
+  assert.equal(test(head+activity("Amazon response","Dec 21, 2026",message)+ack),"decision-review");
+}
+for (const message of ["We will share an update once our review is complete.","We will provide an update shortly.",
+  "We have documented it as case number 12121212. Your claim is non-recoverable according to the station."]) {
+  assert.equal(test(head+activity("Amazon response","Dec 21, 2026",message)+ack),"due");
+}
+for (const message of ["The footage link is inaccessible.","Additional information required.","We need CCTV.",
+  "Please share the product images.","We have received your case and we are working on it. Please provide evidence."]) {
+  assert.equal(test(head+activity("Amazon response","Dec 21, 2026",message)+ack),"evidence-review");
+}
+const ask=activity("Amazon response","Dec 17, 2026","Please provide CCTV.");
+const submitted="CCTV footage uploaded at https://example.org/video?id=abc";
+for (const [date,msg,expected] of [
+  ["Dec 17, 2026",submitted,"evidence-review"],
+  ["Dec 18, 2026","Please review this case.","evidence-review"],
+  ["Dec 18, 2026","CCTV not uploaded at https://example.org/video","evidence-review"],
+  ["Dec 18, 2026",submitted,"due"],
+  ["Dec 30, 2026",submitted,"cooldown"],
+])assert.equal(test(head+activity("DSP replied",date,msg)+ask+ack),expected);
+assert.equal(test(head.replace("Loss bucket","SLP case").replace("Recoveries/Network Losses","Recoveries/Security and Loss Prevention")+ack),"due");
+assert.equal(test((head+ack).replaceAll("\n","\r\n")),"due");
+for (const date of ["Feb 29, 2026","Apr 31, 2026","Dec 0, 2026","Marchx 1, 2026","Dec 11, 2027"]) {
+  assert.equal(test(head+activity("DSP commented",date,"Any update?")+ack),"cooldown");
+}
+assert.equal(test(head+activity("Amazon commented","Dec 21, 2026","")+ack),"check-history");
+console.log("PASS: three-day IST guard, mixed activity labels, stated outcomes, refile requests, evidence holds and date handling");
