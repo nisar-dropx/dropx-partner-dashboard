@@ -47,6 +47,10 @@ const eligible=(text)=>{
     canRemind(entry,check({}),false,evidence);
 };
 const progress="Amazon replied\n\n21 December 2026\n\nUnder review.";
+const received="Amazon response\n\nDec 21, 2026\n\nDear Partner,\n\nWe have received your case and we are working on it. For any further details required, a case manager will contact you.\n\nRegards,\nDSP Team.";
+assert.equal(eligible(received),true);
+assert.equal(eligible(received+" Please share the CCTV footage."),false);
+assert.equal(eligible("DSP commented\nDec 31, 2026\nQuestion:\nAny update?\n"+received),false);
 assert.equal(eligible(progress),true);
 assert.equal(eligible(progress.replace("Under review.","In progress.")),true);
 assert.equal(eligible(progress.replace("21 December","31 December")),false);

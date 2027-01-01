@@ -49,6 +49,9 @@ export function activityDates(body:string) {
 }
 
 export function wantsEvidence(message: string) {
+  // This standard receipt describes a possible future request. Strip only the
+  // exact sentence so an actual request appended to it still blocks a chaser.
+  message = message.replace(/\bFor any further details required,? a case manager will contact you\.?/ig, " ");
   // A promise from Amazon to share an update is not a request to the DSP.
   const request = /\b(?:please|kindly|can you|could you|request you to|you (?:must|need to)|we (?:need|require)|awaiting your)\b.{0,90}\b(?:provide|share|send|submit|upload|attach|confirm|resubmit|furnish|clarify)\b/i;
   return request.test(message) ||
