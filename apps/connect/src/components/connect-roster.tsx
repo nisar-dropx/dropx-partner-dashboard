@@ -16,6 +16,7 @@ type SwapRequest = {
   date: string;
   status: "pending_partner" | "pending_manager" | "approved" | "rejected" | "cancelled" | "expired";
   note?: string | null;
+  managerNote?: string | null;
   requestedAt: string;
   isRequester: boolean;
   isPartner: boolean;
@@ -156,6 +157,7 @@ export function ConnectRoster({ account, active = true }: { account: AppAccount;
           <span>
             <strong>{displayDate(request.date)} · {direction}</strong>
             <small>{shiftLabel(request.requesterShift, request.requesterDayType)} ↔ {shiftLabel(request.partnerShift, request.partnerDayType)}</small>
+            {request.managerNote ? <small>{request.status === "rejected" ? "Rejection reason" : "Manager note"}: {request.managerNote}</small> : null}
           </span>
           <em className={request.status}>{statusLabel[request.status]}</em>
         </div>

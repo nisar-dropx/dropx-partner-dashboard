@@ -25,6 +25,38 @@ import { approvalJourneySummary, loadApprovalJourneySteps } from "./connect-appr
 import { isHrHeadDesignation } from "./approval-designation-labels";
 import { connectApprovalLocationFromJoin, loadConnectApprovalLocations } from "./connect-approval-location";
 import { loadRosterApprovalChainForLocation } from "../../../../src/lib/ops-pulse/roster-approval-route";
+import { isMissingColumnError, lastRosterReturn, previousReturnFromFields } from "./approval-return-history";
+
+const ATTENDANCE_APPROVAL_COLUMNS = "id,profile_type,profile_id,dropx_id,full_name,attendance_date,current_in_time,current_out_time,requested_in_time,requested_out_time,reason_code,remarks,attachment_path,status,created_at";
+
+type AttendanceApprovalRequest = {
+  id: string;
+  profile_type: string | null;
+  profile_id: string | null;
+  dropx_id: string | null;
+  full_name: string | null;
+  attendance_date: string;
+  current_in_time: string | null;
+  current_out_time: string | null;
+  requested_in_time: string | null;
+  requested_out_time: string | null;
+  reason_code: string;
+  remarks: string | null;
+  attachment_path: string | null;
+  status: string;
+  created_at: string;
+  last_return_note?: string | null;
+  last_returned_at?: string | null;
+};
+
+async function loadAttendanceApprovalRequests(query: (columns: string) => PromiseLike<{ data: unknown; error: { message: string } | null }>) {
+  let result = await query(`${ATTENDANCE_APPROVAL_COLUMNS},last_return_note,last_returned_at`);
+  if (result.error && isMissingColumnError(result.error.message, "last_return")) {
+    result = await query(ATTENDANCE_APPROVAL_COLUMNS);
+  }
+  if (result.error) throw new Error(result.error.message);
+  return (Array.isArray(result.data) ? result.data : []) as AttendanceApprovalRequest[];
+}
 
 type Decision = "approved" | "returned" | "rejected";
 
@@ -52,6 +84,7 @@ type RosterApprovalRow = {
   baselinePlanId: string | null;
   submittedAt: string | null;
   submittedById: string | null;
+  previousReturn: ReturnType<typeof lastRosterReturn>;
 };
 
 function db() {
@@ -234,12 +267,11 @@ export async function listConnectAttendanceApprovals(account: ConnectAccount, re
   }
   const steps = [...stepsById.values()];
   if (!steps.length) return [];
-  const requestsResult = await db().from("attendance_regularization_requests")
-    .select("id,profile_type,profile_id,dropx_id,full_name,attendance_date,current_in_time,current_out_time,requested_in_time,requested_out_time,reason_code,remarks,attachment_path,status,created_at")
+  const requestRows = await loadAttendanceApprovalRequests((columns) => db().from("attendance_regularization_requests")
+    .select(columns)
     .eq("company_id", account.companyId).is("request_kind", null).eq("status", "pending_manager")
-    .in("id", [...new Set(steps.map((step) => step.request_id))]);
-  if (requestsResult.error) throw new Error(requestsResult.error.message);
-  const requestById = new Map((requestsResult.data ?? []).map((request) => [request.id, request]));
+    .in("id", [...new Set(steps.map((step) => step.request_id))]));
+  const requestById = new Map(requestRows.map((request) => [request.id, request]));
   const rows = await Promise.all(steps.flatMap((step) => {
     const request = requestById.get(step.request_id);
     return request ? [{ step, request }] : [];
@@ -259,9 +291,10 @@ export async function listConnectAttendanceApprovals(account: ConnectAccount, re
     requestedOutTime: request.requested_out_time,
     reasonCode: request.reason_code,
     remarks: request.remarks,
-    evidenceUrl: await signedEvidence(request.attachment_path),
+    evidenceUrl: await signedEvidence(request.attachment_path as string | null),
     createdAt: request.created_at,
-    queue: "manager" as const
+    queue: "manager" as const,
+    previousReturn: previousReturnFromFields(request.last_return_note, request.last_returned_at)
   })));
   const locations = await loadConnectApprovalLocations(account.companyId, rows.map((row) => ({ profileType: row.profileType, profileId: row.profileId })));
   const journeys = await loadApprovalJourneySteps(account.companyId, rows.map((row) => row.requestId), {
@@ -286,15 +319,14 @@ export async function listConnectAttendanceHrApprovals(account: ConnectAccount, 
   const access = await loadConnectAccessibleWorkforceIds(account, scope);
   if (!access.allowAll && !(access.employeeIds?.size || access.contractorIds?.size)) return [];
 
-  const requestsResult = await db().from("attendance_regularization_requests")
-    .select("id,profile_type,profile_id,dropx_id,full_name,attendance_date,current_in_time,current_out_time,requested_in_time,requested_out_time,reason_code,remarks,attachment_path,status,created_at")
+  const requestRows = await loadAttendanceApprovalRequests((columns) => db().from("attendance_regularization_requests")
+    .select(columns)
     .eq("company_id", account.companyId).is("request_kind", null)
     .in("status", ["pending_hr", "pending"])
-    .order("created_at");
-  if (requestsResult.error) throw new Error(requestsResult.error.message);
+    .order("created_at"));
 
   // HR queues follow the existing People approval grant, not personal reportees.
-  const rows = (requestsResult.data ?? []).filter((request) =>
+  const rows = requestRows.filter((request) =>
     connectWorkforceMatches(access, String(request.profile_type), String(request.profile_id))
   );
 
@@ -327,9 +359,10 @@ export async function listConnectAttendanceHrApprovals(account: ConnectAccount, 
     requestedOutTime: request.requested_out_time,
     reasonCode: request.reason_code,
     remarks: request.remarks,
-    evidenceUrl: await signedEvidence(request.attachment_path),
+    evidenceUrl: await signedEvidence(request.attachment_path as string | null),
     createdAt: request.created_at,
-    queue: "hr" as const
+    queue: "hr" as const,
+    previousReturn: previousReturnFromFields(request.last_return_note, request.last_returned_at)
   })));
   const locations = await loadConnectApprovalLocations(account.companyId, approvalRows.map((row) => ({ profileType: row.profileType, profileId: row.profileId })));
   const journeys = await loadApprovalJourneySteps(account.companyId, approvalRows.map((row) => row.requestId), {
@@ -734,7 +767,7 @@ export async function listConnectRosterApprovals(account: ConnectAccount) {
   const actorIdSet = new Set(actorUserIds);
   const [stepsResult, canApproveHr] = await Promise.all([
     db().from("hr_roster_approval_steps")
-      .select("id,plan_id,stage_no,stage_type,approver_user_id,status,hr_roster_plans!inner(id,name,location_id,period_start,period_end,status,roster_kind,effective_from,revision_no,supersedes_plan_id,submitted_at,submitted_by,stations!hr_roster_plans_location_id_fkey(station_code,station_name),hr_roster_entries(id))")
+      .select("id,plan_id,stage_no,stage_type,approver_user_id,status,hr_roster_plans!inner(id,name,location_id,period_start,period_end,status,roster_kind,effective_from,revision_no,supersedes_plan_id,submitted_at,submitted_by,approval_history,stations!hr_roster_plans_location_id_fkey(station_code,station_name),hr_roster_entries(id))")
       .eq("company_id", account.companyId).eq("status", "pending").order("created_at"),
     canApproveUnassignedRosterHr(account)
   ]);
@@ -760,18 +793,19 @@ export async function listConnectRosterApprovals(account: ConnectAccount) {
       rowCount: plan.hr_roster_entries?.length ?? 0,
       baselinePlanId: plan.supersedes_plan_id ?? null,
       submittedAt: plan.submitted_at ?? null,
-      submittedById: plan.submitted_by ?? null
+      submittedById: plan.submitted_by ?? null,
+      previousReturn: lastRosterReturn(plan.approval_history)
     }] : [];
   });
   const legacyResult = await db().from("hr_roster_plans")
-    .select("id,name,location_id,period_start,period_end,status,roster_kind,effective_from,revision_no,supersedes_plan_id,submitted_at,submitted_by,stations!hr_roster_plans_location_id_fkey(station_code,station_name),hr_roster_entries(id)")
+    .select("id,name,location_id,period_start,period_end,status,roster_kind,effective_from,revision_no,supersedes_plan_id,submitted_at,submitted_by,approval_history,stations!hr_roster_plans_location_id_fkey(station_code,station_name),hr_roster_entries(id)")
     .eq("company_id", account.companyId).in("approver_user_id", actorUserIds).eq("status", "pending_approval").order("submitted_at");
   if (legacyResult.error) throw new Error(legacyResult.error.message);
   const stagedPlanIds = new Set(rows.map((row) => row.planId));
   const approvals: RosterApprovalRow[] = [...rows, ...(legacyResult.data ?? []).flatMap((plan) => {
     if (stagedPlanIds.has(plan.id)) return [];
     const station = one(plan.stations);
-    return [{ id: `legacy:${plan.id}`, planId: plan.id, stepId: null, stageType: "level_1", stageNumber: 1, name: plan.name, stationCode: station?.station_code ?? "—", stationName: station?.station_name ?? "", locationId: plan.location_id, rosterKind: plan.roster_kind ?? "dated", effectiveFrom: plan.effective_from ?? plan.period_start, periodEnd: plan.period_end, revision: plan.revision_no ?? 1, rowCount: plan.hr_roster_entries?.length ?? 0, baselinePlanId: plan.supersedes_plan_id ?? null, submittedAt: plan.submitted_at ?? null, submittedById: plan.submitted_by ?? null }];
+    return [{ id: `legacy:${plan.id}`, planId: plan.id, stepId: null, stageType: "level_1", stageNumber: 1, name: plan.name, stationCode: station?.station_code ?? "—", stationName: station?.station_name ?? "", locationId: plan.location_id, rosterKind: plan.roster_kind ?? "dated", effectiveFrom: plan.effective_from ?? plan.period_start, periodEnd: plan.period_end, revision: plan.revision_no ?? 1, rowCount: plan.hr_roster_entries?.length ?? 0, baselinePlanId: plan.supersedes_plan_id ?? null, submittedAt: plan.submitted_at ?? null, submittedById: plan.submitted_by ?? null, previousReturn: lastRosterReturn(plan.approval_history) }];
   })];
   const planIds = approvals.map((approval) => approval.planId);
   const [previewed, journeySteps, submittersResult, pendingStepsResult] = await Promise.all([

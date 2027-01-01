@@ -4,6 +4,7 @@ import type { ConnectAccount } from "./connect-auth";
 import { resolveConnectActorUserId } from "./connect-approver-identity";
 import { connectReporteeMatches, loadConnectReporteeAccess, type ConnectReporteeAccess, type ConnectReporteeScope } from "./connect-reportee-scope";
 import { supabaseAdmin } from "./supabase-admin";
+import { previousLocationReturn, type PreviousReturn } from "./approval-return-history";
 
 export type ConnectLocationSupportPackage = {
   id: string;
@@ -18,6 +19,7 @@ export type ConnectLocationSupportPackage = {
   workerName: string;
   workerCode: string | null;
   profileType: "employee" | "contractor";
+  previousReturn?: PreviousReturn | null;
 };
 
 function db() {
@@ -143,6 +145,8 @@ type LocationReviewRow = {
   lng: number | string;
   accuracy_m: number | string | null;
   remarks: string | null;
+  review_remarks: string | null;
+  reviewed_at: string | null;
   status: string;
   server_received_at: string | null;
   created_at: string;
@@ -163,7 +167,7 @@ async function locationReviewsForReportees(companyId: string, reportees: Connect
   for (const [profileType, profileIds] of profileGroups) {
     for (const profileIdChunk of chunks(profileIds)) {
       const result = await db().from("attendance_location_reviews")
-        .select("id, profile_type, profile_id, punch_date, selfie_path, lat, lng, accuracy_m, remarks, status, server_received_at, created_at")
+        .select("id, profile_type, profile_id, punch_date, selfie_path, lat, lng, accuracy_m, remarks, review_remarks, reviewed_at, status, server_received_at, created_at")
         .eq("company_id", companyId)
         .eq("status", "pending")
         .eq("profile_type", profileType)
@@ -223,7 +227,8 @@ export async function listConnectLocationSupportPackages(
       selfieUrl: row.selfie_path ? await signedSelfieUrl(row.selfie_path) : null,
       workerName: employee?.full_name ?? contractor?.full_name ?? "Team member",
       workerCode: employee?.employee_code ?? contractor?.dropx_id ?? null,
-      profileType: row.profile_type === "contractor" ? "contractor" as const : "employee" as const
+      profileType: row.profile_type === "contractor" ? "contractor" as const : "employee" as const,
+      previousReturn: previousLocationReturn(row.status, row.review_remarks, row.reviewed_at)
     };
   }));
 }

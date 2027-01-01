@@ -99,15 +99,27 @@ export async function GET(request: NextRequest) {
       reportType: "performance"
     })).filter((row) => Boolean(enrolmentId) && cleanEnrolmentId(row.enrolmentId) === enrolmentId);
 
-    const requestsResult = await supabaseAdmin
+    const requestColumns = "id, attendance_date, requested_in_time, requested_out_time, reason_code, remarks, attachment_path, attachment_path_out, status, review_remarks, created_at, request_kind";
+    let requestsResult = await supabaseAdmin
       .from("attendance_regularization_requests")
-      .select("id, attendance_date, requested_in_time, requested_out_time, reason_code, remarks, attachment_path, attachment_path_out, status, review_remarks, created_at, request_kind")
+      .select(`${requestColumns}, last_return_note, last_returned_at`)
       .eq("company_id", worker.companyId)
       .eq("profile_type", worker.profileType)
       .eq("profile_id", worker.profileId)
       .gte("attendance_date", range.fromDate)
       .lte("attendance_date", range.toDate)
       .order("created_at", { ascending: false });
+    if (requestsResult.error && /last_return/i.test(requestsResult.error.message)) {
+      requestsResult = await supabaseAdmin
+        .from("attendance_regularization_requests")
+        .select(requestColumns)
+        .eq("company_id", worker.companyId)
+        .eq("profile_type", worker.profileType)
+        .eq("profile_id", worker.profileId)
+        .gte("attendance_date", range.fromDate)
+        .lte("attendance_date", range.toDate)
+        .order("created_at", { ascending: false }) as typeof requestsResult;
+    }
     if (requestsResult.error && !isMissingRegularizationTable(requestsResult.error.message)) {
       throw new Error(requestsResult.error.message);
     }
@@ -129,6 +141,8 @@ export async function GET(request: NextRequest) {
           hasAttachmentOut: Boolean(item.attachment_path_out),
           status: item.status,
           reviewRemarks: item.review_remarks,
+          lastReturnNote: "last_return_note" in item ? item.last_return_note : null,
+          lastReturnedAt: "last_returned_at" in item ? item.last_returned_at : null,
           createdAt: item.created_at,
           canCancel: item.request_kind == null && canCancelRegularization(item.status, approvedCorrectionIds.has(String(item.id)))
         });

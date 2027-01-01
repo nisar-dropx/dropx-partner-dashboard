@@ -269,6 +269,7 @@ export function ConnectDocuments({ account, active = true }: { account: AppAccou
       </header>
       {error ? <div className="dx-alert error">{error}<button aria-label="Dismiss" onClick={() => setError("")}><X /></button></div> : null}
       {selectedRequest.reason ? <p className="dx-document-request-reason"><strong>Your request:</strong> {selectedRequest.reason}</p> : null}
+      {selectedRequest.hr_note ? <p className="dx-document-request-reason"><strong>{selectedRequest.status === "rejected" ? "Rejection reason" : "People & Culture note"}:</strong> {selectedRequest.hr_note}</p> : null}
       <div className="dx-case-timeline">
         {selectedRequest.messages.length ? selectedRequest.messages.map((message) => {
           const attachments = selectedRequest.attachments.filter((attachment) => attachment.message_id === message.id);

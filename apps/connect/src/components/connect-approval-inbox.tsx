@@ -16,6 +16,7 @@ import { useKeepAliveRefresh } from "@/lib/use-keep-alive-refresh";
 import { expensePolicyMessage, expensePolicyRule, type ExpensePolicyQuote } from "@/lib/reimbursement-policy";
 import { EXPECTED_EXPENSE_KEYS, sumExpectedExpenses, type ExpectedExpenses } from "@/lib/expense-request-form";
 import { regularizationWorkHoursLabel } from "@/lib/regularization-input";
+import type { PreviousReturn } from "@/lib/approval-return-history";
 
 type ApprovalJourney = {
   submittedAt: string | null;
@@ -69,6 +70,7 @@ type ReimbursementApproval = {
     attachments?: Attachment[];
   };
   journey?: ApprovalJourney;
+  previousReturn?: PreviousReturn | null;
 };
 
 type ReimbursementOversightSummary = {
@@ -194,6 +196,7 @@ type LocationSupportPackage = {
   workerCode: string | null;
   profileType: "employee" | "contractor";
   journey?: ApprovalJourney;
+  previousReturn?: PreviousReturn | null;
 };
 
 type AttendanceApproval = {
@@ -217,6 +220,7 @@ type AttendanceApproval = {
   createdAt: string;
   queue?: "manager" | "hr";
   journey?: ApprovalJourney;
+  previousReturn?: PreviousReturn | null;
 };
 
 type RosterApproval = {
@@ -254,6 +258,7 @@ type RosterApproval = {
     }>;
   };
   journey?: ApprovalJourney;
+  previousReturn?: PreviousReturn | null;
 };
 
 type RosterSwapApproval = {
@@ -667,7 +672,7 @@ function ApprovalJourneyCell({
             const isCurrent = step.status === "pending" && index === firstPendingIndex;
             return (
               <div className={`dx-approval-journey-step status-${step.status}${isCurrent ? " is-current" : ""}`} key={step.id}>
-                <i>{step.status === "approved" ? <Check /> : step.status === "rejected" ? <X /> : <Clock3 />}</i>
+                <i>{step.status === "approved" ? <Check /> : step.status === "rejected" ? <X /> : step.status === "returned" ? <RotateCcw /> : <Clock3 />}</i>
                 <span>
                   <strong>{statusLabel(step.label)}</strong>
                   <small>{step.actorName || (step.label === "hr" ? "Any workforce approver" : step.status === "pending" ? "Awaiting assigned approver" : "No approver assigned")}{step.note ? ` · ${step.note}` : ""}</small>
@@ -677,6 +682,28 @@ function ApprovalJourneyCell({
             );
           });
         })()}
+      </div>
+    </details>
+  );
+}
+
+function PreviousReturnCell({ previousReturn }: { previousReturn?: PreviousReturn | null }) {
+  if (!previousReturn?.note) return null;
+  return (
+    <details className="dx-approval-journey dx-approval-previous-return">
+      <summary>
+        <span><RotateCcw /><span><small>Previous return</small><strong>{previousReturn.returnedAt ? dateTime(previousReturn.returnedAt) : "Date not recorded"}</strong></span></span>
+        <span><b>Last return note</b><ChevronDown /></span>
+      </summary>
+      <div className="dx-approval-journey-body">
+        <div className="dx-approval-journey-step status-returned">
+          <i><RotateCcw /></i>
+          <span>
+            <strong>Returned for changes</strong>
+            <small>{previousReturn.returnedBy ? `${previousReturn.returnedBy} · ${previousReturn.note}` : previousReturn.note}</small>
+          </span>
+          <time>{previousReturn.returnedAt ? dateTime(previousReturn.returnedAt) : "Date not recorded"}</time>
+        </div>
       </div>
     </details>
   );
@@ -1366,6 +1393,7 @@ export function ConnectApprovalInbox({ account, active = true, initialSection }:
           <p className="dx-approval-inline-note warn">Proof missing — approval will be blocked until evidence is available.</p>
         )}
         <ApprovalJourneyCell journey={approval.journey} submittedAt={approval.createdAt} submittedBy={approval.workerName} currentStep={approval.stepName} />
+        <PreviousReturnCell previousReturn={approval.previousReturn} />
         <ApprovalNote
           id={approval.requestId}
           notes={notes}
@@ -1819,6 +1847,7 @@ export function ConnectApprovalInbox({ account, active = true, initialSection }:
                 </dl>
                 <ApprovalJourneyCell journey={approval.journey} submittedAt={approval.submittedAt} submittedBy={approval.journey?.submittedBy || "Roster owner"} currentStep={rosterStageLabel(approval.stageType)} />
                 <RosterApprovalPreview approval={approval} account={account} />
+                <PreviousReturnCell previousReturn={approval.previousReturn} />
                 <ApprovalNote
                   id={approval.id}
                   notes={notes}
@@ -1922,6 +1951,7 @@ export function ConnectApprovalInbox({ account, active = true, initialSection }:
                   </div>
                 </div>
                 <ApprovalJourneyCell journey={item.journey} submittedAt={item.receivedAt} submittedBy={item.workerName} currentStep="Location review" />
+                <PreviousReturnCell previousReturn={item.previousReturn} />
                 <ApprovalNote id={item.id} notes={notes} onChange={(value) => setNote(item.id, value)} placeholder="Note for worker (optional)" />
                 <ApprovalToolbar
                   onApprove={() => void act(() => decideSupportPackage(item.id, "approved"))}
@@ -2223,6 +2253,7 @@ export function ConnectApprovalInbox({ account, active = true, initialSection }:
                 </section> : <ExpenseClaimLines items={items} />}
                 <ExpenseClaimAttachments attachments={approval.claim.attachments} title={approval.claim.requesterName} />
                 <ApprovalJourneyCell journey={approval.journey} submittedAt={approval.claim.submitted_at} submittedBy={approval.claim.requesterName} currentStep={approval.step_name} />
+                <PreviousReturnCell previousReturn={approval.previousReturn} />
                 <ApprovalNote id={approval.claim.id} notes={notes} onChange={(value) => setNote(approval.claim.id, value)} placeholder={financeReview && exceptionCount ? "Required: record the policy-exception decision" : approval.step_name.includes("Policy excess") ? "Required: reason for approving this excess" : "Required when returning or rejecting"} />
                 <ApprovalToolbar
                   onApprove={() => void act(() => decideReimbursement(approval.claim.id, "approved"))}

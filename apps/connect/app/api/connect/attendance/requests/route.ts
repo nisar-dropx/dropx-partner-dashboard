@@ -23,15 +23,27 @@ export async function GET(request: NextRequest) {
     if (!accountId) throw new Error("Account is required.");
     const worker = await resolveConnectAttendanceWorker({ accountId, profileType });
 
-    const requestsResult = await supabaseAdmin
+    const requestColumns = "id, attendance_date, requested_in_time, requested_out_time, reason_code, remarks, attachment_path, status, review_remarks, created_at";
+    let requestsResult = await supabaseAdmin
       .from("attendance_regularization_requests")
-      .select("id, attendance_date, requested_in_time, requested_out_time, reason_code, remarks, attachment_path, status, review_remarks, created_at")
+      .select(`${requestColumns}, last_return_note, last_returned_at`)
       .eq("company_id", worker.companyId)
       .eq("profile_type", worker.profileType)
       .eq("profile_id", worker.profileId)
       .is("request_kind", null)
       .order("created_at", { ascending: false })
       .limit(50);
+    if (requestsResult.error && /last_return/i.test(requestsResult.error.message)) {
+      requestsResult = await supabaseAdmin
+        .from("attendance_regularization_requests")
+        .select(requestColumns)
+        .eq("company_id", worker.companyId)
+        .eq("profile_type", worker.profileType)
+        .eq("profile_id", worker.profileId)
+        .is("request_kind", null)
+        .order("created_at", { ascending: false })
+        .limit(50) as typeof requestsResult;
+    }
     if (requestsResult.error) {
       if (isMissingRegularizationTable(requestsResult.error.message)) return NextResponse.json({ requests: [] });
       throw new Error(requestsResult.error.message);
@@ -39,18 +51,25 @@ export async function GET(request: NextRequest) {
     const requests = requestsResult.data ?? [];
     if (!requests.length) return NextResponse.json({ requests: [] });
 
-    const stepsResult = await supabaseAdmin
+    let stepsResult = await supabaseAdmin
       .from("attendance_regularization_approval_steps")
-      .select("id, request_id, step_order, step_name, status, decided_at")
+      .select("id, request_id, step_order, step_name, status, decided_at, decision_note")
       .in("request_id", requests.map((item) => item.id))
       .order("step_order", { ascending: true });
+    if (stepsResult.error && /decision_note/i.test(stepsResult.error.message)) {
+      stepsResult = await supabaseAdmin
+        .from("attendance_regularization_approval_steps")
+        .select("id, request_id, step_order, step_name, status, decided_at")
+        .in("request_id", requests.map((item) => item.id))
+        .order("step_order", { ascending: true }) as typeof stepsResult;
+    }
     if (stepsResult.error && !isMissingRegularizationTable(stepsResult.error.message)) throw new Error(stepsResult.error.message);
-    const stepsByRequest = new Map<string, Array<{ stepOrder: number; stepName: string; status: string }>>();
+    const stepsByRequest = new Map<string, Array<{ stepOrder: number; stepName: string; status: string; note: string | null }>>();
     const approvedRequestIds = new Set<string>();
     for (const step of stepsResult.data ?? []) {
       if (step.status === "approved") approvedRequestIds.add(step.request_id);
       const list = stepsByRequest.get(step.request_id) ?? [];
-      list.push({ stepOrder: step.step_order, stepName: step.step_name, status: step.status });
+      list.push({ stepOrder: step.step_order, stepName: step.step_name, status: step.status, note: "decision_note" in step ? (step.decision_note ?? null) : null });
       stepsByRequest.set(step.request_id, list);
     }
 
@@ -65,6 +84,8 @@ export async function GET(request: NextRequest) {
         hasAttachment: Boolean(item.attachment_path),
         status: item.status,
         reviewRemarks: item.review_remarks,
+        lastReturnNote: "last_return_note" in item ? item.last_return_note : null,
+        lastReturnedAt: "last_returned_at" in item ? item.last_returned_at : null,
         createdAt: item.created_at,
         steps: stepsByRequest.get(item.id) ?? [],
         canCancel: canCancelRegularization(item.status, approvedRequestIds.has(item.id))

@@ -800,6 +800,8 @@ export function ConnectReimbursements({ account, active = true }: { account: App
           <ChevronDown className={expanded === claim.id ? "open" : ""} />
         </button>
         {expanded === claim.id ? <div className="dx-expense-claim-body">
+          {claim.return_reason ? <p className="dx-alert warning"><strong>Return reason:</strong> {claim.return_reason}</p> : null}
+          {claim.rejection_reason ? <p className="dx-alert warning"><strong>Rejection reason:</strong> {claim.rejection_reason}</p> : null}
           <section>
             <h3>Items</h3>
             {claim.items.map((item) => <div className="dx-expense-row" key={item.id}>

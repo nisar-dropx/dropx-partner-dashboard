@@ -120,6 +120,8 @@ function harness() {
     "./connect-approval-journey": { approvalJourneySummary: () => [], loadApprovalJourneySteps: async () => new Map() },
     "./approval-designation-labels": { isHrHeadDesignation: () => false },
     "./connect-approval-location": { connectApprovalLocationFromJoin: () => ({}), loadConnectApprovalLocations: async () => new Map() },
+    "./approval-return-history": { previousReturnFromFields: () => null, lastRosterReturn: () => null, isMissingColumnError: () => false },
+    "../../../../src/lib/ops-pulse/roster-approval-route": { loadRosterApprovalChainForLocation: async () => ({ chain: [] }) },
     "../../../../src/lib/connect-attendance-notifications": { notifyAttendanceApprovalRequired: async () => undefined }
   };
 
@@ -155,7 +157,7 @@ test("attendance list keeps person-matched steps after a stale One login id", as
 test("attendance decide allows the People person when approver_user_id is a stale login", async () => {
   const ui = harness();
   const notice = await ui.decide("approved");
-  assert.match(notice, /HR attendance finalization|approved|routed/i);
+  assert.match(notice, /Workforce attendance finalization|HR attendance finalization|approved|routed/i);
   assert.equal(ui.state.rpc.length, 1);
   assert.equal(ui.state.rpc[0].args.p_actor_user_id, "people-login");
   assert.equal(ui.state.rpc[0].args.p_request_id, "22222222-2222-4222-8222-222222222222");

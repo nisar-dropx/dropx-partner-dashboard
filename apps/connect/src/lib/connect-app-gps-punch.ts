@@ -498,11 +498,11 @@ export async function loadConnectPunchStatus(worker: ConnectAttendanceWorker) {
   const stations = companyStations.length ? companyStations : assignedStation ? [assignedStation] : [];
   const openFlags = flagsResult.data ?? [];
   const flagIds = openFlags.map((flag) => String(flag.id));
-  const pendingByFlag = new Map<string, string>();
+  const pendingByFlag = new Map<string, { status: string; reviewRemarks: string | null }>();
   if (flagIds.length) {
     const reviewsResult = await supabaseAdmin
       .from("attendance_location_reviews")
-      .select("flag_id, status")
+      .select("flag_id, status, review_remarks")
       .eq("company_id", worker.companyId)
       .eq("enrolment_id", worker.enrolmentId)
       .in("flag_id", flagIds)
@@ -511,15 +511,16 @@ export async function loadConnectPunchStatus(worker: ConnectAttendanceWorker) {
       throw new Error(reviewsResult.error.message);
     }
     for (const row of reviewsResult.data ?? []) {
-      if (row.flag_id) pendingByFlag.set(String(row.flag_id), String(row.status));
+      if (row.flag_id) pendingByFlag.set(String(row.flag_id), { status: String(row.status), reviewRemarks: row.review_remarks ?? null });
     }
   }
 
   const pendingForClient = openFlags.length > 0 && shift.pendingApproval === true;
   const openFlagsForClient = openFlags.map((flag) => {
-    const supportStatus = pendingByFlag.get(String(flag.id));
-    const reviewPending = supportStatus === "pending";
-    const needsResubmit = supportStatus === "returned";
+    const support = pendingByFlag.get(String(flag.id));
+    const reviewPending = support?.status === "pending";
+    const needsResubmit = support?.status === "returned";
+    const returnNote = needsResubmit ? String(support?.reviewRemarks ?? "").trim() : "";
     return {
       id: flag.id,
       punch_date: flag.punch_date,
@@ -530,11 +531,12 @@ export async function loadConnectPunchStatus(worker: ConnectAttendanceWorker) {
       message: reviewPending
         ? "Your selfie was submitted. Review is pending."
         : needsResubmit
-          ? "Please submit a new selfie to continue."
+          ? (returnNote ? `Returned: ${returnNote}` : "Please submit a new selfie to continue.")
           : "Take a live selfie at your station to continue.",
       details: {},
       supportStatus: reviewPending ? "pending_review" : needsResubmit ? "returned" : "needed",
-      supportSubmitted: reviewPending
+      supportSubmitted: reviewPending,
+      returnNote: returnNote || null
     };
   });
 

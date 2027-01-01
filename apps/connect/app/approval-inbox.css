@@ -580,6 +580,9 @@ body:has(.dx-dialog[open]) { overflow: hidden; }
 .dx-approval-journey-step time b { font-weight: 550; color: #66758a; }
 .dx-approval-journey-step.submitted > i, .dx-approval-journey-step.status-approved > i { color: #087453; background: #e9f7f0; }
 .dx-approval-journey-step.status-pending > i { color: #a26721; background: #fff3df; }
+.dx-approval-journey-step.status-returned > i, .dx-approval-journey-step.status-rejected > i { color: #b42318; background: #fdecec; }
+.dx-approval-previous-return { margin-top: 0; }
+.dx-approval-previous-return small { white-space: pre-wrap; }
 .dx-approval-inbox .dx-empty { display: grid; justify-items: center; gap: 10px; min-height: 230px; align-content: center; padding: 32px 20px; border: 1px dashed #d6dee9; border-radius: 16px; background: #ffffffa6; text-align: center; }
 .dx-approval-inbox .dx-empty > svg { width: 32px; height: 32px; margin-bottom: 5px; color: #9aa8bc; }
 .dx-approval-inbox .dx-empty strong { color: #47566e; font-size: 15px; }

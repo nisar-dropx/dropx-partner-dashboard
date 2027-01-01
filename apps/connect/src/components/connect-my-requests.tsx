@@ -132,9 +132,10 @@ export function ConnectMyRequests({ account, active = true, workforce = false }:
         facts: [
           { label: "Requested IN", value: item.requestedInTime || "—" },
           { label: "Requested OUT", value: item.requestedOutTime || "—" },
-          ...(item.reviewRemarks ? [{ label: reviewNoteLabel(item.status), value: item.reviewRemarks }] : [])
+          ...(item.reviewRemarks ? [{ label: reviewNoteLabel(item.status), value: item.reviewRemarks }] : []),
+          ...(!item.reviewRemarks && item.lastReturnNote ? [{ label: "Last return reason", value: item.lastReturnNote }] : [])
         ],
-        steps: (item.steps ?? []).map((step: { stepName: string; status: string }) => ({ name: step.stepName, status: step.status })),
+        steps: (item.steps ?? []).map((step: { stepName: string; status: string; note?: string | null }) => ({ name: step.stepName, status: step.status, note: step.note })),
         withdrawId: item.canCancel ? item.id : undefined
       });
     }
@@ -169,9 +170,10 @@ export function ConnectMyRequests({ account, active = true, workforce = false }:
           { label: "Reason", value: item.reason || "—" },
           ...(item.reviewerNote ? [{ label: reviewNoteLabel(item.status), value: item.reviewerNote }] : [])
         ],
-        steps: (item.steps ?? []).map((step: { stepName: string; status: string }) => ({
+        steps: (item.steps ?? []).map((step: { stepName: string; status: string; note?: string | null }) => ({
           name: step.stepName,
-          status: step.status
+          status: step.status,
+          note: step.note
         }))
       });
     }
@@ -187,8 +189,8 @@ export function ConnectMyRequests({ account, active = true, workforce = false }:
         status: item.status,
         facts: [
           { label: "Reason", value: item.reason || "—" },
-          ...(item.managerNote ? [{ label: "Manager note", value: item.managerNote }] : []),
-          ...(item.hrNote ? [{ label: "Workforce note", value: item.hrNote }] : [])
+          ...(item.managerNote ? [{ label: reviewNoteLabel(item.status), value: item.managerNote }] : []),
+          ...(item.hrNote ? [{ label: item.status === "returned" ? "Workforce return reason" : item.status === "rejected" ? "Workforce rejection" : "Workforce note", value: item.hrNote }] : [])
         ],
         steps: (item.steps ?? []).map((step: { stepName: string; status: string; note?: string | null }) => ({
           name: step.stepName,
@@ -209,8 +211,8 @@ export function ConnectMyRequests({ account, active = true, workforce = false }:
         status: item.status,
         facts: [
           { label: "Reason", value: item.reason || "—" },
-          ...(item.managerNote ? [{ label: "Manager note", value: item.managerNote }] : []),
-          ...(item.hrNote ? [{ label: "Workforce note", value: item.hrNote }] : [])
+          ...(item.managerNote ? [{ label: item.status === "returned" ? "Return reason" : item.status === "rejected" ? "Rejection reason" : "Manager note", value: item.managerNote }] : []),
+          ...(item.hrNote ? [{ label: item.status === "returned" ? "Workforce return reason" : item.status === "rejected" ? "Workforce rejection" : "Workforce note", value: item.hrNote }] : [])
         ],
         steps: (item.steps ?? []).map((step: { stepName: string; status: string; note?: string | null }) => ({
           name: step.stepName,
@@ -295,7 +297,10 @@ export function ConnectMyRequests({ account, active = true, workforce = false }:
         eyebrow: `With ${item.counterpart?.name || "colleague"}`,
         submittedAt: item.requestedAt,
         status: item.status,
-        facts: item.note ? [{ label: "Note", value: item.note }] : [],
+        facts: [
+          ...(item.note ? [{ label: "Note", value: item.note }] : []),
+          ...(item.managerNote ? [{ label: reviewNoteLabel(item.status), value: item.managerNote }] : [])
+        ],
         steps: []
       });
     }
@@ -430,7 +435,7 @@ export function ConnectMyRequests({ account, active = true, workforce = false }:
                   <div className="dx-expense-timeline">
                     {request.steps.map((step, index) => (
                       <div key={`${request.id}:${index}`}>
-                        <i>{step.status === "rejected" ? <X /> : step.status === "pending" ? <ClipboardList /> : <Check />}</i>
+                        <i>{step.status === "rejected" ? <X /> : step.status === "returned" ? <RotateCcw /> : step.status === "pending" ? <ClipboardList /> : <Check />}</i>
                         <span>
                           <strong>{step.name}</strong>
                           <small>{statusLabel(step.status)}{step.note ? ` · ${step.note}` : ""}</small>

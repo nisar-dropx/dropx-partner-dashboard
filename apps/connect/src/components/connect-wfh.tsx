@@ -204,8 +204,8 @@ export function ConnectWfh({
               <p><CalendarDays />{displayDate(request.fromDate)} – {displayDate(request.toDate)} · {request.days} day(s)</p>
               <p>{request.reason}</p>
               <TimeOffAttachmentLink attachment={request.attachment} />
-              {request.managerNote ? <p>Manager: {request.managerNote}</p> : null}
-              {request.hrNote ? <p>Workforce: {request.hrNote}</p> : null}
+              {request.managerNote ? <p>{request.status === "returned" ? "Return reason" : request.status === "rejected" ? "Rejection reason" : "Manager"}: {request.managerNote}</p> : null}
+              {request.hrNote ? <p>{request.status === "returned" ? "Workforce return reason" : request.status === "rejected" ? "Workforce rejection" : "Workforce"}: {request.hrNote}</p> : null}
               {["pending_manager", "returned"].includes(request.status) ? (
                 <button className="secondary" disabled={submitting} onClick={() => void withdraw(request.id)} type="button">
                   <RotateCcw />Withdraw

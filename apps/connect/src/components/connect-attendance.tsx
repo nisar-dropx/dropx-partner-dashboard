@@ -54,6 +54,8 @@ type Regularization = {
   hasAttachmentOut?: boolean;
   status: string;
   reviewRemarks: string;
+  lastReturnNote?: string | null;
+  lastReturnedAt?: string | null;
   createdAt: string;
   canCancel?: boolean;
 };
@@ -107,6 +109,7 @@ type OpenFlag = {
   created_at: string;
   supportStatus?: "needed" | "pending_review" | "returned";
   supportSubmitted?: boolean;
+  returnNote?: string | null;
 };
 type StationGeo = {
   id: string;
@@ -469,7 +472,7 @@ export function ConnectAttendance({ account, active = true, initialFilter = "all
                       {reviewPending
                         ? "Selfie submitted — you cannot send again until review finishes."
                         : needsResubmit
-                          ? "Please submit a new selfie."
+                          ? (flag.returnNote ? `Returned: ${flag.returnNote}` : "Please submit a new selfie.")
                           : "Take a live selfie at your station."}
                     </small>
                   </div>
@@ -586,6 +589,16 @@ export function ConnectAttendance({ account, active = true, initialFilter = "all
             {selectedTimingIssues.map((issue) => <p className="dx-attendance-detail-row" key={issue.code}><strong>{issue.label}</strong><small>{issue.message}</small></p>)}
           </section> : null}
           {selected.remark ? <p className="dx-attendance-day-note">{selected.remark}</p> : null}
+          {selected.regularization?.reviewRemarks ? <p className="dx-attendance-day-note" role="status">
+            <strong>{selected.regularization.status === "returned" ? "Return reason" : selected.regularization.status === "rejected" ? "Rejection reason" : "Reviewer note"}</strong>
+            {" · "}
+            {selected.regularization.reviewRemarks}
+          </p> : null}
+          {!selected.regularization?.reviewRemarks && selected.regularization?.lastReturnNote ? <p className="dx-attendance-day-note" role="status">
+            <strong>Last return reason</strong>
+            {" · "}
+            {selected.regularization.lastReturnNote}
+          </p> : null}
           {selected.appliedLeave ? <p className="dx-attendance-day-note dx-applied-leave" role="status">
             <strong>{selected.appliedLeave.name}</strong>
             {" · "}
@@ -1057,6 +1070,7 @@ function RegularizationSheet({
         <button aria-label="Close" onClick={onClose}><X /></button>
       </header>
       <form onSubmit={submit}>
+        {editable?.status === "returned" && editable.reviewRemarks ? <p className="dx-attendance-day-note" role="status"><strong>Return reason</strong> · {editable.reviewRemarks}</p> : null}
         <div className="dx-regularization-day">
           <div className="dx-regularization-day-meta">
             <span><small>DATE</small><strong>{row.date.split("-").reverse().join("/")}</strong></span>

@@ -28,6 +28,7 @@ type LeaveApprovalStep = {
   stepOrder: number;
   stepName: string;
   status: string;
+  note?: string | null;
 };
 type LeaveApprovalRouteStep = {
   stepOrder: number;
@@ -399,12 +400,13 @@ export function ConnectLeave({
                   <li key={`${request.id}:${step.stepOrder}`}>
                     <strong>{step.stepName}</strong>
                     <em className={step.status}>{stepStatusLabel(step.status)}</em>
+                    {step.note ? <small>{step.note}</small> : null}
                   </li>
                 ))}
               </ol>
             ) : null}
             {request.hasProof && request.proofUrl ? <a className="dx-leave-proof-link" href={request.proofUrl}><FileCheck2 />{request.proofFileName || "View medical proof"}</a> : null}
-            {request.reviewerNote ? <small>{request.reviewerNote}</small> : null}
+            {request.reviewerNote ? <small>{request.status === "rejected" ? `Rejection reason: ${request.reviewerNote}` : request.reviewerNote}</small> : null}
             {request.status === "cancelled" && request.cancellationReason ? <small>Cancelled: {request.cancellationReason}</small> : null}
             {request.status === "pending" ? <footer className="dx-leave-history-actions">
               <button disabled={submitting} onClick={() => startEdit(request)} type="button"><Pencil />Edit</button>

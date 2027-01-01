@@ -27,6 +27,7 @@ import { normalizeConnectReporteeScope } from "../../../../src/lib/connect-repor
 import { mergeExpenseReceiptsToPdf } from "../../../../src/lib/merge-expense-receipts";
 import { supabaseAdmin } from "../../../../src/lib/supabase-admin";
 import { approvalJourneySummary, loadApprovalJourneySteps } from "../../../../src/lib/connect-approval-journey";
+import { lastExpenseReturnFromEvents } from "../../../../src/lib/approval-return-history";
 import type { ExpensePolicyQuote } from "../../../../src/lib/reimbursement-policy";
 
 export const maxDuration = 60;
@@ -159,12 +160,33 @@ async function approvalPayload(companyId: string, userIds: string[]) {
       };
     })()];
   }));
-  const journeys = await loadApprovalJourneySteps(companyId, rows.map((row) => row.claim.id), {
-    table: "hr_expense_approval_steps", parentColumn: "claim_id", orderColumn: "step_order", labelColumn: "step_name",
-    actorColumns: ["decided_by", "approver_user_id"], actedAtColumn: "decided_at", noteColumn: "decision_note"
-  });
+  const claimIds = [...new Set(rows.map((row) => row.claim.id))];
+  const [journeys, returnEvents] = await Promise.all([
+    loadApprovalJourneySteps(companyId, claimIds, {
+      table: "hr_expense_approval_steps", parentColumn: "claim_id", orderColumn: "step_order", labelColumn: "step_name",
+      actorColumns: ["decided_by", "approver_user_id"], actedAtColumn: "decided_at", noteColumn: "decision_note"
+    }),
+    claimIds.length
+      ? db().from("hr_expense_events")
+        .select("claim_id,event_type,comments,created_at,actor_name")
+        .eq("company_id", companyId)
+        .in("claim_id", claimIds)
+        .eq("event_type", "returned")
+        .order("created_at", { ascending: false })
+      : Promise.resolve({ data: [] as Array<{ claim_id: string; event_type: string; comments: string | null; created_at: string; actor_name: string | null }>, error: null })
+  ]);
+  if (returnEvents.error && !/does not exist|schema cache/i.test(returnEvents.error.message)) {
+    throw new Error(returnEvents.error.message);
+  }
+  const eventsByClaim = new Map<string, Array<{ event_type: string; comments: string | null; created_at: string; actor_name: string | null }>>();
+  for (const event of returnEvents.data ?? []) {
+    const list = eventsByClaim.get(event.claim_id) ?? [];
+    list.push(event);
+    eventsByClaim.set(event.claim_id, list);
+  }
   return rows.map((row) => ({
     ...row,
+    previousReturn: lastExpenseReturnFromEvents(eventsByClaim.get(row.claim.id) ?? []),
     journey: approvalJourneySummary(row.claim.submitted_at, row.claim.requesterName, row.step_name, journeys.get(row.claim.id) ?? [])
   }));
 }

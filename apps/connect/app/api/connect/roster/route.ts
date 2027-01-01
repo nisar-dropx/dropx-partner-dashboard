@@ -18,7 +18,7 @@ type SwapRow = {
   partner_worker_type: WorkerType; partner_worker_id: string;
   requester_shift_id: string | null; partner_shift_id: string | null;
   requester_day_type: "working" | "weekly_off"; partner_day_type: "working" | "weekly_off";
-  roster_date: string; status: string; requester_note: string | null; partner_note: string | null; requested_at: string;
+  roster_date: string; status: string; requester_note: string | null; partner_note: string | null; manager_note?: string | null; requested_at: string;
 };
 type WorkforceOperatingSchedule = {
   id: string;
@@ -347,10 +347,17 @@ async function rosterPayload(account: ConnectAccount, workerType: WorkerType, id
     colleagueEntries = await expandRecurringColleagueEntries(account.companyId, locations, start, preferredColleagues);
   }
   const swapColumns = "id,requester_entry_id,partner_entry_id,requester_worker_type,requester_worker_id,partner_worker_type,partner_worker_id,requester_shift_id,partner_shift_id,requester_day_type,partner_day_type,roster_date,status,requester_note,partner_note,requested_at";
-  const swapResults = await Promise.all(identities.flatMap((identity) => [
-    db().from("hr_roster_swap_requests").select(swapColumns).eq("company_id", account.companyId).eq("requester_worker_type", identity.workerType).eq("requester_worker_id", identity.workerId).order("requested_at", { ascending: false }).limit(30),
-    db().from("hr_roster_swap_requests").select(swapColumns).eq("company_id", account.companyId).eq("partner_worker_type", identity.workerType).eq("partner_worker_id", identity.workerId).order("requested_at", { ascending: false }).limit(30)
+  const swapColumnsWithNote = `${swapColumns},manager_note`;
+  let swapResults = await Promise.all(identities.flatMap((identity) => [
+    db().from("hr_roster_swap_requests").select(swapColumnsWithNote).eq("company_id", account.companyId).eq("requester_worker_type", identity.workerType).eq("requester_worker_id", identity.workerId).order("requested_at", { ascending: false }).limit(30),
+    db().from("hr_roster_swap_requests").select(swapColumnsWithNote).eq("company_id", account.companyId).eq("partner_worker_type", identity.workerType).eq("partner_worker_id", identity.workerId).order("requested_at", { ascending: false }).limit(30)
   ]));
+  if (swapResults.some((result) => result.error && /manager_note/i.test(result.error.message))) {
+    swapResults = await Promise.all(identities.flatMap((identity) => [
+      db().from("hr_roster_swap_requests").select(swapColumns).eq("company_id", account.companyId).eq("requester_worker_type", identity.workerType).eq("requester_worker_id", identity.workerId).order("requested_at", { ascending: false }).limit(30),
+      db().from("hr_roster_swap_requests").select(swapColumns).eq("company_id", account.companyId).eq("partner_worker_type", identity.workerType).eq("partner_worker_id", identity.workerId).order("requested_at", { ascending: false }).limit(30)
+    ])) as typeof swapResults;
+  }
   const swapError = swapResults.find((result) => result.error)?.error;
   if (swapError) throw new Error(swapError.message);
   const swaps = [...new Map(swapResults.flatMap((result) => result.data ?? []).map((item) => [item.id, item])).values()]
@@ -421,6 +428,7 @@ async function rosterPayload(account: ConnectAccount, workerType: WorkerType, id
       date: request.roster_date,
       status: request.status,
       note: request.requester_note,
+      managerNote: "manager_note" in request ? request.manager_note : null,
       requestedAt: request.requested_at,
       isRequester,
       isPartner: !isRequester,

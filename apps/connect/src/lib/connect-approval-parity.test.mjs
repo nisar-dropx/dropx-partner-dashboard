@@ -28,6 +28,12 @@ function fixture() {
       if(name.endsWith('connect-approval-location'))return {loadConnectApprovalLocations:async()=>new Map(),connectApprovalLocationFromJoin:()=>({stationCode:'',stationName:''})};
       if(name.endsWith('expense-request-form'))return {normalizeExpectedExpenses:value=>value??{}};
       if(name.endsWith('connect-reportee-scope'))return {connectReporteeMatches:()=>false};
+      if(name.endsWith('approval-return-history'))return {
+        previousReturnFromFields:(note, returnedAt)=>{const text=String(note??'').trim();return text?{note:text,returnedAt:returnedAt??null,returnedBy:null}:null},
+        lastRosterReturn:()=>null,
+        lastExpenseReturnFromEvents:()=>null,
+        isMissingColumnError:()=>false
+      };
       return {};
     },mod,mod.exports);return mod.exports;
   }

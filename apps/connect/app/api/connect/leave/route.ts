@@ -188,16 +188,24 @@ async function leavePayload(account: ConnectAccount, type: LeaveWorkerType, prev
   const requestIds = (requestResult.data ?? []).map((request) => request.id);
   const stepsResult = requestIds.length
     ? await db().from("hr_leave_approval_steps")
-      .select("request_id,step_order,step_name,status")
+      .select("request_id,step_order,step_name,status,decision_note")
       .eq("company_id", account.companyId)
       .in("request_id", requestIds)
       .order("step_order")
-    : { data: [] as Array<{ request_id: string; step_order: number; step_name: string; status: string }>, error: null };
-  if (stepsResult.error) throw new Error(stepsResult.error.message);
-  const stepsByRequest = new Map<string, Array<{ stepOrder: number; stepName: string; status: string }>>();
-  for (const step of stepsResult.data ?? []) {
+    : { data: [] as Array<{ request_id: string; step_order: number; step_name: string; status: string; decision_note?: string | null }>, error: null };
+  let leaveSteps = stepsResult;
+  if (leaveSteps.error && /decision_note/i.test(leaveSteps.error.message) && requestIds.length) {
+    leaveSteps = await db().from("hr_leave_approval_steps")
+      .select("request_id,step_order,step_name,status")
+      .eq("company_id", account.companyId)
+      .in("request_id", requestIds)
+      .order("step_order") as typeof leaveSteps;
+  }
+  if (leaveSteps.error) throw new Error(leaveSteps.error.message);
+  const stepsByRequest = new Map<string, Array<{ stepOrder: number; stepName: string; status: string; note: string | null }>>();
+  for (const step of leaveSteps.data ?? []) {
     const list = stepsByRequest.get(step.request_id) ?? [];
-    list.push({ stepOrder: step.step_order, stepName: step.step_name, status: step.status });
+    list.push({ stepOrder: step.step_order, stepName: step.step_name, status: step.status, note: "decision_note" in step ? (step.decision_note ?? null) : null });
     stepsByRequest.set(step.request_id, list);
   }
   const requests = (requestResult.data ?? []).map((request) => {
