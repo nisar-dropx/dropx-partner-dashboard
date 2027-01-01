@@ -1,5 +1,6 @@
 import ExcelJS from "exceljs";
 import JSZip from "jszip";
+import {activityBlocks,filingRequest,wantsEvidence} from "./lsc-reminder.ts";
 
 export type Shipment = {tid:string; station:string; month:string; hidden:boolean};
 export const maxFileBytes = 5*1024*1024;
@@ -56,20 +57,26 @@ export async function readShipmentFile(bytes:Buffer) {
 
 export function parseReplies(text:string) {
   // Only activity blocks explicitly attributed to Amazon. No DSP comments or submission reasons.
-  const blocks=text.replace(/\u00a0/g," ").split(/^\s*(Amazon response|DSP commented|DSP response|Amazon commented|Amazon replied|Case created|DSP created|DSP replied|Case reopened|Case resolved|Case closed)\s*$/gmi);
   const decisions:{tid:string;date:string;outcome:"lost"|"won";reason:string}[]=[];
   const flags = new Set<string>();
-  for (let i=1;i<blocks.length;i+=2) {
-    if (/^Case reopened$/i.test(blocks[i])) flags.add("refile-or-reopen");
-    if (/^amazon (?:commented|replied)$/i.test(blocks[i])) flags.add("check-comment");
-    if (!/^amazon response$/i.test(blocks[i])) continue;
-    const body=blocks[i+1].trim();
-    const stamp=body.match(/^([A-Z][a-z]{2,8} \d{1,2}, \d{4})\b/);
-    if (!stamp || !Number.isFinite(Date.parse(stamp[1]+" UTC"))) {flags.add("check-date");continue;}
-    const date=new Date(stamp[1]+" UTC").toISOString().slice(0,10);
+  let progressComment=false;
+  for (const {label,day:date,message:body} of activityBlocks(text).events) {
+    if (label==="case reopened") flags.add("refile-or-reopen");
+    if (!date) {flags.add("check-date");continue;}
+    if (!label.startsWith("amazon ")) continue;
+    const message=body.replace(/\s+/g," ");
+    if (label!=="amazon response") {
+      // A short progress update is safe for a chaser only on its own.
+      // Comments cannot supply or override any shipment decision.
+      if (/^(?:under review|in progress|we are (?:reviewing the matter|working on it)|we will (?:share|provide) an update shortly)\.?$/i.test(message))
+        progressComment=true;
+      else flags.add("check-comment");
+      continue;
+    }
+    if (!message) {flags.add("check-comment");continue;}
     if (/documented it as case number/i.test(body)) continue;
-    if (/separate (?:case|ticket)|raise (?:a )?new|re-?open/i.test(body)) flags.add("refile-or-reopen");
-    if (/(?:please|kindly|need|provide|share|submit|request).{0,65}(?:footage|CCTV|video|proof|evidence)/i.test(body)) flags.add("evidence-request");
+    if (filingRequest.test(message) || /raise (?:a )?new|re-?open/i.test(message)) flags.add("refile-or-reopen");
+    if (wantsEvidence(message) || /(?:please|kindly|need|provide|share|submit|request).{0,65}(?:footage|CCTV|video|proof|evidence)/i.test(message)) flags.add("evidence-request");
     let count=0;
     const lines=body.split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
     for(let n=0;n<lines.length;n++) {
@@ -86,6 +93,7 @@ export function parseReplies(text:string) {
     }
     if(!count && /recoverable|revers(?:e|al)|waiv|approved|rejected/i.test(body)) flags.add("unmapped-response");
   }
+  if(progressComment && (flags.size || decisions.length))flags.add("check-comment");
   return {decisions,flags:[...flags]};
 }
 

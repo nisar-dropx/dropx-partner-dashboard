@@ -1,12 +1,12 @@
-import {reminderPolicy,reminderText} from "./lsc-reminder";
+import {activityDates,reminderPolicy,reminderText} from "./lsc-reminder.ts";
 import chromium from "@sparticuz/chromium";
 import puppeteer, {type Page, type CDPSession} from "puppeteer-core";
 import {mkdtemp,readFile,rm,stat} from "node:fs/promises";
 import {join} from "node:path";
 import {tmpdir} from "node:os";
-import {maxFileBytes,readShipmentFile,reconcile,type Shipment} from "./lsc-evidence";
+import {maxFileBytes,readShipmentFile,reconcile,type Shipment} from "./lsc-evidence.ts";
 
-import {confirmedHeader,finishCoverage,canRemind,lscHome as home,type Coverage,type Listing,type Target} from "./lsc-coverage";
+import {confirmedHeader,finishCoverage,canRemind,lscHome as home,type Coverage,type Listing,type Target} from "./lsc-coverage.ts";
 const origin=new URL(home).origin;
 const sleep=(ms:number)=>new Promise<void>(r=>setTimeout(r,ms));
 async function guard(page:Page) {
@@ -20,9 +20,60 @@ async function list(page:Page) {
     if(!/^\d{8}$/.test(id)||!status) return [];
     const link=row.cells[0].querySelector("a")?.getAttribute("href")||"";
     const path=link.match(/^(?:https:\/\/logistics\.amazon\.in)?\/supportcentral\/case\/([A-Za-z0-9]{15}(?:[A-Za-z0-9]{3})?)$/)?.[1];
-    return [{ticket:id,station,updated,path,resolved:/^Resolved\b/i.test(status),
-      payment:/^Payments$/i.test(category),loss:/loss|dispute|recover|NL\b|SLP\b/i.test(description)}];
+    return [{ticket:id,station,updated,path,status:status.split("\n")[0].trim(),resolved:/^Resolved\b/i.test(status),
+      payment:/^Payments$/i.test(category),loss:/\b(?:loss(?:es)?|(?:re[- ]?)?disputes?|recover(?:y|ies|able)?|NL|SLP|TIDs?)\b/i.test(description)}];
   }));
+}
+
+type Listed=Awaited<ReturnType<typeof list>>[number];
+type Candidate=Listing & {path?:string;direct:boolean;target?:Target;status?:string};
+export function scanQueue(inventory:Map<string,Listed>,targets:Map<string,Target>,
+  lastRead:Map<string,number>,coverage:Coverage,now:number) {
+  const queue:Candidate[]=[];
+  const todayIst=Math.floor((now+330*60000)/86400000)*86400000;
+  for(const item of inventory.values()){
+    const target=targets.get(item.ticket);
+    if(target){
+      coverage.visible++;
+      if(item.station!==target.tag || !item.payment ||
+          (item.path && target.path && item.path.slice(0,15)!==target.path.slice(0,15))){
+        coverage.failed++;
+        if(item.station!==target.tag)coverage.unverifiedStations++;
+        coverage.reason="check-listing";
+        continue;
+      }
+    }else{
+      if(!item.payment||!item.loss||!/^[A-Z0-9]{3,10}$/.test(item.station))continue;
+      // LSC's list date may predate the latest comments. Never age out open
+      // or tracked cases. Unknown dates stay in scope for inspection.
+      const date=item.updated.replace(/\s+/g," ").trim();
+      if(item.resolved && /^(?:\d{1,2} [a-z]+|[a-z]+ \d{1,2},) \d{4}$/i.test(date) &&
+          Date.parse(date+" UTC")<todayIst-30*86400000)continue;
+    }
+    queue.push({...item,path:item.path||target?.path,direct:false,target});
+  }
+  // A denied direct link stops the reader. Visit visible active cases first.
+  for(const target of targets.values())if(target.path&&!inventory.has(target.ticket))
+    queue.push({ticket:target.ticket,station:target.tag,path:target.path,resolved:false,updated:"",direct:true,target});
+  coverage.eligible=queue.length;
+  if(!queue.length&&targets.size)coverage.reason??="no-tracked-cases-visible";
+  coverage.missing=targets.size;
+  const rank=(e:Candidate)=>e.direct?2:e.target?0:e.resolved?3:1;
+  return queue.sort((a,b)=>rank(a)-rank(b)||(lastRead.get(a.ticket)||0)-(lastRead.get(b.ticket)||0));
+}
+
+export function checkWorkbook(entry:Candidate,shipments:Shipment[],targets:Map<string,Target>){
+  const missing=entry.target?.expected.filter(x=>!shipments.some(s=>
+    !s.hidden&&s.station===entry.target!.station&&s.month+":"+s.tid===x))||[];
+  const mismatch=!!entry.target&&entry.target.station!==entry.station ||
+    shipments.some(s=>s.station!==entry.station);
+  const seen=new Set<string>();
+  const conflicting=shipments.some(s=>{
+    if(s.hidden||!s.month||seen.has(s.tid))return true;
+    seen.add(s.tid);
+    return Array.from(targets.values()).some(t=>t.ticket!==entry.ticket&&t.expected.includes(s.month+":"+s.tid));
+  });
+  return {missing:missing.length,mismatch,conflicting};
 }
 async function advance(page:Page,first:string){
   const next=await page.$('[aria-label^="Go to next page"]');
@@ -172,24 +223,7 @@ export async function scanLsc(cookie:string,coverage:Coverage,previous:Map<strin
         break;
       }
     }
-    type Candidate=Listing & {path?:string;direct:boolean;target?:Target};
-    const queue:Candidate[]=[];
-    for(const item of inventory.values()){
-      const target=targets.get(item.ticket);
-      if(target)coverage.visible++;
-      if(!target&&(!item.payment||!item.loss||!/^[A-Z0-9]{3,10}$/.test(item.station)))continue;
-      queue.push({...item,path:target?.path||item.path,direct:false,target});
-    }
-    // Read known pending tickets even if a user-specific case listing omits
-    // them. Never submit comments by direct fallback. Stop on denied access.
-    for(const target of targets.values())if(target.path&&!inventory.has(target.ticket))
-      queue.push({ticket:target.ticket,station:target.tag,path:target.path,resolved:false,updated:"",direct:true,target});
-    coverage.eligible=queue.length;
-    // A case without a trusted link can only be opened from the authenticated listing.
-    if(!queue.length&&targets.size)coverage.reason="no-tracked-cases-visible";
-    coverage.missing=targets.size;
-    const rank=(e:Candidate)=>e.target&&!e.direct?0:e.direct?1:e.resolved?3:2;
-    queue.sort((a,b)=>rank(a)-rank(b)||(lastRead.get(a.ticket)||0)-(lastRead.get(b.ticket)||0));
+    const queue=scanQueue(inventory,targets,lastRead,coverage,Date.now());
     const detail=await browser.newPage();
     detail.setDefaultTimeout(12000);
     let resetList=true;
@@ -205,7 +239,6 @@ export async function scanLsc(cookie:string,coverage:Coverage,previous:Map<strin
           await page.waitForSelector("tr td");
           resetList=false;
         }
-        if(entry.target&&entry.station!==entry.target.tag){coverage.failed++;coverage.unverifiedStations++;continue;}
         try{
           await openCase(ticketPage,entry.ticket,entry.path);
         }catch(err){
@@ -226,9 +259,8 @@ export async function scanLsc(cookie:string,coverage:Coverage,previous:Map<strin
         if(!header){coverage.failed++;coverage.reason="check-case-header";resetList=true;continue;}
         const activity=body.split(/\nActivities\s*\n/).pop()||"";
         if(activity===body||!activity)throw Error("activity-section");
-        const mismatch=!!entry.target&&entry.target.station!==entry.station;
-        if(mismatch)coverage.unverifiedStations++;
-        const changed=!entry.direct && header.resolved!==entry.resolved;
+        const changed=!entry.direct && (header.resolved!==entry.resolved ||
+          header.status.toLowerCase()!==entry.status?.toLowerCase());
         let reminder=header.resolved?"resolved":reminderPolicy(body,entry.ticket,Date.now(),attempts.get(entry.ticket)||0);
         const attachments=await ticketPage.$$('button[aria-label*="Download"],[role="button"][aria-label*="Download"],a[aria-label*="Download"]');
         const shipments:Shipment[]=[];
@@ -244,9 +276,10 @@ export async function scanLsc(cookie:string,coverage:Coverage,previous:Map<strin
           }catch{failed++;break;}
         }
         await guard(ticketPage);
-        const missing=entry.target?.expected.filter(x=>!shipments.some(s=>!s.hidden&&s.station===entry.target!.station&&s.month+":"+s.tid===x))||[];
-        coverage.pendingFiles+=missing.length;
-        const invalid=!files || failed>0 || mismatch || changed || missing.length>0;
+        const {missing,mismatch,conflicting}=checkWorkbook(entry,shipments,targets);
+        if(mismatch)coverage.unverifiedStations++;
+        coverage.pendingFiles+=missing;
+        const invalid=!files || failed>0 || mismatch || conflicting || changed || missing>0;
         if(invalid)coverage.failed++;
         const parsed=reconcile(entry.station,shipments,activity,header.resolved && !invalid);
         if(entry.target&&!invalid)coverage.verified++;
@@ -263,8 +296,11 @@ export async function scanLsc(cookie:string,coverage:Coverage,previous:Map<strin
           if(reminder!=="verified")coverage.failed++;
         }
         if(coverage.diagnostic)parsed.flags.push("read-only-recheck");
+        if(conflicting)parsed.flags.push("check-workbook");
+        if(changed)parsed.flags.push("check-status");
+        const dates=activityDates(reminder==="verified"?await ticketPage.evaluate(()=>document.body.innerText):body);
         await save(entry,{stamp,reminder,files,failed:invalid?failed||1:0,resolved:header.resolved,
-          source:entry.direct?"case-link":"listing",missing:missing.length,stationMismatch:mismatch,...parsed});
+          source:entry.direct?"case-link":"listing",missing,stationMismatch:mismatch,...dates,...parsed});
         coverage.read++;
         if(!entry.path){
           coverage.stage="return";

@@ -30,6 +30,7 @@ export function LscSubmissions({ shown, rows, current, disabled }: Props) {
   }
 
   const included = result?.plans.reduce((n, p) => n + p.rows.length, 0) ?? 0;
+  const hasSlp = result?.plans.some(plan => plan.kind === "slp");
   async function download(plan: LscSubmissionPlan) {
     if (saving || disabled) return;
     setSaving(plan.filename);
@@ -44,7 +45,7 @@ export function LscSubmissions({ shown, rows, current, disabled }: Props) {
       onClick={() => { setOpen(!open); setError(""); }}>
       {open ? "Hide LSC attachments" : "Prepare LSC attachments"}
     </button>
-    <small>Downloads only. No tickets are filed automatically.</small>
+    <small>One Excel file per SLP tracking ID. File tickets manually in LSC.</small>
     <section id={id} hidden={!open} aria-label="LSC attachments" style={{flex: "1 1 100%", minWidth: 0}}>
       {result && <>
         <div className={cards.listTools}>
@@ -52,9 +53,28 @@ export function LscSubmissions({ shown, rows, current, disabled }: Props) {
           <span>{included} {included === 1 ? "TID" : "TIDs"} included · {result.held.length} on hold</span>
           <span>All filtered pages are included. Each NL file must cover the full station and month.</span>
         </div>
+        {hasSlp ? <div className={ui.result}>
+          <strong>SLP · One ticket per shipment.</strong>{" "}
+          Check the CCTV and supporting links, then download the file beside each tracking ID.
+          Attach it to a separate LSC ticket. Select that shipment and choose <strong>Record LSC ticket</strong>.
+        </div> : <details className={ui.result}>
+          <summary style={{cursor:"pointer"}}>
+            <strong>No SLP files ready under these filters.</strong> How to prepare one
+          </summary>
+          <ol>
+            <li>Check the loss month{result.held.length > 0 ? " and the holds below" : ""}.</li>
+            <li>
+              For a new SLP Final case, enable Redispute in{" "}
+              <a href="/team-ops/losses/exceptions" target="_blank" rel="noopener noreferrer">Manage exceptions ↗</a>.
+              This pauses eligible recovery.
+            </li>
+            <li>Have the station submit the original dispute ID, supporting files and CCTV link for review.</li>
+            <li>After approval, choose <strong>Download SLP Excel</strong> here for each tracking ID.</li>
+          </ol>
+        </details>}
         {(result.plans.length > 0 || result.held.length > 0) && <div className={ui.result}>
           <strong>Before filing, check each TID in <a href="https://logistics.amazon.in/supportcentral" target="_blank" rel="noopener noreferrer">LSC ↗</a> for an existing ticket.</strong>{" "}
-          Open each link to check the evidence. File each SLP case separately with CCTV.{" "}
+          Open each link to check the evidence.{" "}
           <a href="https://logistics.amazon.in/supportcentral/knowledgeArticle/kA05G000000y8DFSAY"
             target="_blank" rel="noopener noreferrer">Check approval requirements ↗</a>{" "}
           for a missed SLA, a repeat ticket or a dispute more than one month after invoicing.
@@ -103,6 +123,7 @@ export function LscSubmissions({ shown, rows, current, disabled }: Props) {
           <p className={ui.help}>No approved shipments awaiting a ticket match the current filters.</p>}
         {result.plans.length > 0 && <div className={ui.previewScroll}>
           {result.plans.map(plan => {
+            const action = plan.kind === "slp" ? "Download SLP Excel" : "Download NL Excel";
             const label = [plan.station, monthLabel(plan.month), plan.kind === "slp"
               ? "SLP · " + plan.rows[0].tid : "NL · " + plan.rows.length + (plan.rows.length === 1 ? " TID" : " TIDs")].join(" · ");
             return <div className={cards.cardHead} key={plan.filename}>
@@ -119,8 +140,8 @@ export function LscSubmissions({ shown, rows, current, disabled }: Props) {
                 </div>)}
               </details>
               <button type="button" className={styles.button} disabled={disabled || !!saving}
-                aria-label={"Download Excel for " + label} onClick={() => void download(plan)}>
-                {saving === plan.filename ? "Preparing…" : "Download Excel"}
+                aria-label={action + " for " + label} onClick={() => void download(plan)}>
+                {saving === plan.filename ? "Preparing…" : action}
               </button>
             </div>;
           })}

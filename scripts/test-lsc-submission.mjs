@@ -74,6 +74,19 @@ test("only the filtered approved rows are prepared, grouped by original month an
     [["USA1", "2026-10", 1], ["TEST", "2026-09", 1]]);
 });
 
+test("SLP downloads reflect only ready shipments in the current filters", () => {
+  const nl = fixture(1), ready = fixture(2, "slp"), missing = fixture(3, "slp"), pending = fixture(4, "slp");
+  missing.window.response_details.cctv_url = "";
+  pending.window.workflow_status = "awaiting_review";
+  const all = [nl, ready, missing, pending];
+  const filtered = arrange(all, [nl, missing, pending]);
+  assert.deepEqual(filtered.plans.map(p => p.kind), ["nl"]);
+  assert.deepEqual(filtered.held.map(h => h.tid), [missing.row.details.tid]);
+  const single = arrange(all, [ready]);
+  assert.deepEqual(single.plans.map(p => p.filename), [`TEST-2026-10-SLP-${ready.row.details.tid}-redispute.xlsx`]);
+  assert.deepEqual(single.held, []);
+});
+
 test("missing, stale, conflicting, non-final and already filed records stay out", () => {
   const good = fixture(1);
   const check = (shown, rows, current) => {

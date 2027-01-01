@@ -29,6 +29,21 @@ const quoted="Amazon response\nDec 17, 2026\nWe documented it as case number 123
 assert.equal(test(quoted)[0].matches.length,0);
 assert.ok(test(mixed+"\nCase reopened\nDec 30, 2026")[0].holds.includes("refile-or-reopen"));
 assert.ok(test(mixed+"\nAmazon replied\nDec 30, 2026\nUnder review")[0].holds.includes("check-comment"));
+for(const day of ["29 December 2026","Dec 29, 2026","29 Dec 2026"]){
+  const reply=mixed.replace("Dec 29, 2026",day).replaceAll("\n","\r\n\r\n");
+  assert.deepEqual(test(reply),result);
+  assert.equal(test(reply)[0].matches[0].date,"2026-12-29");
+}
+for(const day of ["29 February 2026","Feb 29, 2026","31 Apr 2026","00 January 2026","Dec 29, 2026 09:00","???"]){
+  const [record]=test(mixed.replace("Dec 29, 2026",day));
+  assert.ok(record.holds.includes("check-date"));
+  assert.equal(record.matches.length,0);
+}
+for(const [body,reason] of [["Please raise a separate for the TID","refile-or-reopen"],["CCTV link is inaccessible.","evidence-request"]]){
+  const answer="Amazon response\n29 December 2026\n"+body;
+  assert.ok(test(answer)[0].holds.includes(reason));
+  assert.ok(test(answer+"\n"+mixed)[0].holds.includes(reason));
+}
 s.getCell("A2").value={text:ids[0],hyperlink:"https://example.org/"+ids[0]};
 assert.equal((await readShipmentFile(Buffer.from(await book.xlsx.writeBuffer())))[0].tid,ids[0]);
 s.getCell("A2").value={text:ids[0],hyperlink:"https://example.org/"+ids[1]};

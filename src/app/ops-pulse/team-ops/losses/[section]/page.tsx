@@ -16,6 +16,8 @@ import { LossRecoveryWorkspace } from "@/components/loss-recovery-workspace";
 import { loadChallanRecovery } from "@/lib/ops-pulse/challan-recovery";
 import { ChallanRecoveryWorkspace } from "@/components/challan-recovery-workspace";
 import { LossExceptionsDesk } from "@/components/loss-exceptions-desk";
+import { LscConnection } from "@/components/lsc-connection";
+import { mayConnectLsc } from "@/lib/ops-pulse/lsc-access";
 import { LossRedisputeDesk } from "@/components/loss-redispute-desk";
 import { readAllRows } from "@/lib/supabase-pagination";
 import { notFound, redirect } from "next/navigation";
@@ -148,6 +150,7 @@ export default async function LossesSectionPage({
     return <main className={styles.workspace}>
       <LossHeader title="Exceptions" intro="Enable shipment exceptions and review station submissions." tabs={tabs} active="exceptions"/>
       <nav className={styles.toolbar} aria-label="Exception views" style={{justifyContent:'flex-start'}}>{[['enable','Manage exceptions'],['redisputes','Redispute'],['review','Review required']].map(([key,label])=>selected===key?<span key={key} className={`${styles.chip} ${styles.activeChip}`} aria-current="page">{label}</span>:<Link key={key} className={styles.button} href={'/team-ops/losses/exceptions?view='+key} scroll={false}>{label}</Link>)}</nav>
+      {selected==="redisputes" && mayConnectLsc(auth) ? <LscConnection/> : null}
       {['redisputes','lsc'].includes(selected)?<LossRedisputeDesk key={selected} rows={view.rows} windows={scopedWindows} canActivate={view.canApprove} stations={stationScope?.stations.map(s=>({station:s.source_code,clusterKeys:s.clusterKeys,region:String(s.region||'Unmapped')}))} clusterOptions={stationScope?.clusterOptions}/> : selected==='review'?<LossRecoveryWorkspace {...view} approvals/> : <LossExceptionsDesk rows={view.rows} grants={(grants.data||[]).filter(g=>scope.has(g.month+'|'+g.case_key))} windows={scopedWindows} canEdit={view.canApprove} recoverableStatuses={view.settings?.recoverable_statuses||[]}/>}
     </main>;
   }

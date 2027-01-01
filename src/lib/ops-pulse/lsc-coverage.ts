@@ -36,7 +36,10 @@ export function trackedCases(rows:TrackedShipment[]){
 }
 
 export function confirmedHeader(body:string,t:Pick<Target,"ticket"|"tag">){
-  const [head,description]=body.split(/\nActivities\s*\n/)[0].split(/\nDescription\s*\n/);
+  const sections=body.replace(/\r\n?/g,"\n").replace(/\u00a0/g," ").split(/\nActivities\s*\n/);
+  const fields=sections[0].split(/\nDescription\s*\n/);
+  if(sections.length!==2 || fields.length!==2)return null;
+  const [head,description]=fields;
   if(!head.includes("DROP-{"+t.ticket+"}")||head.split("Delivery-station")[1]?.trim().split(/\s/)[0]!==t.tag||
     !/Category of support\s+Payments\s+Type of support\s+Recoveries\/(Network Losses|Security and Loss Prevention)\s+Date opened/i.test(head)||
     !/loss bucket|network losses|re-?dispute|\bSLP\b/i.test(description||""))return null;

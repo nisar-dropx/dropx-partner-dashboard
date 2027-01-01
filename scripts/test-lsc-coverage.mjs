@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
 import {PGlite} from "@electric-sql/pglite";
+import {reconcile} from "../src/lib/ops-pulse/lsc-evidence.ts";
+import {reminderPolicy} from "../src/lib/ops-pulse/lsc-reminder.ts";
 import {trackedCases,initialCoverage,finishCoverage,canRemind,scanSlot,confirmedHeader,needsRecheck} from "../src/lib/ops-pulse/lsc-coverage.ts";
 
 const first={ticket:"00999999",station:"EXAM",portal_station:null,case_path:"500aaaaaaaaaaaaAAA",month:"2026-10",tid:"001234567890"};
@@ -17,6 +19,9 @@ const header="Payments-Network Losses-DROP-{00999999}\nStatus\nIn progress\nCate
 const target=q.get(first.ticket);
 assert.equal(confirmedHeader(header,target).resolved,false);
 assert.equal(confirmedHeader(header.replace("In progress","Resolved"),target).resolved,true);
+const spaced=header.replaceAll("\n","\r\n\r\n");
+assert.deepEqual(confirmedHeader(spaced,target),confirmedHeader(header,target));
+assert.equal(confirmedHeader(header+"\nActivities\nExpand all",target),null);
 for(const key of ["EXAM","00999999","Network Losses\nDate","Payments\nType","Loss bucket"]){
   assert.equal(confirmedHeader(header.replace(key,"wrong"),target),null);
 }
@@ -35,6 +40,24 @@ assert.equal(needsRecheck({state:"reading"}),false);
 const row={holds:["no-explicit-verdict","not-resolved"],matches:[]};
 const evidence={flags:[],unmatched:[],rows:[row]};
 const entry={direct:false,resolved:false};
+const eligible=(text)=>{
+  const body=spaced+"\r\n\r\n"+text;
+  const evidence=reconcile(first.station,[{...first,hidden:false}],text,false);
+  return reminderPolicy(body,first.ticket,Date.parse("2027-01-01T09:00+05:30"),0)==="due" &&
+    canRemind(entry,check({}),false,evidence);
+};
+const progress="Amazon replied\n\n21 December 2026\n\nUnder review.";
+assert.equal(eligible(progress),true);
+assert.equal(eligible(progress.replace("Under review.","In progress.")),true);
+assert.equal(eligible(progress.replace("21 December","31 December")),false);
+assert.equal(eligible(progress.replace("21 December","31 November")),false);
+assert.equal(eligible(progress+" Please provide CCTV."),false);
+for(const msg of ["Please raise a separate for the TID","Please share evidence.","All are recoverable.",
+  first.tid+" - Non-recoverable","INR 3,000 recoverable"]){
+  const reply="Amazon response\n\nDec 17, 2026\n\n"+msg;
+  assert.equal(eligible(reply),false);
+  assert.equal(eligible(reply+"\n\n"+progress),false);
+}
 assert.ok(canRemind(entry,check({tracked:22,visible:1}),false,evidence));
 for(const extra of [{direct:true},{resolved:true}])assert.ok(!canRemind({...entry,...extra},check({}),false,evidence));
 assert.ok(!canRemind(entry,check({diagnostic:true}),false,evidence));

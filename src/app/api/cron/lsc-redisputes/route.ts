@@ -17,7 +17,14 @@ export async function GET(req:Request){
   const ist=new Date(Date.now()+330*60000).toISOString();
   const plan=scanSlot(ist,new URL(req.url).searchParams.get("mode"));
   if(!plan)return Response.json({state:"idle"});
-  let slot=plan.slot;
+  // Never use a station or shared Workforce identity to follow up with Payments.
+  const dedicated=await db.from("workforce_sessions").select("status,created_at").eq("account_key","lsc")
+    .order("created_at",{ascending:false}).limit(1).maybeSingle();
+  if(dedicated.error)return new Response(null,{status:503});
+  const login=dedicated.data;
+  // Each new sign-in gets one independent, read-only verification. Scheduled
+  // slots keep their original claim keys even if someone reconnects mid-scan.
+  let slot=plan.slot+(plan.diagnostic&&login?"-"+Date.parse(login.created_at):"");
   // One claim per IST window, including concurrent invocations and deployment retries.
   const coverage=initialCoverage();
   coverage.diagnostic=plan.diagnostic;
@@ -41,14 +48,9 @@ export async function GET(req:Request){
     coverage.tracked=targets.size;
     coverage.missing=targets.size;
     coverage.stage="session-store";
-    // A dedicated LSC connection is isolated from shared workforce jobs.
-    // Never switch identities after an access failure or use station logins.
-    const dedicated=await db.from("workforce_sessions").select("status,created_at").eq("account_key","lsc")
-      .order("created_at",{ascending:false}).limit(1).maybeSingle();
-    if(dedicated.error)throw Error("session-store");
-    if(dedicated.data && dedicated.data.status!=="active")throw Error("session-required");
+    if(!login || login.status!=="active")throw Error("session-required");
     const session=await db.from("workforce_sessions").select("cookie,created_at").eq("status","active")
-      .eq("account_key",dedicated.data?"lsc":"default").order("created_at",{ascending:false}).limit(1).maybeSingle();
+      .eq("account_key","lsc").eq("created_at",login.created_at).maybeSingle();
     if(session.error)throw Error("session-store");
     session_created_at=session.data?.created_at??null;
     if(!session_created_at||!session.data?.cookie)throw Error("session-required");
