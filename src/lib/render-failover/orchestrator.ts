@@ -133,6 +133,70 @@ async function maybeEmergencySwitch(deps: OrchestratorDeps, state: FailoverState
   return { ...(await advance(deps, next)), decision: { kind: "switch", to: other, reason: "source_unavailable" } };
 }
 
+type BotLive = { running: boolean; open: boolean; url: string | null };
+
+async function readBotLive(deps: OrchestratorDeps, account: AccountId): Promise<BotLive> {
+  const { roles } = await roleServices(deps, account);
+  const bot = roles.bot;
+  if (!bot) return { running: false, open: false, url: null };
+  const running = !bot.suspended;
+  if (!running || !bot.url) return { running, open: false, url: bot.url ?? null };
+  const probe = await deps.health(bot.url);
+  return { running, open: Boolean(probe.ok && probe.state === "open"), url: bot.url };
+}
+
+async function suspendAccountWorkers(deps: OrchestratorDeps, account: AccountId): Promise<string[]> {
+  const { roles } = await roleServices(deps, account);
+  const api = client(deps, account);
+  const suspended: string[] = [];
+  for (const service of rolesInOrder(roles)) {
+    if (service.suspended) continue;
+    await api.suspend(service.id);
+    suspended.push(service.name);
+  }
+  return suspended;
+}
+
+/**
+ * Only one Render account may run the workers. Every live tick:
+ * - if the idle bot is the one holding WhatsApp, follow it instead of suspending the live session;
+ * - if the recorded account is open, suspend the other account's bot/OCR/challan.
+ */
+async function maybeKeepSingleLive(deps: OrchestratorDeps, state: FailoverState, mode: FailoverMode): Promise<TickResult | null> {
+  if (state.activeProvider !== "A" && state.activeProvider !== "B") return null;
+  const active = state.activeProvider;
+  const idle = otherAccount(active);
+  let activeBot: BotLive;
+  let idleBot: BotLive;
+  try {
+    activeBot = await readBotLive(deps, active);
+    idleBot = await readBotLive(deps, idle);
+  } catch (error) {
+    await event(deps, "standby_check_failed", "error", { active, idle, error: message(error) });
+    return null;
+  }
+
+  if (idleBot.open && !activeBot.open) {
+    const detail = { from: active, to: idle, reason: "source_unavailable", why: "idle_holds_session" };
+    if (mode !== "live") {
+      await event(deps, "dry_run_would_switch", "warn", detail);
+      return { status: "dry_run_would_switch", decision: { kind: "switch", to: idle, reason: "source_unavailable" } };
+    }
+    const next = await startTransition(deps, state, idle, "source_unavailable", detail);
+    return { ...(await advance(deps, next)), decision: { kind: "switch", to: idle, reason: "source_unavailable" } };
+  }
+
+  if (mode === "live" && activeBot.open && idleBot.running) {
+    try {
+      const suspended = await suspendAccountWorkers(deps, idle);
+      if (suspended.length) await event(deps, "standby_suspended", "warn", { account: idle, services: suspended });
+    } catch (error) {
+      await event(deps, "standby_suspend_failed", "error", { account: idle, error: message(error) });
+    }
+  }
+  return null;
+}
+
 const event = (deps: OrchestratorDeps, kind: string, level: "info" | "warn" | "error", detail: Record<string, unknown> = {}) =>
   deps.store.event(kind, level, detail);
 
@@ -539,6 +603,9 @@ export async function runTick(deps: OrchestratorDeps, options: TickOptions = {})
     // A billing-suspended live account is an outage, not a night-time bandwidth decision.
     const emergency = await maybeEmergencySwitch(deps, state, mode);
     if (emergency) return emergency;
+
+    const singleLive = await maybeKeepSingleLive(deps, state, mode);
+    if (singleLive) return singleLive;
 
     const night = istDateKey(now);
     if (!options.ignoreWindow) {

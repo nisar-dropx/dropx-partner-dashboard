@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { buildWorkerUrlFallbacks, workerEndpointPayload, RENDER_BOT_URLS } from "./known-bots.ts";
+import { buildWorkerUrlFallbacks, workerEndpointPayload, RENDER_BOT_URLS, isActiveRenderBotUrl } from "./known-bots.ts";
 
 test("active A puts Render A before B and keeps the published worker first", () => {
   const list = buildWorkerUrlFallbacks({
@@ -29,6 +29,18 @@ test("external / missing provider still offers both Render bots after the live U
     RENDER_BOT_URLS.A,
     RENDER_BOT_URLS.B,
   ]);
+});
+
+test("only the active Render bot may publish worker_url", () => {
+  assert.equal(isActiveRenderBotUrl({ provider: "A", publicUrl: RENDER_BOT_URLS.A }), true);
+  assert.equal(isActiveRenderBotUrl({ provider: "A", publicUrl: RENDER_BOT_URLS.B }), false);
+  assert.equal(isActiveRenderBotUrl({
+    provider: "B",
+    publicUrl: "https://dropx-report-bot-uald.onrender.com/",
+    publishedBotUrl: RENDER_BOT_URLS.B,
+  }), true);
+  assert.equal(isActiveRenderBotUrl({ provider: "B", publicUrl: RENDER_BOT_URLS.A, publishedBotUrl: RENDER_BOT_URLS.B }), false);
+  assert.equal(isActiveRenderBotUrl({ provider: "external", publicUrl: "https://example.up.railway.app" }), true);
 });
 
 test("endpoint payload exposes worker_url, fallbacks and active_provider", () => {

@@ -20,6 +20,24 @@ export function normalizeWorkerBaseUrl(url: string | null | undefined): string {
   return typeof url === "string" ? url.trim().replace(/\/+$/, "") : "";
 }
 
+/**
+ * While failover is on A or B, only that account's bot may publish worker_url.
+ * The other Render host used to overwrite the portal every time it was open.
+ */
+export function isActiveRenderBotUrl(opts: {
+  provider?: string | null;
+  publicUrl?: string | null;
+  publishedBotUrl?: string | null;
+}): boolean {
+  const provider = String(opts.provider ?? "").toUpperCase();
+  if (provider !== "A" && provider !== "B") return true;
+  const publicUrl = normalizeWorkerBaseUrl(opts.publicUrl);
+  if (!publicUrl) return false;
+  const published = normalizeWorkerBaseUrl(opts.publishedBotUrl);
+  const expected = published || RENDER_BOT_URLS[provider];
+  return publicUrl === expected;
+}
+
 function isHttpsBase(url: string): boolean {
   return /^https:\/\/[^/\s]+$/i.test(url) || /^https:\/\/[^/\s]+\//i.test(url);
 }

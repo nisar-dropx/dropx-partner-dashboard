@@ -133,6 +133,44 @@ test("outside the 01:00-03:00 IST window nothing is measured or changed", async 
   assert.deepEqual(w.calls, []);
 });
 
+test("a running idle account is suspended as soon as the live bot is open", async () => {
+  const w = world({ now: "2026-12-04T05:00:00Z" });
+  for (const s of w.accounts.B.services) { s.suspended = false; s.suspenders = []; }
+  const result = await w.tick();
+  assert.equal(result.status, "outside_window");
+  assert.equal(w.state.activeProvider, "A");
+  assert.equal(w.svc("A", "bot").suspended, false);
+  assert.equal(w.svc("B", "bot").suspended, true);
+  assert.equal(w.svc("B", "ocr").suspended, true);
+  assert.equal(w.svc("B", "challan").suspended, true);
+  assert.ok(w.kinds().includes("standby_suspended"));
+});
+
+test("dry-run never suspends a running idle account", async () => {
+  const w = world({ now: "2026-12-04T05:00:00Z", mode: "dry-run" });
+  for (const s of w.accounts.B.services) { s.suspended = false; s.suspenders = []; }
+  assert.equal((await w.tick()).status, "outside_window");
+  assert.equal(w.svc("B", "bot").suspended, false);
+  assert.deepEqual(w.calls, []);
+});
+
+test("if the idle bot holds WhatsApp, follow it instead of suspending the live session", async () => {
+  const w = world({
+    now: "2026-12-04T05:00:00Z",
+    state: { activeProvider: "B", switchedUtcMonth: "2026-12" }
+  });
+  for (const s of w.accounts.A.services) { s.suspended = false; s.suspenders = []; }
+  w.svc("A", "bot").env.WORKER_TOKEN = TOKEN;
+  for (const s of w.accounts.B.services) { s.suspended = false; s.suspenders = []; }
+  const result = await w.tick();
+  assert.equal(result.status, "switched");
+  assert.equal(result.decision.reason, "source_unavailable");
+  assert.equal(w.state.activeProvider, "A");
+  assert.equal(w.svc("A", "bot").suspended, false);
+  assert.equal(w.svc("B", "bot").suspended, true);
+  assert.equal(w.portal.url, "https://bot-a.onrender.com");
+});
+
 test("a billing-suspended live account switches immediately, even outside the night window", async () => {
   const w = world({ now: "2026-12-04T05:00:00Z", usage: { A: { total: 4700, last24: 50 } } });
   for (const s of w.accounts.A.services) { s.suspended = true; s.suspenders = ["billing"]; }

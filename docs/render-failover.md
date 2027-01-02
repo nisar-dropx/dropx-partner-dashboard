@@ -25,6 +25,10 @@ service in it, queried per service (a bulk query fails with `multiple_regions`).
 - Window: the bandwidth check runs once per night at the first run inside **01:00-03:00 IST**. A live
   account that Render has billing-suspended is an outage: every 5-minute tick switches to the other
   account immediately, including outside that window. An unfinished switch is always continued.
+- While one account is live, the other account's bot, OCR and challan stay suspended. Every live
+  tick re-suspends them if Render (or an operator) started them again. If the idle bot is the one
+  whose `/health` is `open` and the recorded account is not, the tick follows the live WhatsApp
+  session instead of suspending it. Only the active account's bot may publish `worker_url`.
 - Included bandwidth defaults to 5120 MB (Hobby). Warn at **80%**, hard limit **90%**.
 - Switch when: usage >= hard limit, **or** usage >= warn **and** usage + projected next-day usage >= hard
   limit. The projection is the busiest of the trailing 24 h, 72 h and month-to-date daily rates, times a
@@ -103,6 +107,9 @@ To see how a decision looks without waiting for real usage, run `check` with a s
 - **Pin.** `pin B --until 2027-01-05` holds B through that IST date so a January month-reset cannot
   send the workers back to a still-suspended A. After the pin expires, month-reset still waits if A
   cannot start.
+- **Unsuspend of the idle account.** On 2 Jan 2027 Render unsuspended account A while state still
+  said B. A's bot came back, took the WhatsApp session, and both accounts ran together until a
+  cutover recorded A and suspended B. The cron now re-suspends the idle account on every live tick.
 - Free web services sleep after 15 minutes without traffic. The `report-bot` cron pings `worker_url` every
   minute except 20:00-22:59 UTC (01:30-04:30 IST), so the worker may be asleep in that gap on either
   account. Free instance hours (750/month per workspace) are enough for one always-on bot.

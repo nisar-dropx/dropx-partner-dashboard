@@ -4,6 +4,7 @@ import { processInboundEvent } from "@/lib/report-bot/events";
 import { isGroupJid, truncateText } from "@/lib/report-bot/logic";
 import { processNow } from "@/lib/report-bot/pipeline";
 import { reportBotDb, settingsForWorkerRequest } from "@/lib/report-bot/settings";
+import { isActiveRenderBotUrl } from "@/lib/render-failover/known-bots";
 
 export const dynamic = "force-dynamic";
 // New messages are checked in the background right after this responds (see waitUntil below).
@@ -59,28 +60,23 @@ export async function POST(request: Request) {
       const me = raw.me && typeof raw.me === "object" ? raw.me as { id?: unknown; name?: unknown } : null;
       const number = typeof me?.id === "string" ? me.id.split("@")[0].split(":")[0] : null;
       // A hosted worker announces its own https address. Only adopt it while the session is
-      // open. When dual-Render failover is on A/B, ignore foreign hosts (e.g. a closed Railway
-      // standby was overwriting Render's live worker_url every minute before this guard).
+      // open. When dual-Render failover is on A/B, only the active account's bot may publish
+      // worker_url or connection state; the idle Render host must not steal the portal.
       const publicUrl = typeof raw.public_url === "string" && /^https:\/\/[A-Za-z0-9.-]+(:\d+)?\/?$/.test(raw.public_url) ? raw.public_url.replace(/\/+$/, "") : null;
-      let adoptWorkerUrl = state === "open" && Boolean(publicUrl);
-      if (adoptWorkerUrl && publicUrl) {
-        try {
-          const failover = await db.from("render_failover_state").select("active_provider,endpoints").eq("id", 1).maybeSingle();
-          const provider = String(failover.data?.active_provider ?? "");
-          if (provider === "A" || provider === "B") {
-            const botUrl = typeof failover.data?.endpoints?.bot_url === "string" ? failover.data.endpoints.bot_url.replace(/\/+$/, "") : "";
-            const onRender = /\.onrender\.com$/i.test(publicUrl);
-            if (botUrl && publicUrl !== botUrl && !onRender) adoptWorkerUrl = false;
-            if (!botUrl && !onRender) adoptWorkerUrl = false;
-          }
-        } catch {
-          // If failover state is unreadable, still require open (already gated above).
-        }
+      let fromActiveBot = true;
+      try {
+        const failover = await db.from("render_failover_state").select("active_provider,endpoints").eq("id", 1).maybeSingle();
+        const provider = String(failover.data?.active_provider ?? "");
+        const botUrl = typeof failover.data?.endpoints?.bot_url === "string" ? failover.data.endpoints.bot_url : "";
+        if (publicUrl) fromActiveBot = isActiveRenderBotUrl({ provider, publicUrl, publishedBotUrl: botUrl });
+      } catch {
+        // If failover state is unreadable, still require open before adopting a URL.
       }
+      const adoptWorkerUrl = state === "open" && Boolean(publicUrl) && fromActiveBot;
       const result = await db.from("report_bot_settings").update({
         ...(adoptWorkerUrl ? { worker_url: publicUrl } : {}),
-        // Do not let a closed standby mark the portal as disconnected while Render A is live.
-        ...(state === "open" || !settings.worker_url || settings.worker_url === publicUrl
+        // Do not let a closed standby mark the portal as disconnected while the live bot is open.
+        ...(fromActiveBot && (state === "open" || !settings.worker_url || settings.worker_url === publicUrl)
           ? {
               connection_state: state,
               connected_number: state === "open" ? number : state === "logged_out" ? null : settings.connected_number,
