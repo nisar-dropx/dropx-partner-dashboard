@@ -50,6 +50,41 @@ function indiaToday() {
   return new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
 }
 
+function firstRelation<T>(value: T | T[] | null | undefined): T | null {
+  return Array.isArray(value) ? value[0] ?? null : value ?? null;
+}
+
+function isDarkStoreModel(
+  model: { code?: string | null; name?: string | null } | null,
+  provider: { code?: string | null; name?: string | null } | null
+) {
+  const modelName = String(model?.name ?? model?.code ?? "").toUpperCase().replace(/[^A-Z0-9]+/g, " ").trim();
+  const providerName = String(provider?.name ?? provider?.code ?? "").toUpperCase().replace(/[^A-Z0-9]+/g, " ").trim();
+  const blended = `${providerName} ${modelName}`;
+  return modelName === "NOW"
+    || modelName === "AMAZON NOW"
+    || modelName.includes("AMAZON NOW")
+    || blended.includes("AMAZON NOW")
+    || (providerName.includes("AMAZON") && modelName === "NOW");
+}
+
+async function requesterIsDarkStore(companyId: string, locationId: string | null) {
+  if (!locationId) return false;
+  const station = await db().from("stations").select("location_model_id,location_models(code,name),providers(code,name)")
+    .eq("company_id", companyId).eq("id", locationId).maybeSingle();
+  if (station.error) throw new Error(station.error.message);
+  if (!station.data) return false;
+  let model = firstRelation(station.data.location_models as { code?: string | null; name?: string | null } | { code?: string | null; name?: string | null }[] | null);
+  const provider = firstRelation(station.data.providers as { code?: string | null; name?: string | null } | { code?: string | null; name?: string | null }[] | null);
+  if (!model && station.data.location_model_id) {
+    const fallback = await db().from("location_models").select("code,name")
+      .eq("company_id", companyId).eq("id", station.data.location_model_id).maybeSingle();
+    if (fallback.error) throw new Error(fallback.error.message);
+    model = fallback.data;
+  }
+  return isDarkStoreModel(model, provider);
+}
+
 async function activeWorkerAssignment(companyId: string, workerType: "employee" | "contractor", workerId: string, asOf: string) {
   const workerColumn = workerType === "employee" ? "employee_id" : "contractor_id";
   const engagement = await db().from("hr_engagements").select("id,person_id,worker_type,employee_id,contractor_id,status")
@@ -306,6 +341,7 @@ export async function resolveConfiguredApprovalWorkflow(input: {
 }): Promise<{ routeName: string; steps: ConfiguredApprovalStep[]; routeId: string; managerPolicy?: "ssa_station_manager" } | null> {
   const asOf = input.asOf ?? indiaToday();
   const worker = await activeWorkerAssignment(input.companyId, input.workerType, input.workerId, asOf);
+  const keepDarkStoreApprover = await requesterIsDarkStore(input.companyId, worker.assignment.location_id);
   const route = await matchingRoute(input.companyId, input.workflowCode, worker.assignment.designation_id, worker.engagement.person_id, worker.assignment.location_id);
   if (!route) return null;
   const maxLevel = input.maxLevel ?? 3;
@@ -388,7 +424,7 @@ export async function resolveConfiguredApprovalWorkflow(input: {
         let via: ConfiguredApprovalStep["resolved_via"] = "configured_designation";
         let originalPersonId: string | null = null;
         let fallbackReason: string | null = null;
-        const delegated = await delegatedCandidate(input.companyId, input.workflowCode, candidate, asOf);
+        const delegated = keepDarkStoreApprover ? null : await delegatedCandidate(input.companyId, input.workflowCode, candidate, asOf);
         if (delegated && !excludedPeople.has(delegated.personId)) {
           chosen = delegated;
           via = "delegation";
@@ -407,7 +443,7 @@ export async function resolveConfiguredApprovalWorkflow(input: {
     let resolved = await findAvailable(primaryCandidates, input.companyId, route.id, level, excludedPeople, "configured_designation", null, null);
     const original = primaryCandidates.find((item) => !excludedPeople.has(item.personId)) ?? null;
     if (original) {
-      const delegated = await delegatedCandidate(input.companyId, input.workflowCode, original, asOf);
+      const delegated = keepDarkStoreApprover ? null : await delegatedCandidate(input.companyId, input.workflowCode, original, asOf);
       if (delegated && !excludedPeople.has(delegated.personId)) {
         const delegationStep = await stepForCandidate(input.companyId, route.id, level, delegated, "delegation", original.personId, "Temporary approval cover");
         if (delegationStep) resolved = { candidate: delegated, step: delegationStep };

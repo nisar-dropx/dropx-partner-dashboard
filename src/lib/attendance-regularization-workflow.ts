@@ -34,6 +34,41 @@ function indiaToday() {
   return new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
 }
 
+function firstRelation<T>(value: T | T[] | null | undefined): T | null {
+  return Array.isArray(value) ? value[0] ?? null : value ?? null;
+}
+
+function isDarkStoreModel(
+  model: { code?: string | null; name?: string | null } | null,
+  provider: { code?: string | null; name?: string | null } | null
+) {
+  const modelName = String(model?.name ?? model?.code ?? "").toUpperCase().replace(/[^A-Z0-9]+/g, " ").trim();
+  const providerName = String(provider?.name ?? provider?.code ?? "").toUpperCase().replace(/[^A-Z0-9]+/g, " ").trim();
+  const blended = `${providerName} ${modelName}`;
+  return modelName === "NOW"
+    || modelName === "AMAZON NOW"
+    || modelName.includes("AMAZON NOW")
+    || blended.includes("AMAZON NOW")
+    || (providerName.includes("AMAZON") && modelName === "NOW");
+}
+
+async function requesterIsDarkStore(companyId: string, locationId: string | null) {
+  if (!locationId) return false;
+  const station = await db().from("stations").select("location_model_id,location_models(code,name),providers(code,name)")
+    .eq("company_id", companyId).eq("id", locationId).maybeSingle();
+  if (station.error) throw new Error(station.error.message);
+  if (!station.data) return false;
+  let model = firstRelation(station.data.location_models as { code?: string | null; name?: string | null } | { code?: string | null; name?: string | null }[] | null);
+  const provider = firstRelation(station.data.providers as { code?: string | null; name?: string | null } | { code?: string | null; name?: string | null }[] | null);
+  if (!model && station.data.location_model_id) {
+    const fallback = await db().from("location_models").select("code,name")
+      .eq("company_id", companyId).eq("id", station.data.location_model_id).maybeSingle();
+    if (fallback.error) throw new Error(fallback.error.message);
+    model = fallback.data;
+  }
+  return isDarkStoreModel(model, provider);
+}
+
 function mapStep(step: ConfiguredApprovalStep): AttendanceRegularizationApprovalStep {
   return {
     step_name: step.step_name,
@@ -162,6 +197,7 @@ async function resolveChainFallbackSteps(input: {
   const steps: AttendanceRegularizationApprovalStep[] = [];
   const seenPeople = new Set<string>([engagement.data.person_id]);
   let subjectAssignmentId = assignment.data.id;
+  const keepDarkStoreManagerOnLeave = await requesterIsDarkStore(input.companyId, assignment.data.location_id);
 
   for (let hop = 0; hop < 16 && steps.length < input.managerLevels; hop += 1) {
     const relationship = await db().from("hr_reporting_relationships").select("manager_assignment_id")
@@ -203,14 +239,18 @@ async function resolveChainFallbackSteps(input: {
       .eq("company_id", input.companyId).eq("id", managerEngagement.data.person_id).maybeSingle();
     if (person.error || !person.data || person.data.status !== "active") continue;
 
-    let leaveQuery = db().from("hr_leave_requests").select("id").eq("company_id", input.companyId).eq("status", "approved")
-      .lte("start_date", input.asOf).gte("end_date", input.asOf).limit(1);
-    leaveQuery = managerEngagement.data.worker_type === "employee"
-      ? leaveQuery.eq("employee_id", managerEngagement.data.employee_id)
-      : leaveQuery.eq("contractor_id", managerEngagement.data.contractor_id);
-    const leave = await leaveQuery.maybeSingle();
-    if (leave.error) throw new Error(leave.error.message);
-    if (leave.data) continue;
+    // Dark-store requests stay with the assigned People manager even when that
+    // manager has approved leave. Last-mile still walks past a manager on leave.
+    if (!keepDarkStoreManagerOnLeave) {
+      let leaveQuery = db().from("hr_leave_requests").select("id").eq("company_id", input.companyId).eq("status", "approved")
+        .lte("start_date", input.asOf).gte("end_date", input.asOf).limit(1);
+      leaveQuery = managerEngagement.data.worker_type === "employee"
+        ? leaveQuery.eq("employee_id", managerEngagement.data.employee_id)
+        : leaveQuery.eq("contractor_id", managerEngagement.data.contractor_id);
+      const leave = await leaveQuery.maybeSingle();
+      if (leave.error) throw new Error(leave.error.message);
+      if (leave.data) continue;
+    }
 
     const approverUserId = await resolveConnectApproverUserId(input.companyId, managerEngagement.data.person_id);
     if (!approverUserId) continue;

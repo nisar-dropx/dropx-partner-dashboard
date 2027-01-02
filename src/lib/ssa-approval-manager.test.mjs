@@ -120,6 +120,64 @@ test('attendance falls back to HR when station CLM/AOM seats are unavailable',as
   assert.deepEqual(result.steps.map(s=>s.approver_person_id),['hr']);
   assert.equal(result.steps[0].step_name,'HR approval');
 });
+test('last-mile attendance still skips a reporting manager who is on approved leave',async()=>{
+  const f=fixture({ssa:false});
+  f.state.tables.hr_leave_requests=[{company_id:'company',status:'approved',employee_id:'cm',contractor_id:null,start_date:day,end_date:day}];
+  const result=await f.load('src/lib/attendance-regularization-workflow.ts').resolveAttendanceRegularizationApprovers('company','employee','worker',day);
+  assert.deepEqual(result.steps.map(s=>s.approver_person_id),['aom']);
+});
+test('dark-store attendance keeps the reporting manager even when that manager is on leave',async()=>{
+  const f=fixture({ssa:false});
+  f.state.tables.stations=[{id:'station',company_id:'company',location_models:{code:'NOW',name:'NOW'}}];
+  f.state.tables.hr_leave_requests=[{company_id:'company',status:'approved',employee_id:'cm',contractor_id:null,start_date:day,end_date:day}];
+  const result=await f.load('src/lib/attendance-regularization-workflow.ts').resolveAttendanceRegularizationApprovers('company','employee','worker',day);
+  assert.deepEqual(result.steps.map(s=>s.approver_person_id),['cm','aom']);
+});
+for(const file of ['src/lib/approval-workflow-routing.ts','apps/connect/src/lib/approval-workflow-routing.ts']) {
+  test(`${file}: dark-store leave stays with the assigned manager instead of temporary cover`,async()=>{
+    const f=fixture({ssa:false});
+    f.state.tables.stations=[{id:'station',company_id:'company',location_models:{code:'NOW',name:'NOW'}}];
+    f.state.tables.hr_approval_delegations=[{company_id:'company',approver_person_id:'cm',delegate_person_id:'aom',workflow_code:null,is_active:true,effective_from:day,effective_to:day}];
+    const result=await f.load(file).resolveConfiguredApprovalWorkflow({...f.input,workflowCode:'leave_request'});
+    assert.deepEqual(result.steps.map(s=>s.approver_person_id),['tl','cm']);
+  });
+  test(`${file}: last-mile leave still uses temporary cover when the assigned manager is away`,async()=>{
+    const f=fixture({ssa:false});
+    f.state.tables.stations=[{id:'station',company_id:'company',location_models:{code:'EDSP',name:'EDSP'}}];
+    f.state.tables.hr_approval_delegations=[{company_id:'company',approver_person_id:'cm',delegate_person_id:'aom',workflow_code:null,is_active:true,effective_from:day,effective_to:day}];
+    const result=await f.load(file).resolveConfiguredApprovalWorkflow({...f.input,workflowCode:'leave_request'});
+    assert.deepEqual(result.steps.map(s=>[s.approver_person_id,s.resolved_via]),[['tl','configured_designation'],['aom','delegation']]);
+  });
+}
+test('pending leave and leave outside the approval day do not skip a last-mile manager',async()=>{
+  for(const leave of [
+    {company_id:'company',status:'pending',employee_id:'cm',contractor_id:null,start_date:day,end_date:day},
+    {company_id:'company',status:'approved',employee_id:'cm',contractor_id:null,start_date:'2026-10-01',end_date:'2026-10-08'}
+  ]){
+    const f=fixture({ssa:false});
+    f.state.tables.hr_leave_requests=[leave];
+    const result=await f.load('src/lib/attendance-regularization-workflow.ts').resolveAttendanceRegularizationApprovers('company','employee','worker',day);
+    assert.deepEqual(result.steps.map(s=>s.approver_person_id),['cm','aom']);
+  }
+});
+test('dark-store detection still works from location_model_id and Amazon NOW labels',async()=>{
+  const byId=fixture({ssa:false});
+  byId.state.tables.stations=[{id:'station',company_id:'company',location_model_id:'now-model',location_models:null}];
+  byId.state.tables.location_models=[{id:'now-model',company_id:'company',code:'NOW',name:'NOW'}];
+  byId.state.tables.hr_leave_requests=[{company_id:'company',status:'approved',employee_id:'cm',contractor_id:null,start_date:day,end_date:day}];
+  assert.deepEqual((await byId.load('src/lib/attendance-regularization-workflow.ts').resolveAttendanceRegularizationApprovers('company','employee','worker',day)).steps.map(s=>s.approver_person_id),['cm','aom']);
+  const amazonNow=fixture({ssa:false});
+  amazonNow.state.tables.stations=[{id:'station',company_id:'company',location_models:[{code:'NOW',name:'NOW'}],providers:{code:'AMAZON',name:'Amazon'}}];
+  amazonNow.state.tables.hr_leave_requests=[{company_id:'company',status:'approved',employee_id:'cm',contractor_id:null,start_date:day,end_date:day}];
+  assert.deepEqual((await amazonNow.load('src/lib/attendance-regularization-workflow.ts').resolveAttendanceRegularizationApprovers('company','employee','worker',day)).steps.map(s=>s.approver_person_id),['cm','aom']);
+});
+test('an inactive dark-store manager is still skipped',async()=>{
+  const f=fixture({ssa:false});
+  f.state.tables.stations=[{id:'station',company_id:'company',location_models:{code:'NOW',name:'NOW'}}];
+  f.state.tables.hr_engagements.find(row=>row.person_id==='cm').status='inactive';
+  const result=await f.load('src/lib/attendance-regularization-workflow.ts').resolveAttendanceRegularizationApprovers('company','employee','worker',day);
+  assert.deepEqual(result.steps.map(s=>s.approver_person_id),['aom']);
+});
 
 test('expense pre-approval and roster swap use the station CM/AOM instead of immediate TL',async()=>{
   for(const cm of [true,false]){
