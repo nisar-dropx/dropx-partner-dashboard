@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { datomsAuthInternals, isUnboundKey, publicJwkForDpop, toUnixSeconds } from "./datoms.mjs";
+import { DatomsClient, datomsAuthInternals, isUnboundKey, publicJwkForDpop, toUnixSeconds } from "./datoms.mjs";
 
 const {
   isRateLimited,
@@ -78,4 +78,124 @@ test("toUnixSeconds matches Datoms HAR event query shape", () => {
   assert.equal(toUnixSeconds(1795773600), "1795773600");
   assert.equal(toUnixSeconds(1795773600000), "1795773600");
   assert.equal(toUnixSeconds(""), "");
+});
+
+test("a session-store outage does not look like a missing session", async () => {
+  const originalFetch = globalThis.fetch;
+  const calls = [];
+  globalThis.fetch = async (url, init = {}) => {
+    calls.push({ url: String(url), method: String(init.method || "GET") });
+    return {
+      ok: false,
+      status: 503,
+      json: async () => ({ message: "unavailable" }),
+      text: async () => "unavailable"
+    };
+  };
+  try {
+    const client = new DatomsClient({
+      email: "tech@example.com",
+      password: "unused",
+      customerId: "17428",
+      applicationId: "16",
+      companyId: "company-1",
+      allowLogin: true,
+      supabase: { url: "https://example.supabase.co", serviceKey: "service-key" }
+    });
+    await assert.rejects(() => client.ensureSession(), /session store read failed: 503/);
+    assert.equal(
+      calls.some((call) => /accounts\/login/i.test(call.url)),
+      false
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("durable Supabase session wins over a stale KV copy", async () => {
+  const originalFetch = globalThis.fetch;
+  const kvPuts = [];
+  globalThis.fetch = async (url) => {
+    if (String(url).includes("/rest/v1/ds_datoms_session")) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ([{
+          email: "tech@example.com",
+          auth_token: "supabase-token",
+          private_key_jwk: { unbound: true },
+          public_jwk: null,
+          saved_at: "2027-01-02T12:55:11.008Z",
+          last_keepalive_at: null,
+          login_lock_until: null
+        }]),
+        text: async () => "[]"
+      };
+    }
+    return { ok: false, status: 500, json: async () => ({}), text: async () => "unexpected" };
+  };
+  try {
+    const client = new DatomsClient({
+      email: "tech@example.com",
+      password: "unused",
+      customerId: "17428",
+      applicationId: "16",
+      companyId: "company-1",
+      allowLogin: false,
+      kv: {
+        get: async () => ({
+          email: "tech@example.com",
+          authToken: "stale-kv-token",
+          privateKeyJwk: { unbound: true }
+        }),
+        put: async (key, value) => {
+          kvPuts.push({ key, value });
+        },
+        delete: async () => {}
+      },
+      supabase: { url: "https://example.supabase.co", serviceKey: "service-key" }
+    });
+    const row = await client.loadPersistedSession();
+    assert.equal(row.authToken, "supabase-token");
+    assert.equal(kvPuts.length, 1);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("a confirmed empty session store still allows the first login path", async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    if (String(url).includes("/rest/v1/ds_datoms_session")) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => [],
+        text: async () => "[]"
+      };
+    }
+    return {
+      ok: false,
+      status: 500,
+      json: async () => ({}),
+      text: async () => "unexpected"
+    };
+  };
+  try {
+    const client = new DatomsClient({
+      email: "tech@example.com",
+      password: "unused",
+      customerId: "17428",
+      applicationId: "16",
+      companyId: "company-1",
+      allowLogin: false,
+      supabase: { url: "https://example.supabase.co", serviceKey: "service-key" }
+    });
+    await assert.rejects(
+      () => client.ensureSession(),
+      /No Datoms session in Supabase\/KV and login is disabled/
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });

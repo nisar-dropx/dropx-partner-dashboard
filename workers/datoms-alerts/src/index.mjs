@@ -437,6 +437,7 @@ async function sendOpsAuthAlert(env, { reason, failCount }) {
 function isAuthRelatedFailure(message) {
   const text = String(message ?? "");
   if (/\b400\b/.test(text) || /ALERTS_RANGE_TOO_SHORT|range.?too.?short/i.test(text)) return false;
+  if (/session store read failed/i.test(text)) return false;
   return /login|auth|session|unauthorized|401|403|429|rate\s*limit|too\s*many|backoff|no_stored_session|DATOMS_EMAIL|password/i
     .test(text);
 }

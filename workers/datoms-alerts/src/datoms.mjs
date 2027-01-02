@@ -223,7 +223,25 @@ export class DatomsClient {
     const headers = this.sbHeaders({ Prefer: "resolution=merge-duplicates,return=minimal" });
     if (!headers || !this.companyId) return;
     // Upsert backoff without wiping a real token when we already have one in memory/store.
-    const existing = await this.loadSessionFromSupabase({ allowPlaceholder: true });
+    let existing = null;
+    try {
+      existing = await this.loadSessionFromSupabase({ allowPlaceholder: true });
+    } catch {
+      // Never upsert a placeholder token over a live session we failed to read.
+      await fetch(
+        `${this.supabase.url}/rest/v1/ds_datoms_session?company_id=eq.${this.companyId}`,
+        {
+          method: "PATCH",
+          headers: this.sbHeaders({ Prefer: "return=minimal" }),
+          body: JSON.stringify({
+            login_backoff_until: new Date(untilMs).toISOString(),
+            login_backoff_reason: reasonText,
+            updated_at: new Date().toISOString()
+          })
+        }
+      ).catch(() => null);
+      return untilMs;
+    }
     await fetch(`${this.supabase.url}/rest/v1/ds_datoms_session?on_conflict=company_id`, {
       method: "POST",
       headers,
@@ -289,24 +307,44 @@ export class DatomsClient {
    * and signal that ops should get a WhatsApp alert (once per backoff window).
    */
   async recordAuthFailure(reason) {
-    const existing = await this.loadSessionFromSupabase({ allowPlaceholder: true });
+    let existing = null;
+    let storeReadable = true;
+    try {
+      existing = await this.loadSessionFromSupabase({ allowPlaceholder: true });
+    } catch {
+      storeReadable = false;
+    }
     const prev = await this.readAuthFailCount();
     const count = Math.min((prev.count || 0) + 1, MAX_AUTH_FAILURES);
     const headers = this.sbHeaders({ Prefer: "resolution=merge-duplicates,return=minimal" });
     if (headers && this.companyId) {
-      await fetch(`${this.supabase.url}/rest/v1/ds_datoms_session?on_conflict=company_id`, {
-        method: "POST",
-        headers,
-        body: JSON.stringify({
-          company_id: this.companyId,
-          email: this.sessionFingerprint(),
-          auth_token: this.authToken || existing?.authToken || "none",
-          private_key_jwk: this.privateKeyJwk || existing?.privateKeyJwk || {},
-          public_jwk: this.publicJwk || existing?.publicJwk || null,
-          login_fail_count: count,
-          updated_at: new Date().toISOString()
-        })
-      }).catch(() => null);
+      if (!storeReadable) {
+        await fetch(
+          `${this.supabase.url}/rest/v1/ds_datoms_session?company_id=eq.${this.companyId}`,
+          {
+            method: "PATCH",
+            headers: this.sbHeaders({ Prefer: "return=minimal" }),
+            body: JSON.stringify({
+              login_fail_count: count,
+              updated_at: new Date().toISOString()
+            })
+          }
+        ).catch(() => null);
+      } else {
+        await fetch(`${this.supabase.url}/rest/v1/ds_datoms_session?on_conflict=company_id`, {
+          method: "POST",
+          headers,
+          body: JSON.stringify({
+            company_id: this.companyId,
+            email: this.sessionFingerprint(),
+            auth_token: this.authToken || existing?.authToken || "none",
+            private_key_jwk: this.privateKeyJwk || existing?.privateKeyJwk || {},
+            public_jwk: this.publicJwk || existing?.publicJwk || null,
+            login_fail_count: count,
+            updated_at: new Date().toISOString()
+          })
+        }).catch(() => null);
+      }
     }
 
     const rateLimited = isRateLimited(reason);
@@ -368,7 +406,12 @@ export class DatomsClient {
     const headers = this.sbHeaders({ Prefer: "return=representation" });
     if (!headers || !this.companyId) return true; // no durable lock available
     const untilIso = new Date(Date.now() + LOGIN_LOCK_SEC * 1000).toISOString();
-    const existing = await this.loadSessionFromSupabase({ allowPlaceholder: true });
+    let existing = null;
+    try {
+      existing = await this.loadSessionFromSupabase({ allowPlaceholder: true });
+    } catch {
+      return false;
+    }
     if (existing?.loginLockUntil && Date.parse(existing.loginLockUntil) > Date.now()) {
       return false;
     }
@@ -410,8 +453,15 @@ export class DatomsClient {
       limit: "1"
     });
     const res = await fetch(`${this.supabase.url}/rest/v1/ds_datoms_session?${qs}`, { headers });
-    if (!res.ok) return null;
-    const rows = await res.json().catch(() => []);
+    if (!res.ok) {
+      // A store outage is not a missing session. Returning null here would
+      // let allowLogin runs call /accounts/login and send another New Login email.
+      throw new Error(`Datoms session store read failed: ${res.status}`);
+    }
+    const rows = await res.json().catch(() => null);
+    if (!Array.isArray(rows)) {
+      throw new Error("Datoms session store read failed: invalid response");
+    }
     const row = rows?.[0];
     if (!row) return null;
     if (!allowPlaceholder && (
@@ -433,6 +483,32 @@ export class DatomsClient {
   }
 
   async loadPersistedSession() {
+    // Supabase is the durable source of truth. A Cloudflare KV copy can lag
+    // behind an OpsPulse login and must not win over a newer stored session.
+    if (this.supabase && this.companyId) {
+      try {
+        const sb = await this.loadSessionFromSupabase();
+        if (sb) {
+          if (this.kv) {
+            await this.kv.put(SESSION_KV_KEY, JSON.stringify(sb), { expirationTtl: SESSION_KV_TTL_SEC }).catch(() => null);
+          }
+          return sb;
+        }
+        return null;
+      } catch (error) {
+        const cached = globalThis.__datomsCache;
+        if (cached?.authToken && cached?.privateKeyJwk && cached?.email === this.sessionFingerprint()) {
+          return cached;
+        }
+        if (this.kv) {
+          const row = await this.kv.get(SESSION_KV_KEY, "json");
+          if (row?.authToken && row?.privateKeyJwk && (!row.email || row.email === this.sessionFingerprint())) {
+            return row;
+          }
+        }
+        throw error;
+      }
+    }
     const cached = globalThis.__datomsCache;
     if (cached?.authToken && cached?.privateKeyJwk && cached?.email === this.sessionFingerprint()) {
       return cached;
@@ -988,10 +1064,15 @@ export class DatomsClient {
     const memory = globalThis.__datomsCache;
     let kv = null;
     if (this.kv) kv = await this.kv.get(SESSION_KV_KEY, "json");
-    const sb = await this.loadSessionFromSupabase({ allowPlaceholder: true });
+    let sb = null;
+    try {
+      sb = await this.loadSessionFromSupabase({ allowPlaceholder: true });
+    } catch {
+      sb = null;
+    }
     const backoffUntil = await this.readBackoffUntil();
     const usable = !isPlaceholderToken(sb?.authToken) && sb?.privateKeyJwk;
-    const row = memory?.authToken ? memory : kv?.authToken ? kv : usable ? sb : null;
+    const row = usable ? sb : memory?.authToken ? memory : kv?.authToken ? kv : null;
     return {
       has_memory_session: Boolean(memory?.authToken),
       has_kv_session: Boolean(kv?.authToken),

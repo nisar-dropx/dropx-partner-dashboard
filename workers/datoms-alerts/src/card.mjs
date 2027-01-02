@@ -184,10 +184,9 @@ async function loadResvg() {
   } catch {
     /* Cloudflare cannot load the native .node binary. */
   }
-  const wasm = await import("@resvg/resvg-wasm");
-  const wasmMod = await import("@resvg/resvg-wasm/index_bg.wasm");
-  await wasm.initWasm(wasmMod.default);
-  return wasm.Resvg;
+  // Keep the Cloudflare wasm renderer out of the Next/Vercel module graph.
+  const { loadWasmResvg } = await import(/* webpackIgnore: true */ "./resvg-wasm.mjs");
+  return loadWasmResvg();
 }
 
 export async function renderAlertCardPng(alert) {

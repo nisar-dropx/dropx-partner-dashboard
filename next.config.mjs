@@ -13,13 +13,31 @@ const nextConfig = {
   // restoring and re-serialising the persistent webpack cache (425 MB for the
   // OpsPulse project) on top of the compile itself. Keep the compile cache in
   // memory only for production builds; `next dev` keeps its disk cache.
-  webpack: (config, { dev, isServer }) => {
+  webpack: (config, { dev, isServer, webpack }) => {
     if (config.cache && !dev) config.cache = Object.freeze({ type: "memory" });
     // @resvg/resvg-js ships a prebuilt native .node binary; webpack cannot parse it.
     // satori imports it transitively. Both are only used in Node.js Route Handlers,
     // so marking them external is safe and correct.
     if (isServer) {
-      config.externals = [...(config.externals ?? []), "@resvg/resvg-js", "satori"];
+      // Datoms cards import the Cloudflare wasm renderer as a fallback. That
+      // package is not a portal dependency; Vercel uses native resvg-js.
+      config.externals = [
+        ...(config.externals ?? []),
+        "@resvg/resvg-js",
+        "satori",
+        "@resvg/resvg-wasm",
+        /^@resvg\/resvg-wasm(\/|$)/
+      ];
+      if (typeof webpack?.IgnorePlugin === "function") {
+        config.plugins.push(
+          new webpack.IgnorePlugin({
+            resourceRegExp: /^@resvg\/resvg-wasm(\/|$)/
+          }),
+          new webpack.IgnorePlugin({
+            resourceRegExp: /resvg-wasm\.mjs$/
+          })
+        );
+      }
     }
     return config;
   },
