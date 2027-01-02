@@ -176,9 +176,23 @@ export function renderAlertCardSvg(alert) {
  * Satori turns text into paths, so Vercel does not need system fonts for Resvg.
  * Do not fall back to sharp: it also drops text and sends a blank divider card.
  */
+async function loadResvg() {
+  try {
+    const native = await import("@resvg/resvg-js");
+    if (native?.Resvg) return native.Resvg;
+    if (native?.default?.Resvg) return native.default.Resvg;
+  } catch {
+    /* Cloudflare cannot load the native .node binary. */
+  }
+  const wasm = await import("@resvg/resvg-wasm");
+  const wasmMod = await import("@resvg/resvg-wasm/index_bg.wasm");
+  await wasm.initWasm(wasmMod.default);
+  return wasm.Resvg;
+}
+
 export async function renderAlertCardPng(alert) {
   const { default: satori } = await import("satori");
-  const { Resvg } = await import("@resvg/resvg-js");
+  const Resvg = await loadResvg();
   const fonts = loadSatoriFonts();
   const { title, when, site, asset, roomType, alertLines } = cardFields(alert);
 

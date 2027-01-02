@@ -5,6 +5,7 @@ import { runPortalDatomsKeepAlive } from "@/lib/ops-pulse/datoms-alerts";
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 export const maxDuration = 30;
+export const preferredRegion = "bom1";
 
 /**
  * Keep the Datoms auth session warm every few minutes.

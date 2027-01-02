@@ -31,7 +31,7 @@ const BROWSER_HEADERS = {
   "sec-fetch-mode": "cors",
   "sec-fetch-site": "same-origin",
   "user-agent":
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36",
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36",
   "x-requested-with": "XMLHttpRequest"
 };
 
@@ -51,15 +51,29 @@ function isRateLimited(error) {
   return /\b429\b|too\s*many\s*requests|rate\s*limit|TOO_MANY|24\s*-?\s*hour|login\s*restriction/i.test(msg);
 }
 
+function isRangeTooShort(error) {
+  const msg = String(error?.message ?? error ?? "");
+  return /\b400\b/.test(msg) && /ALERTS_RANGE_TOO_SHORT|range.?too.?short/i.test(msg);
+}
+
 function isAuthFailure(error) {
   const msg = String(error?.message ?? error ?? "");
-  return /\b401\b|\b403\b|unauthorized|auth[_ ]?token|session\s*(expired|invalid)|LOGIN_/i.test(msg)
-    && !isRateLimited(error);
+  if (isRateLimited(error) || isRangeTooShort(error) || /\b400\b/.test(msg)) return false;
+  return /\b401\b|\b403\b|unauthorized|auth[_ ]?token|session\s*(expired|invalid)|LOGIN_/i.test(msg);
 }
 
 function isPlaceholderToken(token) {
   const value = String(token ?? "");
   return !value || value === "backoff" || value === "none";
+}
+
+/** Unbound sessions keep a marker JWK so durable storage can omit a DPoP private key. */
+export function isUnboundKey(jwk) {
+  return Boolean(jwk && typeof jwk === "object" && jwk.unbound === true);
+}
+
+function hasUsablePrivateKey(jwk) {
+  return Boolean(jwk && typeof jwk === "object" && jwk.d && jwk.x && jwk.y);
 }
 
 /** Datoms events API expects unix seconds (HAR), not ISO timestamps. */
@@ -99,11 +113,26 @@ async function jsonFetch(url, { method = "GET", headers = {}, body } = {}) {
   return data;
 }
 
-async function mintDpop(privateKey, method, url) {
+/** DPoP proofs carry the public JWK only. Cloudflare imports keys as non-extractable. */
+export function publicJwkForDpop(jwk) {
+  if (!jwk || typeof jwk !== "object" || !jwk.kty || !jwk.crv || !jwk.x || !jwk.y) {
+    throw new Error("Datoms DPoP public JWK missing");
+  }
+  return {
+    crv: jwk.crv,
+    ext: true,
+    key_ops: [],
+    kty: jwk.kty,
+    x: jwk.x,
+    y: jwk.y
+  };
+}
+
+async function mintDpop(privateKey, method, url, publicJwk) {
   const u = new URL(url);
   const htu = `${u.origin}${u.pathname}`;
   return new SignJWT({ htm: method.toUpperCase(), htu })
-    .setProtectedHeader({ typ: "dpop+jwt", alg: "ES256", jwk: await exportJWK(privateKey) })
+    .setProtectedHeader({ typ: "dpop+jwt", alg: "ES256", jwk: publicJwkForDpop(publicJwk) })
     .setIssuedAt()
     .setJti(crypto.randomUUID())
     .sign(privateKey);
@@ -140,6 +169,7 @@ export class DatomsClient {
     this.privateKey = null;
     this.publicJwk = null;
     this.privateKeyJwk = null;
+    this.sessionBound = false;
     this._loginInflight = null;
   }
 
@@ -179,6 +209,8 @@ export class DatomsClient {
   }
 
   async writeLoginBackoff(reason, seconds = LOGIN_BACKOFF_SEC) {
+    const existingUntil = await this.readBackoffUntil();
+    if (existingUntil > Date.now()) return existingUntil;
     const untilMs = Date.now() + seconds * 1000;
     const reasonText = String(reason ?? "").slice(0, 200);
     if (this.kv) {
@@ -259,7 +291,7 @@ export class DatomsClient {
   async recordAuthFailure(reason) {
     const existing = await this.loadSessionFromSupabase({ allowPlaceholder: true });
     const prev = await this.readAuthFailCount();
-    const count = Math.min((prev.count || 0) + 1, MAX_AUTH_FAILURES + 5);
+    const count = Math.min((prev.count || 0) + 1, MAX_AUTH_FAILURES);
     const headers = this.sbHeaders({ Prefer: "resolution=merge-duplicates,return=minimal" });
     if (headers && this.companyId) {
       await fetch(`${this.supabase.url}/rest/v1/ds_datoms_session?on_conflict=company_id`, {
@@ -382,7 +414,10 @@ export class DatomsClient {
     const rows = await res.json().catch(() => []);
     const row = rows?.[0];
     if (!row) return null;
-    if (!allowPlaceholder && (isPlaceholderToken(row.auth_token) || !row.private_key_jwk || Object.keys(row.private_key_jwk || {}).length === 0)) {
+    if (!allowPlaceholder && (
+      isPlaceholderToken(row.auth_token)
+      || (!hasUsablePrivateKey(row.private_key_jwk) && !isUnboundKey(row.private_key_jwk))
+    )) {
       return null;
     }
     if (row.email && String(row.email).toLowerCase() !== this.sessionFingerprint()) return null;
@@ -417,13 +452,22 @@ export class DatomsClient {
     }
     this.authToken = row.authToken;
     this.privateKeyJwk = row.privateKeyJwk;
-    this.publicJwk = row.publicJwk ?? null;
-    this.privateKey = await importJWK(row.privateKeyJwk, "ES256");
+    if (isUnboundKey(row.privateKeyJwk) || !hasUsablePrivateKey(row.privateKeyJwk)) {
+      this.privateKey = null;
+      this.publicJwk = null;
+      this.privateKeyJwk = { unbound: true };
+      this.sessionBound = false;
+    } else {
+      this.publicJwk = row.publicJwk?.x ? row.publicJwk : publicJwkForDpop(row.privateKeyJwk);
+      this.privateKey = await importJWK(row.privateKeyJwk, "ES256", { extractable: true });
+      this.sessionBound = true;
+    }
     globalThis.__datomsCache = {
       email: this.sessionFingerprint(),
       authToken: this.authToken,
       privateKeyJwk: this.privateKeyJwk,
       publicJwk: this.publicJwk,
+      sessionBound: this.sessionBound,
       savedAt: row.savedAt ?? null
     };
   }
@@ -452,11 +496,7 @@ export class DatomsClient {
         auth_token: row.authToken,
         private_key_jwk: row.privateKeyJwk,
         public_jwk: row.publicJwk,
-        login_backoff_until: null,
-        login_backoff_reason: null,
         login_lock_until: null,
-        login_fail_count: 0,
-        ops_alerted_at: null,
         saved_at: savedAt,
         updated_at: savedAt
       })
@@ -475,6 +515,7 @@ export class DatomsClient {
     this.privateKey = null;
     this.publicJwk = null;
     this.privateKeyJwk = null;
+    this.sessionBound = false;
     globalThis.__datomsCache = null;
     if (this.kv) {
       try {
@@ -546,21 +587,6 @@ export class DatomsClient {
         target: "https://app.datoms.io/"
       };
 
-      let login;
-      try {
-        login = await jsonFetch(`${API_BASE}/accounts/login`, {
-          method: "POST",
-          body: loginBody
-        });
-      } catch (error) {
-        const failure = await this.recordAuthFailure(error?.message || error);
-        error.datomsFailure = failure;
-        throw error;
-      }
-
-      this.authToken = pickToken(login);
-      if (!this.authToken) throw new Error("Datoms login returned no auth token");
-
       const { privateKey, publicKey } = await generateKeyPair("ES256", { extractable: true });
       this.privateKey = privateKey;
       const rawPublic = await exportJWK(publicKey);
@@ -574,35 +600,72 @@ export class DatomsClient {
       };
       this.privateKeyJwk = await exportJWK(privateKey);
 
+      const loginUrl = `${API_BASE}/accounts/login`;
+      let login;
+      try {
+        // Match the Datoms web login: always attach a DPoP proof when a key exists.
+        const loginDpop = await mintDpop(privateKey, "POST", loginUrl, this.publicJwk);
+        login = await jsonFetch(loginUrl, {
+          method: "POST",
+          headers: { dpop: loginDpop },
+          body: loginBody
+        });
+      } catch (error) {
+        const failure = await this.recordAuthFailure(error?.message || error);
+        error.datomsFailure = failure;
+        throw error;
+      }
+
+      this.authToken = pickToken(login);
+      if (!this.authToken) throw new Error("Datoms login returned no auth token");
+
+      const cookie = `PHPSESSID=${this.authToken}`;
       const challengeUrl = `${API_BASE}/accounts/bind/challenge`;
-      const challengeDpop = await mintDpop(privateKey, "GET", challengeUrl);
-      const challenge = await jsonFetch(challengeUrl, {
-        headers: { auth_token: this.authToken, dpop: challengeDpop }
-      });
-      const bindNonce =
-        challenge?.bindNonce
-        ?? challenge?.bind_nonce
-        ?? challenge?.nonce
-        ?? challenge?.data?.bindNonce;
-      if (!bindNonce) throw new Error("Datoms bind challenge returned no bindNonce");
+      const challengeDpop = await mintDpop(privateKey, "GET", challengeUrl, this.publicJwk);
+      let alreadyBound = false;
+      let challenge = null;
+      try {
+        challenge = await jsonFetch(challengeUrl, {
+          headers: { auth_token: this.authToken, dpop: challengeDpop, cookie }
+        });
+      } catch (error) {
+        if (!/ALREADY_BOUND/i.test(String(error?.message ?? error))) throw error;
+        alreadyBound = true;
+      }
+      if (!alreadyBound) {
+        const bindNonce =
+          challenge?.bindNonce
+          ?? challenge?.bind_nonce
+          ?? challenge?.nonce
+          ?? challenge?.data?.bindNonce;
+        if (!bindNonce) throw new Error("Datoms bind challenge returned no bindNonce");
 
-      const bindUrl = `${API_BASE}/accounts/bind`;
-      const bindDpop = await mintDpop(privateKey, "POST", bindUrl);
-      await jsonFetch(bindUrl, {
-        method: "POST",
-        headers: { auth_token: this.authToken, dpop: bindDpop },
-        body: { jwk: this.publicJwk, bindNonce }
-      });
+        const bindUrl = `${API_BASE}/accounts/bind`;
+        const bindDpop = await mintDpop(privateKey, "POST", bindUrl, this.publicJwk);
+        try {
+          await jsonFetch(bindUrl, {
+            method: "POST",
+            headers: { auth_token: this.authToken, dpop: bindDpop, cookie },
+            body: { jwk: this.publicJwk, bindNonce }
+          });
+        } catch (error) {
+          if (!/ALREADY_BOUND/i.test(String(error?.message ?? error))) throw error;
+        }
+      }
+      this.sessionBound = true;
 
-      await this.clearLoginBackoff();
       await this.persistSession();
     } finally {
       await this.releaseLoginLock();
     }
   }
 
+  hasLiveSession() {
+    return Boolean(this.authToken && (this.privateKey || isUnboundKey(this.privateKeyJwk)));
+  }
+
   async ensureSession({ forceLogin = false } = {}) {
-    if (!forceLogin && this.authToken && this.privateKey) return;
+    if (!forceLogin && this.hasLiveSession()) return;
 
     if (!forceLogin) {
       const row = await this.loadPersistedSession();
@@ -618,7 +681,7 @@ export class DatomsClient {
 
     if (this._loginInflight) {
       await this._loginInflight;
-      if (this.authToken && this.privateKey) return;
+      if (this.hasLiveSession()) return;
     }
     this._loginInflight = this.loginAndBind().finally(() => {
       this._loginInflight = null;
@@ -628,7 +691,7 @@ export class DatomsClient {
 
   async authedFetch(path, { method = "GET", query = {}, body } = {}) {
     await this.ensureSession();
-    const run = async () => {
+    const run = async (withDpop) => {
       // Most IoT routes live under API_BASE; gravity table-data is under /web-api/v1 (HAR).
       const base = String(path).startsWith("/web-api/")
         ? "https://app.datoms.io"
@@ -637,51 +700,57 @@ export class DatomsClient {
       for (const [k, v] of Object.entries(query)) {
         if (v != null && v !== "") u.searchParams.set(k, String(v));
       }
-      const dpop = await mintDpop(this.privateKey, method, u.toString());
+      const headers = {
+        auth_token: this.authToken,
+        cookie: `PHPSESSID=${this.authToken}`
+      };
+      if (withDpop && this.privateKey && this.publicJwk) {
+        headers.dpop = await mintDpop(this.privateKey, method, u.toString(), this.publicJwk);
+      }
       return jsonFetch(u.toString(), {
         method,
-        headers: { auth_token: this.authToken, dpop },
+        headers,
         body
       });
     };
 
     try {
-      return await run();
+      return await run(this.sessionBound);
     } catch (error) {
       if (!isAuthFailure(error)) throw error;
 
-      // Stale local copy — reload durable session once. Do NOT delete Supabase yet.
+      // Stale local copy — reload the durable session once. Never mint a new login here.
       await this.clearLocalSession();
       const fresh = await this.loadPersistedSession();
       if (fresh) {
         await this.applySession(fresh);
         try {
-          return await run();
+          return await run(this.sessionBound);
         } catch (retryError) {
           if (!isAuthFailure(retryError)) throw retryError;
         }
       }
 
-      // Confirmed dead session — only then login (if allowed / not backed off).
-      if (!this.allowLogin || (await this.readBackoffUntil()) > Date.now()) {
-        throw new Error(
-          "Datoms session rejected and login is blocked (disabled or rate-limit backoff). Wait for lockout to clear."
-        );
-      }
-      await this.clearSession();
-      await this.ensureSession({ forceLogin: true });
-      return run();
+      throw new Error(
+        "Datoms session rejected. Reuse the stored session or wait for the login lock; this request will not sign in again."
+      );
     }
   }
 
   async fetchEvents({ generatedAfter, generatedBefore } = {}) {
     const path = `/customers/${this.customerId}/applications/${this.applicationId}/events`;
+    const beforeSec = Number(toUnixSeconds(generatedBefore) || Math.floor(Date.now() / 1000));
+    let afterSec = Number(toUnixSeconds(generatedAfter) || beforeSec - 90 * 60);
+    // Datoms rejects all-asset alert reads shorter than 60 minutes.
+    if (!Number.isFinite(afterSec) || beforeSec - afterSec < 61 * 60) {
+      afterSec = beforeSec - 90 * 60;
+    }
     const data = await this.authedFetch(path, {
       query: {
         get_details: "true",
         // HAR captures send unix seconds — ISO strings return an empty list.
-        generated_after: toUnixSeconds(generatedAfter),
-        generated_before: toUnixSeconds(generatedBefore)
+        generated_after: String(afterSec),
+        generated_before: String(beforeSec)
       }
     });
     const list =
@@ -872,9 +941,9 @@ export class DatomsClient {
       }
       await this.applySession(row);
       const now = Date.now();
-      // Tiny window — proves the token+DPoP still work and refreshes idle timers on Datoms.
+      // Datoms rejects all-asset reads shorter than 60 minutes.
       await this.fetchEvents({
-        generatedAfter: new Date(now - 2 * 60 * 1000).toISOString(),
+        generatedAfter: new Date(now - 90 * 60 * 1000).toISOString(),
         generatedBefore: new Date(now).toISOString()
       });
       return {
@@ -899,6 +968,7 @@ export class DatomsClient {
     if (globalThis.__datomsCache) {
       globalThis.__datomsCache.lastKeepAliveAt = at;
     }
+    await this.clearLoginBackoff();
     const headers = this.sbHeaders({ Prefer: "return=minimal" });
     if (!headers || !this.companyId) return;
     await fetch(
@@ -908,8 +978,6 @@ export class DatomsClient {
         headers,
         body: JSON.stringify({
           last_keepalive_at: at,
-          login_fail_count: 0,
-          ops_alerted_at: null,
           updated_at: at
         })
       }
@@ -950,6 +1018,8 @@ export const datomsAuthInternals = {
   DATOMS_OPS_ALERT_JID,
   isRateLimited,
   isAuthFailure,
+  isRangeTooShort,
   isPlaceholderToken,
+  isUnboundKey,
   pickToken
 };

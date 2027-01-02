@@ -14,12 +14,13 @@ Auth token + DPoP keypair are stored in:
 
 As long as Datoms accepts the stored token, polls do **not** call `/accounts/login`.
 
-**Keep-alive:** OpsPulse cron `/api/cron/datoms-session` every **5 minutes** pings Datoms with the stored token (tiny events window) and records `last_keepalive_at`. That prevents idle expiry without logging in again. Alert polling remains every 10 minutes.
+**Keep-alive:** OpsPulse cron `/api/cron/datoms-session` every **5 minutes** pings Datoms with the stored token over a 90-minute events window (Datoms rejects all-asset reads shorter than 60 minutes) and records `last_keepalive_at`. That prevents idle expiry without logging in again. Alert polling remains every 5 minutes.
 
 Rate-limit / account-lock protections:
 
 - Prefer **stored session + keep-alive**; login only when no durable session exists
-- After **3 consecutive auth failures** (or any rate-limit response): stop login, arm **25h backoff**, and WhatsApp ops at `919645881397`
+- A 401 on a stored session never calls `/accounts/login` and never deletes that session
+- After **3 consecutive auth failures** (or any rate-limit response): stop login, arm **25h backoff**, and WhatsApp ops at `919645881397`. Later failures do not slide that window forward
 - **Distributed login lock** (`login_lock_until`) so parallel cron ticks cannot stampede login
 - UI “Refresh from Datoms” is **session-only** (never logs in)
 - Optional kill switch: `DATOMS_ALLOW_LOGIN=0` on OpsPulse

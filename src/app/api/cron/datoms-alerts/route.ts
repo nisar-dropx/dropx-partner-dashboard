@@ -5,10 +5,12 @@ import { runPortalDatomsPoll } from "@/lib/ops-pulse/datoms-alerts";
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 export const maxDuration = 60;
+export const preferredRegion = "bom1";
 
 /**
  * Datoms L2/L3 poll on OpsPulse (Vercel bom1 / India).
  * May login only when no durable Supabase session exists and login backoff is clear.
+ * A rejected stored session never triggers another /accounts/login.
  */
 export async function GET(request: Request) {
   const secret = process.env.CRON_SECRET?.trim();
@@ -21,7 +23,7 @@ export async function GET(request: Request) {
 
   try {
     const dryRun = new URL(request.url).searchParams.get("dry_run") === "1";
-    // Cron may refresh a dead session once; 25h backoff + login lock prevent storms.
+    // Login only when Supabase has no durable session. 401s reuse/fail; they do not sign in again.
     const result = await runPortalDatomsPoll({ dryRun, allowLogin: true });
     return NextResponse.json({ ok: true, egress: "vercel-opspulse", ...result });
   } catch (error) {

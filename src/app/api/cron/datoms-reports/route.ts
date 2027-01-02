@@ -5,6 +5,7 @@ import { runPortalDatomsReportsSnapshot } from "@/lib/ops-pulse/datoms-alerts";
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 export const maxDuration = 60;
+export const preferredRegion = "bom1";
 
 /** Gravity reports cache — session reuse only (no login). */
 export async function GET(request: Request) {

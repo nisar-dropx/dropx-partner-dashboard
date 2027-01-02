@@ -9,8 +9,10 @@
     "deploy": "wrangler deploy"
   },
   "dependencies": {
+    "@resvg/resvg-wasm": "^2.6.2",
     "jose": "^5.9.6",
-    "pngjs": "^7.0.0"
+    "pngjs": "^7.0.0",
+    "satori": "^0.67.3"
   },
   "devDependencies": {
     "wrangler": "^3.93.0"

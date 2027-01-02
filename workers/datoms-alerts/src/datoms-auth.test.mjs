@@ -1,10 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { datomsAuthInternals, toUnixSeconds } from "./datoms.mjs";
+import { datomsAuthInternals, isUnboundKey, publicJwkForDpop, toUnixSeconds } from "./datoms.mjs";
 
 const {
   isRateLimited,
   isAuthFailure,
+  isRangeTooShort,
   isPlaceholderToken,
   pickToken,
   LOGIN_BACKOFF_SEC,
@@ -24,6 +25,13 @@ test("isAuthFailure ignores rate limits", () => {
   assert.equal(isAuthFailure(new Error("429 too many requests")), false);
 });
 
+test("short Datoms alert windows are not auth failures", () => {
+  const err = new Error("Datoms GET …/events: 400 ALERTS_RANGE_TOO_SHORT");
+  assert.equal(isRangeTooShort(err), true);
+  assert.equal(isAuthFailure(err), false);
+  assert.equal(isAuthFailure(new Error("Datoms GET …/events: 400 bad request")), false);
+});
+
 test("pickToken reads nested auth_token", () => {
   assert.equal(pickToken({ data: { auth_token: "abc" } }), "abc");
   assert.equal(pickToken({ session_id: "sid" }), "sid");
@@ -38,6 +46,31 @@ test("login backoff matches Datoms 24h lock (+buffer)", () => {
 test("ops alert JID and fail threshold are fixed", () => {
   assert.equal(MAX_AUTH_FAILURES, 3);
   assert.equal(DATOMS_OPS_ALERT_JID, "919645881397@s.whatsapp.net");
+});
+
+test("DPoP header uses the public JWK and drops the private d value", () => {
+  const pub = publicJwkForDpop({
+    kty: "EC",
+    crv: "P-256",
+    x: "x-value",
+    y: "y-value",
+    d: "private-d",
+    key_ops: ["sign"]
+  });
+  assert.deepEqual(pub, {
+    crv: "P-256",
+    ext: true,
+    key_ops: [],
+    kty: "EC",
+    x: "x-value",
+    y: "y-value"
+  });
+});
+
+test("unbound session marker is distinct from a DPoP private JWK", () => {
+  assert.equal(isUnboundKey({ unbound: true }), true);
+  assert.equal(isUnboundKey({ kty: "EC", d: "secret" }), false);
+  assert.equal(datomsAuthInternals.isUnboundKey({ unbound: true }), true);
 });
 
 test("toUnixSeconds matches Datoms HAR event query shape", () => {

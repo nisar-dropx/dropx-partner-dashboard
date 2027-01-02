@@ -17,3 +17,16 @@ COMPANY_ID = "43866344-b550-4e8a-9a2d-9d23f3d8a997"
 [[kv_namespaces]]
 binding = "ALERT_DEDUPE"
 id = "becf2d9f9e7e46acaa875f6c9aa8f99f"
+
+[alias]
+"@resvg/resvg-js" = "./src/resvg-js-stub.mjs"
+
+[[rules]]
+type = "CompiledWasm"
+globs = ["**/*.wasm"]
+fallthrough = true
+
+[[rules]]
+type = "Data"
+globs = ["**/*.ttf"]
+fallthrough = true

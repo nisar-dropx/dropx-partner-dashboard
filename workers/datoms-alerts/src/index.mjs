@@ -13,8 +13,8 @@ import {
   recordDsMessageSendRest
 } from "../../ds-message-policy-rest.mjs";
 
-/** Overlap the every-5-minute cron generously so slow/delayed Datoms events are never missed. */
-const POLL_WINDOW_MS = 30 * 60 * 1000;
+/** Datoms rejects all-asset alert reads shorter than 60 minutes. */
+const POLL_WINDOW_MS = 90 * 60 * 1000;
 /** After an outage, catch up once (capped) so historical L1–L3 are not lost forever. */
 const CATCHUP_WINDOW_MS = 6 * 60 * 60 * 1000;
 
@@ -42,7 +42,7 @@ export function makeDatomsClient(env, { allowLogin } = {}) {
     customerId: env.DATOMS_CUSTOMER_ID || "17428",
     applicationId: env.DATOMS_APPLICATION_ID || "16",
     companyId: env.COMPANY_ID || "43866344-b550-4e8a-9a2d-9d23f3d8a997",
-    allowLogin: allowLogin === false ? false : envAllow,
+    allowLogin: allowLogin === true && envAllow,
     kv: env.ALERT_DEDUPE ?? null,
     supabase: supabaseUrl && supabaseKey ? { url: supabaseUrl, serviceKey: supabaseKey } : null
   });
@@ -435,8 +435,10 @@ async function sendOpsAuthAlert(env, { reason, failCount }) {
 }
 
 function isAuthRelatedFailure(message) {
+  const text = String(message ?? "");
+  if (/\b400\b/.test(text) || /ALERTS_RANGE_TOO_SHORT|range.?too.?short/i.test(text)) return false;
   return /login|auth|session|unauthorized|401|403|429|rate\s*limit|too\s*many|backoff|no_stored_session|DATOMS_EMAIL|password/i
-    .test(String(message ?? ""));
+    .test(text);
 }
 
 async function handleAuthFailure(env, client, error) {
@@ -1022,7 +1024,7 @@ export default {
 
   async scheduled(_event, env, ctx) {
     ctx.waitUntil(
-      runPoll(env).catch((error) => {
+      runPoll(env, { allowLogin: false }).catch((error) => {
         console.error("[datoms-alerts] scheduled poll failed:", error?.message || error);
       })
     );

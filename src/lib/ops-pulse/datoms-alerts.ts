@@ -213,7 +213,9 @@ async function portalDatomsEnv() {
 
 /**
  * Run the Datoms poll on OpsPulse (India egress).
- * Manual UI calls use allowLogin:false so they never burn /accounts/login.
+ * Login is allowed only when no durable session exists. Manual UI calls use
+ * allowLogin:false so they never burn /accounts/login. A rejected stored
+ * session fails the poll instead of signing in again.
  */
 export async function runPortalDatomsPoll(options?: {
   dryRun?: boolean;
