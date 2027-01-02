@@ -1,5 +1,6 @@
 "use client";
 
+import { byExpenseDay, mileageLabel, proofKind } from "@/lib/expense-day";
 import type { ConnectApprovalSection } from "@/lib/connect-approval-links";
 import type { PayAdvanceApproval } from "@/lib/connect-pay-advance-approval";
 import { ConnectPayAdvanceReview } from "./connect-pay-advance-review";
@@ -48,7 +49,7 @@ type ExpenseItem = {
   hr_expense_categories?: { name: string } | Array<{ name: string }> | null;
 };
 
-type Attachment = { id: string; item_id?: string | null; file_name: string; document_kind?: "receipt" | "supporting_approval" | null; url?: string | null };
+type Attachment = { content_type?: string | null; id: string; item_id?: string | null; file_name: string; document_kind?: "receipt" | "supporting_approval" | null; url?: string | null };
 
 type ReimbursementApproval = {
   id: string;
@@ -335,13 +336,18 @@ function statusLabel(status: string) {
   return status.replaceAll("_", " ").replace(/\b\w/g, (letter) => letter.toUpperCase());
 }
 function expenseDocumentLabel(attachment: Attachment) {
-  return attachment.document_kind === "supporting_approval" ? "Special approval proof" : "Receipt pack";
+  if (attachment.document_kind === "supporting_approval") return "Special approval proof";
+  if (!attachment.item_id) return attachment.file_name === "receipts.pdf" ? "Receipt pack · whole claim" : "Trip receipt";
+  const proof = proofKind(attachment.file_name);
+  return proof === "opening" ? "Opening photo" : proof === "closing" ? "Closing photo" : "Bill";
 }
 function expenseCategoryName(item: ExpenseItem) {
   return first(item.hr_expense_categories)?.name ?? "Expense";
 }
 function expenseLineDetail(item: ExpenseItem) {
+  if (item.finance_policy_snapshot?.mileage) return item.description || "Business travel";
   const parts = [item.merchant, item.description].map((value) => String(value ?? "").trim()).filter(Boolean);
+  if (parts.length === 2 && parts[0].toLowerCase() === parts[1].toLowerCase()) parts.pop();
   if (Number(item.quantity) > 1) parts.push(`Qty ${item.quantity}`);
   return parts.join(" · ") || "—";
 }
@@ -381,62 +387,53 @@ function ExpenseClaimSummary({
     </dl>
   );
 }
-function ExpenseClaimLines({ items, showPayable = true }: { items: ExpenseItem[]; showPayable?: boolean }) {
-  if (!items.length) return <p className="dx-approval-inline-note">No expense lines were attached to this claim.</p>;
-  return (
-    <table className="dx-approval-history-table" aria-label="Expense claim lines">
-      <thead>
-        <tr>
-          <th>Date</th>
-          <th>Category</th>
-          <th>Details</th>
-          <th>Claimed</th>
-          {showPayable ? <th>Payable</th> : null}
-        </tr>
-      </thead>
-      <tbody>
-        {items.map((item) => (
-          <tr key={item.id}>
-            <td>{displayDate(item.expense_date)}</td>
-            <td>{expenseCategoryName(item)}</td>
-            <td>
-              {expenseLineDetail(item)}
-              {item.finance_policy_snapshot ? <small>{expensePolicyMessage(item.finance_policy_snapshot)}</small> : null}
-              {item.reviewer_note ? <small>{item.reviewer_note}</small> : null}
-            </td>
-            <td>{money(item.amount)}</td>
-            {showPayable ? <td>{money(expensePayable(item))}</td> : null}
-          </tr>
-        ))}
-      </tbody>
-    </table>
-  );
-}
-function ExpenseClaimAttachments({
-  attachments,
-  title
-}: {
-  attachments?: Attachment[];
-  title: string;
-}) {
-  const files = (attachments ?? []).filter((attachment) => attachment.url);
+function ExpenseFiles({ files, title }: { files: Attachment[]; title: string }) {
   if (!files.length) return null;
-  return (
-    <dl className="dx-approval-facts">
-      {files.map((attachment) => (
-        <div key={attachment.id}>
-          <dt>{expenseDocumentLabel(attachment)}</dt>
-          <dd>
-            <ConnectAttachmentViewer
-              files={[{ label: expenseDocumentLabel(attachment), url: attachment.url as string, fileName: attachment.file_name }]}
-              title={`${title} · ${expenseDocumentLabel(attachment)}`}
-              trigger={<><FileText />{attachment.file_name}</>}
-            />
-          </dd>
-        </div>
-      ))}
-    </dl>
-  );
+  return <div className="dx-proof-list">{files.map((file,index) => {
+    const label = expenseDocumentLabel(file) + (files.length > 1 && proofKind(file.file_name) === "bill" ? " " + (index+1) : "");
+    return file.url ? <ConnectAttachmentViewer key={file.id}
+      files={[{label,url:file.url,fileName:file.file_name,mimeType:file.content_type || (file.file_name.toLowerCase().endsWith(".pdf") ? "application/pdf" : undefined)}]}
+      title={title + " · " + label} trigger={<><FileText/>{label}</>}/>
+      : <small key={file.id}>{label} unavailable. Refresh to retry.</small>;
+  })}</div>;
+}
+
+function ExpenseClaimLines({ items, attachments = [] }: { items: ExpenseItem[]; attachments?: Attachment[] }) {
+  const general = attachments.filter(a => !a.item_id || !items.some(i=>i.id===a.item_id));
+  const totals = new Map<string,number>();
+  for (const line of items) {
+    const category = expenseCategoryName(line);
+    totals.set(category,(totals.get(category)||0)+Math.round(Number(line.amount)*100));
+  }
+  const days = byExpenseDay(items);
+  return <section className="dx-day-report" aria-label="Expense claim lines">
+    <div className="dx-day-totals">
+      <strong>{days.length} expense {days.length === 1 ? "day" : "days"}</strong>
+      {Array.from(totals,([name,paise]) => <span key={name}>{name} <b>{money(paise/100)}</b></span>)}
+    </div>
+    {days.map(day => <section key={day.date} className="dx-claim-day">
+      <header><strong>{displayDate(day.date)}</strong><span>Day total <b>{money(day.paise/100)}</b></span></header>
+      {day.lines.map(item => {
+        const quote = item.finance_policy_snapshot;
+        const files = attachments.filter(file=>file.item_id === item.id);
+        const name = expenseCategoryName(item);
+        const amount = expensePayable(item);
+        return <div className="dx-claim-entry" key={item.id}>
+          <div>
+            <b>{name}</b> · {expenseLineDetail(item)}
+            {quote?.mileage && <strong className="dx-mileage-detail">{mileageLabel(quote.mileage)}</strong>}
+            {quote && (quote.limit_amount != null || quote.finance_adjustment || quote.expense_allowed === false) && <small>{expensePolicyMessage(quote)}</small>}
+            {item.reviewer_note && <small>{item.reviewer_note}</small>}
+            <ExpenseFiles files={files} title={displayDate(day.date) + " · " + name}/>
+            {!files.length && !quote?.mileage && <small>{general.some(a=>a.document_kind !== "supporting_approval") ? "No linked bill. Check the trip documents below." : "No bill attached."}</small>}
+          </div>
+          <div><b>{money(item.amount)}</b>{amount !== Number(item.amount) && <small>Payable {money(amount)}</small>}</div>
+        </div>;
+      })}
+    </section>)}
+    {items.some(i=>i.finance_policy_snapshot && i.finance_policy_snapshot.limit_amount == null) && <small>Some entries have no designation limit. The usual approval policy applies.</small>}
+    {general.length > 0 && <div><b>Trip documents</b><ExpenseFiles files={general} title="Trip documents"/></div>}
+  </section>;
 }
 function expensePolicyState(quote?: ExpensePolicyQuote | null) {
   if (quote?.finance_adjustment) return { label: "Adjusted by Finance", tone: "warning" };
@@ -2200,7 +2197,7 @@ export function ConnectApprovalInbox({ account, active = true, initialSection }:
             const cappedCount = items.filter((item) => item.finance_policy_snapshot?.excess_action === "cap" && Number(item.finance_policy_snapshot.excess_amount) > 0).length;
             const exceptionCount = items.filter((item) => item.finance_policy_snapshot?.excess_action === "special_approval" && Number(item.finance_policy_snapshot.excess_amount) > 0).length;
             return (
-              <ApprovalModal onClose={closeModal} title={approval.claim.requesterName} wide={financeReview}>
+              <ApprovalModal onClose={closeModal} title={approval.claim.requesterName} wide>
                 <ApprovalHead
                   badge={<span className="dx-approval-badge">{money(approval.claim.total_claimed)}</span>}
                   eyebrow={`${approval.claim.claim_no} · Claim · ${approval.step_name}`}
@@ -2216,6 +2213,7 @@ export function ConnectApprovalInbox({ account, active = true, initialSection }:
                   tripTo={approval.claim.trip_to}
                   visitStations={approval.claim.visitStations}
                 />
+                <ExpenseClaimLines items={items} attachments={approval.claim.attachments} />
                 {financeReview ? <section className="dx-finance-review">
                   <header>
                     <span><small>Claimed</small><strong>{money(approval.claim.total_claimed)}</strong></span>
@@ -2250,8 +2248,7 @@ export function ConnectApprovalInbox({ account, active = true, initialSection }:
                     })}
                   </div>
                   <p>Finance must verify the receipt, expense head, business-policy limit, eligible payable amount, and exception status before deciding. Use Edit to set a line's payable amount after checking a special approval; the amount sent to Payments is the payable total shown above.</p>
-                </section> : <ExpenseClaimLines items={items} />}
-                <ExpenseClaimAttachments attachments={approval.claim.attachments} title={approval.claim.requesterName} />
+                </section> : null}
                 <ApprovalJourneyCell journey={approval.journey} submittedAt={approval.claim.submitted_at} submittedBy={approval.claim.requesterName} currentStep={approval.step_name} />
                 <PreviousReturnCell previousReturn={approval.previousReturn} />
                 <ApprovalNote id={approval.claim.id} notes={notes} onChange={(value) => setNote(approval.claim.id, value)} placeholder={financeReview && exceptionCount ? "Required: record the policy-exception decision" : approval.step_name.includes("Policy excess") ? "Required: reason for approving this excess" : "Required when returning or rejecting"} />
@@ -2286,8 +2283,7 @@ export function ConnectApprovalInbox({ account, active = true, initialSection }:
                 tripTo={claim.trip_to}
                 visitStations={claim.visitStations}
               />
-              <ExpenseClaimLines items={claim.items} />
-              <ExpenseClaimAttachments attachments={claim.attachments} title={claim.requesterName} />
+              <ExpenseClaimLines items={claim.items} attachments={claim.attachments} />
               <section className="dx-oversight-route">
                 <h3>Approval route</h3>
                 {claim.steps.map((step) => <div key={step.id}><i className={`status-${step.status}`}>{step.status === "approved" ? <Check /> : <Clock3 />}</i><span><strong>{step.approver_name} · {step.step_name}</strong><small>{statusLabel(step.status)}{step.decided_at ? ` · ${dateTime(step.decided_at)}` : ""}{step.decision_note ? ` · ${step.decision_note}` : ""}</small></span></div>)}
@@ -2458,10 +2454,7 @@ function ReimbursementApprovalHistory({ account }: { account: AppAccount }) {
               <div><dt>Claim status now</dt><dd>{statusLabel(item.claim.status ?? "")}</dd></div>
               <div><dt>Your decision</dt><dd>{statusLabel(item.status)} on {decidedOn(item.decided_at)}{item.decision_note ? ` · ${item.decision_note}` : ""}</dd></div>
             </dl>
-            {lines.length ? <ExpenseClaimLines items={lines} /> : null}
-            {item.claim.attachments?.length ? <p className="dx-approval-history-files">{item.claim.attachments.map((file) => file.url
-              ? <a href={file.url} key={file.id} rel="noreferrer" target="_blank">{file.file_name}</a>
-              : <span key={file.id}>{file.file_name}</span>)}</p> : null}
+            <ExpenseClaimLines items={lines} attachments={item.claim.attachments} />
             <ApprovalJourneyCell journey={item.journey} submittedAt={item.claim.submitted_at} submittedBy={item.claim.requesterName} currentStep={item.step_name} />
           </details>;
         })}

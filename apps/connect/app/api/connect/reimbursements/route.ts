@@ -1,3 +1,4 @@
+import { calculateMileage, mileageRates, mileageLabel, proofKind, validateTravelMode, validProofTarget, validateDays, type Mileage } from "@/lib/expense-day";
 import { randomUUID } from "crypto";
 import { userFacingError } from "@/lib/user-facing-error";
 import { NextResponse } from "next/server";
@@ -30,12 +31,14 @@ import { approvalJourneySummary, loadApprovalJourneySteps } from "../../../../sr
 import { lastExpenseReturnFromEvents } from "../../../../src/lib/approval-return-history";
 import type { ExpensePolicyQuote } from "../../../../src/lib/reimbursement-policy";
 
-export const maxDuration = 60;
+export const maxDuration = 300;
 
 const allowedReceiptTypes = new Set(["application/pdf", "image/jpeg", "image/png", "image/webp"]);
 const maxReceiptBytes = 10 * 1024 * 1024;
 
 type StagedReceipt = {
+  itemId?: string;
+  proof?: string;
   contentType: string;
   fileName: string;
   path: string;
@@ -84,7 +87,7 @@ async function discardStagedReceipts(form: FormData, account: ConnectAccount) {
   const paths = JSON.parse(clean(form.get("paths")) || "[]") as unknown;
   const prefix = stagedReceiptPrefix(account);
   const safePaths = Array.isArray(paths)
-    ? paths.map(clean).filter((path) => path.startsWith(prefix)).slice(0, 20)
+    ? paths.map(clean).filter((path) => path.startsWith(prefix)).slice(0, 130)
     : [];
   if (safePaths.length) await db().storage.from("hr-expense-receipts").remove(safePaths);
   return NextResponse.json({ ok: true });
@@ -313,7 +316,8 @@ async function hasOrganizationExpenseVisibility(account: ConnectAccount) {
   if (account.profileType !== "user") return false;
   const identity = await connectApproverIdentity(account);
   if (identity.assignment.is_top_level) return true;
-  if (!identity.assignment.designation_id) return false;
+  // A historic Finance ceiling alone does not authorise paying a mileage rate.
+  if (Number(process.env.DROPX_CONFIRMED_CAR_RATE) !== mileageRates.car || !identity.assignment.designation_id) return false;
   const designation = await db().from("designations").select("code,name")
     .eq("company_id", account.companyId).eq("id", identity.assignment.designation_id).maybeSingle();
   if (designation.error) throw new Error(designation.error.message);
@@ -383,6 +387,16 @@ async function expenseOversightDetail(account: ConnectAccount, claimId: string) 
       approver_name: nameByUser.get(step.approver_user_id) ?? "Approver"
     }))
   };
+}
+
+async function carAllowed(companyId: string, identity: Awaited<ReturnType<typeof expenseIdentity>>) {
+  // A historic Finance ceiling alone does not authorise paying a mileage rate.
+  if (Number(process.env.DROPX_CONFIRMED_CAR_RATE) !== mileageRates.car || !identity.assignment.designation_id) return false;
+  const { data, error } = await db().from("designations").select("code").eq("company_id",companyId)
+    .eq("id",identity.assignment.designation_id).eq("is_active",true).maybeSingle();
+  if (error || !data) return false;
+  return ["HLM","NH","FINMGR"].includes(data.code) ||
+    (data.code === "MANAGING_PARTNER" && identity.personId === "e7393e16-52b4-4c9e-b105-6045ee7cbe26");
 }
 
 async function claimPayload(account: ConnectAccount) {
@@ -458,7 +472,8 @@ async function claimPayload(account: ConnectAccount) {
     approvalPayload(account.companyId, actorUserIds),
     preRequestApprovalPayload(account.companyId, actorUserIds)
   ]);
-  return { categories, stations, payout, claims, preRequests, approvals, preRequestApprovals };
+  return { carAllowed: await carAllowed(account.companyId, identity),
+    categories: categories.filter(c => !["BIKE_MILEAGE","OWN_CAR_MILEAGE"].includes(c.code)), stations, payout, claims, preRequests, approvals, preRequestApprovals };
 }
 
 
@@ -595,12 +610,14 @@ function stagedUploads(value: FormDataEntryValue | null, account: ConnectAccount
       contentType: clean(row.contentType).toLowerCase(),
       fileName: safeFileName(clean(row.fileName)),
       path: clean(row.path),
+      itemId: clean(row.itemId),
+      proof: clean(row.proof),
       size: Number(row.size)
     };
   }) : [];
   const requiredPrefix = stagedReceiptPrefix(account);
   for (const upload of uploads) {
-    if (!upload.path.startsWith(requiredPrefix)) throw new Error(`A staged ${label} does not belong to this account.`);
+    if (!upload.path.startsWith(requiredPrefix) || !/^[a-f0-9-]{36}-[a-zA-Z0-9._-]+$/.test(upload.path.slice(requiredPrefix.length))) throw new Error(`A staged ${label} does not belong to this account.`);
     if (!upload.fileName || !allowedReceiptTypes.has(upload.contentType)) throw new Error("Receipts and approval documents must be PDF, JPG, PNG or WebP.");
     if (!Number.isFinite(upload.size) || upload.size <= 0 || upload.size > maxReceiptBytes) throw new Error("Each file must be 10 MB or smaller.");
   }
@@ -608,9 +625,9 @@ function stagedUploads(value: FormDataEntryValue | null, account: ConnectAccount
 }
 
 type ClaimDocumentKind = "receipt" | "supporting_approval";
-type PriorAttachment = { id: string; storage_path: string; file_name: string; content_type: string | null; document_kind: string | null };
+type PriorAttachment = { item_id: string | null; id: string; storage_path: string; file_name: string; content_type: string | null; document_kind: string | null };
 
-type InputItem = { id: string; categoryId: string; expenseDate: string; merchant: string; description: string; amount: number; quantity?: number | null };
+type InputItem = { mode: string; mileage?: Mileage; id: string; categoryId: string; expenseDate: string; merchant: string; description: string; amount: number; quantity?: number | null };
 
 type ClaimApprovalStep = Awaited<ReturnType<typeof resolveExpenseApprovers>>["steps"][number];
 
@@ -817,6 +834,8 @@ async function submitClaim(form: FormData, account: ConnectAccount) {
   let priorAttachments: PriorAttachment[] = [];
   let claimId = "";
   let isResubmit = false;
+  let committed = false;
+  let saveStarted = false;
   try {
     const payout = await expensePayoutReadiness(account);
     if (!payout.ready) throw new Error(payout.message ?? "Complete your payout details before submitting.");
@@ -831,15 +850,21 @@ async function submitClaim(form: FormData, account: ConnectAccount) {
     if (purpose.length < 3 || purpose.length > 500) throw new Error("Enter a purpose between 3 and 500 characters.");
     if (tripFrom && tripTo && tripTo < tripFrom) throw new Error("Trip end date cannot be before its start date.");
     if (!rawItems.length || rawItems.length > 50) throw new Error("Add between 1 and 50 expense lines.");
-    const items: InputItem[] = rawItems.map((item) => ({
-      id: clean(item.id) || randomUUID(),
-      categoryId: clean(item.categoryId),
-      expenseDate: clean(item.expenseDate),
-      merchant: clean(item.merchant).slice(0, 160),
-      description: clean(item.description).slice(0, 500),
-      quantity: item.quantity ? Number(item.quantity) : null,
-      amount: Number(item.amount)
-    }));
+    const items: InputItem[] = rawItems.map((item) => {
+      const mode = clean(item.mode);
+      const mileage = mode === "bike" || mode === "car" ? calculateMileage(mode,item.opening,item.closing) : undefined;
+      return {
+        id: clean(item.id) || randomUUID(), mode, mileage,
+        categoryId: clean(item.categoryId), expenseDate: clean(item.expenseDate),
+        merchant: mileage ? mileageLabel(mileage) : clean(item.merchant).slice(0,160),
+        description: clean(item.description).slice(0,500),
+        quantity: mileage?.distance ?? (item.quantity ? Number(item.quantity) : null),
+        amount: mileage?.amount ?? Number(item.amount)
+      };
+    });
+    validateDays(items,tripFrom,tripTo);
+    const lines = new Map(items.map(i => [i.id,i]));
+    if (lines.size !== items.length || items.some(i => !/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(i.id))) throw new Error("Reload and check the expense lines.");
 
     const receiptFiles: File[] = [];
     for (const entry of form.getAll("receipts")) {
@@ -860,9 +885,16 @@ async function submitClaim(form: FormData, account: ConnectAccount) {
     const stagedSupporting = stagedUploads(form.get("uploadedSupportingDocuments"), account, "approval document");
     // A returned claim keeps the documents already on it unless the claimant chooses to replace them.
     const keepExistingDocuments = isResubmit && clean(form.get("keepExistingDocuments")) === "1";
-    const hasNewReceipts = receiptFiles.length + stagedReceipts.length > 0;
-    if (!hasNewReceipts && !keepExistingDocuments) throw new Error("Attach at least one receipt image or PDF.");
-    if (receiptFiles.length + stagedReceipts.length > 20) throw new Error("Attach no more than 20 receipt files.");
+    const daily = stagedReceipts.filter(file => file.itemId);
+    const extra = stagedReceipts.filter(file => !file.itemId);
+    if (new Set([...stagedReceipts,...stagedSupporting].map(f => f.path)).size !== stagedReceipts.length + stagedSupporting.length)
+      throw new Error("A file cannot be assigned twice.");
+    if (daily.length > 100 || receiptFiles.length + extra.length > 20) throw new Error("Attach up to 100 line files and 20 general receipts.");
+    for (const file of daily) {
+      const line = lines.get(file.itemId!);
+      if (!line || !validProofTarget(file.proof || "", !!line.mileage)) throw new Error("Check which expense each file belongs to.");
+      if (file.proof !== "bill" && !file.contentType.startsWith("image/")) throw new Error("Odometer photos must be images.");
+    }
     if (stagedSupporting.length > 10) throw new Error("Attach no more than 10 approval documents.");
 
     for (const item of items) {
@@ -879,6 +911,12 @@ async function submitClaim(form: FormData, account: ConnectAccount) {
       throw new Error("An expense date cannot be in the future. Correct the date on each expense line.");
     }
     const categories = await expenseCategoriesForPolicy(account, approval.policy.id);
+    const canUseCar = items.some(i => i.mode === "car") && await carAllowed(account.companyId, approval.identity);
+    for (const item of items) {
+      const code = categories.find(c => c.id === item.categoryId)?.code;
+      validateTravelMode(code || "",item.mode,canUseCar);
+      if (code === "FOOD") item.quantity = 1;
+    }
     const policyQuote = await quotePolicy(account, items, existingClaimId || undefined);
     if (policyQuote.some(line => line.expense_allowed === false)) throw new Error("This expense head is not eligible for your designation under the Finance policy.");
     if (policyQuote.some(line => line.quantity_required)) throw new Error("Enter distance in kilometres for mileage expenses.");
@@ -888,14 +926,17 @@ async function submitClaim(form: FormData, account: ConnectAccount) {
     const categoryById = new Map(categories.map((category) => [category.id, category]));
     const dailyTotals = new Map<string, number>();
     for (const item of items) {
+      const quote = quoteById.get(item.id);
+      if (!quote) throw new Error("Finance could not check all expense lines. Please retry.");
+      if (item.mileage) quote.mileage = item.mileage;
+    }
+    for (const item of items) {
       const category = categoryById.get(item.categoryId);
       if (!category) throw new Error("This expense category is not allowed by the matching reimbursement policy.");
       if (!quoteById.get(item.id)?.rule_id && category.per_item_limit != null && item.amount > Number(category.per_item_limit)) throw new Error(`${category.name} exceeds the configured per-item limit.`);
       const dayKey = `${item.categoryId}:${item.expenseDate}`;
       dailyTotals.set(dayKey, (dailyTotals.get(dayKey) ?? 0) + item.amount);
       if (!quoteById.get(item.id)?.rule_id && category.per_day_limit != null && Number(dailyTotals.get(dayKey)) > Number(category.per_day_limit)) throw new Error(`${category.name} exceeds the configured daily limit.`);
-      const receiptNeeded = category.receipt_required && item.amount >= Number(category.receipt_threshold ?? 0);
-      if (receiptNeeded && !hasNewReceipts && !keepExistingDocuments) throw new Error(`Receipt is required for ${category.name}.`);
     }
 
     claimId = existingClaimId || randomUUID();
@@ -905,7 +946,7 @@ async function submitClaim(form: FormData, account: ConnectAccount) {
       const workerColumn = approval.identity.workerType === "employee" ? "employee_id" : "contractor_id";
       const [claim, attachments] = await Promise.all([
         db().from("hr_expense_claims").select(`id,status,claim_request_id,${workerColumn}`).eq("company_id", account.companyId).eq("id", claimId).eq(workerColumn, account.id).maybeSingle(),
-        db().from("hr_expense_attachments").select("id,storage_path,file_name,content_type,document_kind").eq("company_id", account.companyId).eq("claim_id", claimId)
+        db().from("hr_expense_attachments").select("id,item_id,storage_path,file_name,content_type,document_kind").eq("company_id", account.companyId).eq("claim_id", claimId)
       ]);
       if (claim.error || !claim.data || claim.data.status !== "returned") throw new Error(claim.error?.message ?? "Only your returned reimbursement can be resubmitted.");
       if (attachments.error) throw new Error(attachments.error.message);
@@ -939,58 +980,43 @@ async function submitClaim(form: FormData, account: ConnectAccount) {
     const carryForward = carryForwardApprovedExpenseRequest(approval.steps, approvedRequest, items);
     if (carryForward?.applied) approval.steps = carryForward.steps;
 
-    const retainedAttachments = keepExistingDocuments ? priorAttachments : [];
-    const kindOf = (attachment: PriorAttachment): ClaimDocumentKind => attachment.document_kind === "supporting_approval" ? "supporting_approval" : "receipt";
-    if (!hasNewReceipts && !retainedAttachments.some((attachment) => kindOf(attachment) === "receipt")) {
-      throw new Error("Attach at least one receipt image or PDF.");
+    const removedIds = new Set<string>(JSON.parse(clean(form.get("removedDocuments")) || "[]"));
+    const retainedAttachments = priorAttachments.filter(file => keepExistingDocuments && !removedIds.has(file.id)
+      && (!file.item_id || (lines.has(file.item_id) && validProofTarget(proofKind(file.file_name), !!lines.get(file.item_id)?.mileage))));
+    const replacedAttachments = priorAttachments.filter(file => !retainedAttachments.includes(file));
+    const generalProof = extra.length || receiptFiles.length || retainedAttachments.some(a => !a.item_id && a.document_kind === "receipt");
+    for (const item of items) {
+      const category = categoryById.get(item.categoryId)!;
+      const hasBill = daily.some(f => f.itemId === item.id && f.proof === "bill") ||
+        retainedAttachments.some(a => a.item_id === item.id && proofKind(a.file_name) === "bill");
+      if (category.code === "FOOD" && !hasBill) throw new Error(`Attach the food bill for ${item.expenseDate} on that entry.`);
+      if (!item.mileage && category.receipt_required && item.amount >= Number(category.receipt_threshold ?? 0) && !hasBill && !generalProof)
+        throw new Error(`Attach a bill for ${category.name} on ${item.expenseDate}.`);
     }
-    const stagedMergeInputs = async (uploads: StagedReceipt[]) => {
-      const inputs: Array<{ bytes: Uint8Array; fileName: string; contentType: string }> = [];
-      for (const staged of uploads) {
-        const download = await db().storage.from("hr-expense-receipts").download(staged.path);
-        if (download.error || !download.data) throw new Error(download.error?.message ?? `Unable to read ${staged.fileName}.`);
-        if (download.data.size > maxReceiptBytes) throw new Error("Each file must be 10 MB or smaller.");
-        stagedPaths.push(staged.path);
-        inputs.push({ bytes: new Uint8Array(await download.data.arrayBuffer()), fileName: staged.fileName, contentType: staged.contentType });
-      }
-      return inputs;
-    };
-    const newDocuments: Array<{ kind: ClaimDocumentKind; fileName: string; path: string; size: number }> = [];
-    const replacedAttachments: PriorAttachment[] = priorAttachments.filter((attachment) => !retainedAttachments.includes(attachment));
-    // Each kind is stored as one PDF. New files are appended to the retained pack so approvers open a single document.
-    for (const document of [
-      {
-        kind: "receipt" as const,
-        fileName: "receipts.pdf",
-        fresh: [
-          ...await Promise.all(receiptFiles.map(async (file) => ({
-            bytes: new Uint8Array(await file.arrayBuffer()),
-            fileName: file.name,
-            contentType: file.type || "application/octet-stream"
-          }))),
-          ...await stagedMergeInputs(stagedReceipts)
-        ]
-      },
-      { kind: "supporting_approval" as const, fileName: "special-approval.pdf", fresh: await stagedMergeInputs(stagedSupporting) }
-    ]) {
-      if (!document.fresh.length) continue;
-      const retained = retainedAttachments.filter((attachment) => kindOf(attachment) === document.kind);
-      const retainedInputs: typeof document.fresh = [];
-      for (const attachment of retained) {
-        const download = await db().storage.from("hr-expense-receipts").download(attachment.storage_path);
-        if (download.error || !download.data) throw new Error(download.error?.message ?? `Unable to read the existing ${attachment.file_name}.`);
-        retainedInputs.push({ bytes: new Uint8Array(await download.data.arrayBuffer()), fileName: attachment.file_name, contentType: attachment.content_type || "application/pdf" });
-      }
-      const mergedPdf = await mergeExpenseReceiptsToPdf([...retainedInputs, ...document.fresh]);
-      const mergedPath = `${account.companyId}/${claimId}/merged/${Date.now()}-${document.fileName}`;
-      const upload = await db().storage.from("hr-expense-receipts").upload(mergedPath, mergedPdf, {
-        contentType: "application/pdf",
-        upsert: false
-      });
-      if (upload.error) throw new Error(`Document upload failed: ${upload.error.message}`);
-      uploadedPaths.push(mergedPath);
-      newDocuments.push({ kind: document.kind, fileName: document.fileName, path: mergedPath, size: mergedPdf.byteLength });
-      replacedAttachments.push(...retained);
+    const newDocuments: Array<{ item_id: string | null; kind: ClaimDocumentKind; file_name: string; path: string; size: number }> = [];
+    // One file per link, converted individually so a bad file never hides another receipt.
+    async function saveFile(bytes: Uint8Array, fileName: string, contentType: string, kind: ClaimDocumentKind, itemId?: string, proof?: string) {
+      const label = proof === "opening" ? "Opening" : proof === "closing" ? "Closing" : "Bill";
+      const title = itemId ? label + "-" + lines.get(itemId)!.expenseDate : kind === "receipt" ? "Receipt" : "Approval";
+      const pdf = await mergeExpenseReceiptsToPdf([{bytes,fileName:safeFileName(fileName),contentType}]);
+      if (pdf.byteLength > 25 * 1024 * 1024) throw new Error("The converted bill is too large. Please use a smaller file.");
+      const path = `${account.companyId}/${claimId}/daily/${randomUUID()}.pdf`;
+      const upload = await db().storage.from("hr-expense-receipts").upload(path,pdf,{contentType:"application/pdf",upsert:false});
+      if (upload.error) throw new Error("Document upload failed. Retry submission.");
+      uploadedPaths.push(path);
+      newDocuments.push({item_id:itemId || null,kind,file_name:title + "-" + (newDocuments.length+1) + ".pdf",path,size:pdf.byteLength});
+    }
+    for (const file of receiptFiles) await saveFile(new Uint8Array(await file.arrayBuffer()),file.name,file.type,"receipt");
+    for (const file of [...stagedReceipts, ...stagedSupporting]) {
+      stagedPaths.push(file.path);
+      const download = await db().storage.from("hr-expense-receipts").download(file.path);
+      if (download.error || !download.data || download.data.size !== file.size || download.data.size > maxReceiptBytes)
+        throw new Error(`Unable to verify ${file.fileName}. Upload the file again.`);
+      const bytes = new Uint8Array(await download.data.arrayBuffer());
+      const photo = file.proof === "opening" || file.proof === "closing";
+      if (photo && !(bytes[0] === 255 && bytes[1] === 216 || bytes[0] === 137 && bytes[1] === 80))
+        throw new Error("Use a JPG or PNG odometer photo.");
+      await saveFile(bytes,file.fileName,file.contentType,stagedSupporting.includes(file) ? "supporting_approval" : "receipt",file.itemId,file.proof);
     }
 
     const commonRpc = {
@@ -1016,19 +1042,24 @@ async function submitClaim(form: FormData, account: ConnectAccount) {
       })),
       p_steps: approval.steps
     };
-    const rpc = isResubmit
-      ? await db().rpc("hr_resubmit_expense_claim", { ...commonRpc, p_actor_user_id: approval.identity.userId })
-      : await db().rpc("hr_submit_expense_claim", {
-        ...commonRpc,
+    saveStarted = true;
+    const rpc = await db().rpc("hr_save_expense_with_documents", {
+      payload: { ...commonRpc,
         p_claimant_person_id: approval.identity.personId,
         p_claimant_user_id: approval.identity.userId,
         p_assignment_id: approval.identity.assignment.id,
         p_location_id: approval.identity.assignment.location_id,
         p_designation_id: approval.identity.assignment.designation_id,
         p_claim_request_id: linkedRequestId
-      });
-    if (rpc.error) throw new Error(rpc.error.message);
-
+      }, resubmitting: isResubmit, documents: newDocuments, retained_ids: retainedAttachments.map(a => a.id)
+    });
+    if (rpc.error) {
+      // Only remove saved PDFs on a definite database rollback, never after a lost response.
+      if (/^[A-Z0-9]{5}$/.test(rpc.error.code)) saveStarted = false;
+      throw new Error(rpc.error.message);
+    }
+    committed = true;
+    uploadedPaths.length = 0;
     if (carryForward?.applied) {
       const auditEvent = await db().from("hr_expense_events").insert({
         company_id: account.companyId,
@@ -1049,27 +1080,7 @@ async function submitClaim(form: FormData, account: ConnectAccount) {
       if (auditEvent.error) throw new Error(auditEvent.error.message);
     }
 
-    if (newDocuments.length) {
-      const attachmentResult = await db().from("hr_expense_attachments").insert(newDocuments.map((document) => ({
-        company_id: account.companyId,
-        claim_id: claimId,
-        item_id: null,
-        storage_path: document.path,
-        file_name: document.fileName,
-        content_type: "application/pdf",
-        file_size: document.size,
-        document_kind: document.kind,
-        uploaded_by: approval.identity.userId
-      })));
-      if (attachmentResult.error) throw new Error(attachmentResult.error.message);
-    }
-    // A resubmitted claim cannot be rolled back, so its new documents must survive any later failure.
-    if (isResubmit) uploadedPaths.length = 0;
-    if (replacedAttachments.length) {
-      const removed = await db().from("hr_expense_attachments").delete().eq("company_id", account.companyId).eq("claim_id", claimId)
-        .in("id", replacedAttachments.map((attachment) => attachment.id));
-      if (!removed.error) await db().storage.from("hr-expense-receipts").remove(replacedAttachments.map((attachment) => attachment.storage_path));
-    }
+    if (replacedAttachments.length) await db().storage.from("hr-expense-receipts").remove(replacedAttachments.map(a => a.storage_path));
     if (stagedPaths.length) await db().storage.from("hr-expense-receipts").remove(stagedPaths);
 
     // The submitted route already includes any configured policy-exception approver and always ends in Finance.
@@ -1095,8 +1106,8 @@ async function submitClaim(form: FormData, account: ConnectAccount) {
       notice: `Claim ${isResubmit ? "resubmitted" : "submitted"} through ${approval.policy.name}.${notification.status === "failed" ? ` Email warning: ${notification.error}` : ""}`
     });
   } catch (error) {
-    if (account && claimId && !isResubmit) await db().from("hr_expense_claims").delete().eq("company_id", account.companyId).eq("id", claimId);
-    if (uploadedPaths.length) await db().storage.from("hr-expense-receipts").remove(uploadedPaths);
+    if (committed) return NextResponse.json({ok:true,claimId,notice:"Claim saved. Follow-up notification could not be confirmed. Check claim history."});
+    if (!saveStarted && uploadedPaths.length) await db().storage.from("hr-expense-receipts").remove(uploadedPaths);
     if (stagedPaths.length) await db().storage.from("hr-expense-receipts").remove(stagedPaths);
     throw error;
   }
