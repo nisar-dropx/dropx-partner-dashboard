@@ -434,6 +434,64 @@ test("keep-alive never logs in when the stored token is confirmed dead", async (
   }
 });
 
+test("a confirmed dead stored token still does not login on 401", async () => {
+  const originalFetch = globalThis.fetch;
+  const calls = [];
+  const keys = await boundSessionKeys();
+  globalThis.fetch = async (url, init = {}) => {
+    const href = String(url);
+    calls.push(href);
+    if (href.includes("/rest/v1/ds_datoms_session")) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ([{
+          email: "tech@example.com",
+          auth_token: "dead-token",
+          private_key_jwk: keys.privateKeyJwk,
+          public_jwk: keys.publicJwk,
+          saved_at: "2027-01-02T12:55:11.008Z",
+          last_keepalive_at: null,
+          login_backoff_until: null,
+          login_lock_until: null,
+          login_fail_count: 0
+        }]),
+        text: async () => "[]"
+      };
+    }
+    if (href.includes("datoms.io")) {
+      return {
+        ok: false,
+        status: 401,
+        json: async () => ({ status: "error", message: "Unauthorized Access!" }),
+        text: async () => "{\"status\":\"error\",\"message\":\"Unauthorized Access!\"}"
+      };
+    }
+    return { ok: false, status: 500, json: async () => ({}), text: async () => "unexpected" };
+  };
+  try {
+    const client = new DatomsClient({
+      email: "tech@example.com",
+      password: "unused",
+      customerId: "17428",
+      applicationId: "16",
+      companyId: "company-1",
+      allowLogin: true,
+      supabase: { url: "https://example.supabase.co", serviceKey: "service-key" }
+    });
+    await assert.rejects(
+      () => client.fetchEvents({
+        generatedAfter: new Date(Date.now() - 90 * 60 * 1000).toISOString(),
+        generatedBefore: new Date().toISOString()
+      }),
+      /session rejected/
+    );
+    assert.equal(calls.some((href) => /accounts\/login/i.test(href)), false);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test("a confirmed empty session store still allows the first login path", async () => {
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async (url) => {

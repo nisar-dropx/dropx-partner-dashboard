@@ -863,15 +863,8 @@ export class DatomsClient {
         );
       }
 
-      // Login only after the stored token itself is confirmed dead. Keep-alive
-      // sets allowLogin=false, so this path is poll-only and still honours backoff.
-      const backoffUntil = await this.readBackoffUntil();
-      if (this.allowLogin && !(backoffUntil > Date.now())) {
-        await this.clearSession();
-        await this.ensureSession({ forceLogin: true });
-        return await run(this.sessionBound);
-      }
-
+      // A 401 never deletes the stored session and never calls /accounts/login.
+      // Login remains available only when ensureSession finds no durable session.
       throw new Error(
         "Datoms session rejected. Reuse the stored session or wait for the login lock; this request will not sign in again."
       );
@@ -885,7 +878,12 @@ export class DatomsClient {
       await jsonFetch(url, { headers: { auth_token: this.authToken } });
       return true;
     } catch (error) {
-      return isProofRequired(error);
+      if (isProofRequired(error)) return true;
+      const msg = String(error?.message ?? error ?? "");
+      // Only a confirmed token-only Unauthorized response means the session is dead.
+      // Probe outages, 403, 404, 5xx, and Sorry responses must not trigger a login.
+      if (/\b401\b/.test(msg) && /unauthorized/i.test(msg) && !isProofFailure(error)) return false;
+      return true;
     }
   }
 
