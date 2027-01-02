@@ -15,6 +15,15 @@ const row = {
 const inspect = patch => paymentReadiness([{ ...row, ...patch }], options).results[0];
 const reasons = patch => inspect(patch).issues.map(i => i.reason);
 
+test("show cross-station pay dates separately from pending attendance without changing amounts", () => {
+  const flagged = { ...row, crossStationPay: { dates: ["2026-01-01"], pendingDates: ["2026-01-02"] } };
+  const copy = structuredClone(flagged);
+  const audit = paymentReadiness([flagged], options);
+  assert.deepEqual(audit.results[0].issues.map(i => i.reason), ["Fixed and per-packet pay", "Per-packet pay with attendance pending"]);
+  assert.equal(audit.attention, 1);
+  assert.equal(audit.flaggedNet, 4000);
+  assert.deepEqual(flagged, copy);
+});
 test("credit distinct verified production dates only, leaving the worksheet unchanged", () => {
   const original = structuredClone(row);
   assert.deepEqual(reasons({}), []);

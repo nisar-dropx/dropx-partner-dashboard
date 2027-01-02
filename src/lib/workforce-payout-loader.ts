@@ -1,5 +1,6 @@
 import {assignedBonuses,evaluateAssignment,bonusLine,istToday,nextMonth} from './da-bonus-live';
 import { biometricAttendanceStation } from "./linked-station-attendance";
+import { workedIdCrossPay, type WorkedIdCrossPaySegment } from "./worked-id-cross-pay";
 import { hasWorkedIdFixedSalary, workedIdDeliveryRoles } from "./worked-id-review";
 import { indexPayoutNilMaps } from "@/lib/workforce-payout-nil-map";
 import { cpsShipmentCount } from "@/lib/ops-pulse/cps";
@@ -1262,6 +1263,7 @@ export async function loadWorkforcePayoutRows(
       .sort((left, right) => String(left[0]).localeCompare(String(right[0]))),
     productionThresholdConfig: mapping.production_threshold_config ?? null
   });
+  const crossPaySegments: WorkedIdCrossPaySegment[] = [];
   const providerSegments = mappings.flatMap((mapping: any): ProviderPayoutSegment[] => {
     const sourceId = mapping.workforce_id || mapping.contractor_id || mapping.employee_id || mapping.field_executive_id; const worker = workerBySource.get(sourceId); const location: any = locationById.get(mapping.station_id); const model: any = modelById.get(location?.location_model_id); const mappingIdentity = payoutMappingIdentityById.get(String(mapping.id));
     const provider: any = Array.isArray(mapping.providers) ? mapping.providers[0] : mapping.providers;
@@ -1500,6 +1502,21 @@ export async function loadWorkforcePayoutRows(
           && date === aggregateAttendance.settlementDate
       };
     }));
+    if (scope.includeReadiness && !scope.providerCostSegmentsOnly) {
+      crossPaySegments.push({
+        workerId: String(worker.id),
+        providerId: String(mapping.provider_id || ""),
+        providerMemberId: String(mapping.provider_member_id || ""),
+        stationId: String(mapping.station_id),
+        dailyBreakdown,
+        deliveryCodes: productionRules
+          .filter(rule => !rule.customProduction && ["total_delivery", "amazon_delivery", "swa_delivery"].includes(rule.source || ""))
+          .map(rule => rule.code),
+        pendingFixedDates: hasWorkedIdFixedSalary(componentsByMethod.get(paymentMethodId) || [], mapping.payment_values || {})
+          ? activeDates.filter(date => needsStationReview(String(worker.id), String(mapping.station_id), date))
+          : []
+      });
+    }
     const paymentMethodBreakdown = summarizePaymentMethodAmounts([{ methodId: paymentMethodId, label: paymentMethodName, amount: baseAmount }]);
     const categoryCode = mapping.contractor_id ? "contractors" : mapping.employee_id ? "employees" : "workforce";
     const panAadhaarLinked = worker?.id ? panAadhaarLinkedByWorkforceId.has(worker.id) : false;
@@ -2143,6 +2160,12 @@ export async function loadWorkforcePayoutRows(
     catch (error) { return { rows: [] as WorkforcePayoutRow[], error: error instanceof Error ? error.message : "Unable to verify advances." }; }
   }
   if (scope.includeReadiness) {
+    const overlaps = workedIdCrossPay(crossPaySegments);
+    for (const row of rowsWithPayoutValues) {
+      if (!row.reviewSubjectId || !row.locationId) continue;
+      const conflict = overlaps.get(payoutSubjectLocationKey(row.reviewSubjectId, row.locationId));
+      if (conflict) row.crossStationPay = conflict;
+    }
     const reports = new Map(rowsWithPayoutValues.map(row => [row.id, row]));
     for (const [key, group] of reportOnlyGroups) {
       const row = reports.get("provider-report-" + encodeURIComponent(key));

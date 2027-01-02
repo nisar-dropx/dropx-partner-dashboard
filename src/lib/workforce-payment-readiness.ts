@@ -74,6 +74,10 @@ function inspect(row: Row & { bankFileStatus?: string }, earnedElsewhere: boolea
     add("Balance mismatch", "Reconcile the current net with the bank ledger.");
   if (outstanding && bank?.eligible && row.bankFileStatus === "Blocked")
     add("Worksheet restriction", "Check profile, PAN, hold and publication lock before payment.");
+  if (row.crossStationPay?.dates.length)
+    add("Fixed and per-packet pay", "The same ID earns both at different stations. Verify the agreed rates before release.", "mapping");
+  if (row.crossStationPay?.pendingDates.length)
+    add("Per-packet pay with attendance pending", "Check the ID and pay terms at both stations before confirming attendance.", "review");
   if ((setup || status === "Configuration incomplete") && row.readinessDates?.length && row.reportUnits == null)
     add("Station decision", "Check the flagged dates in Worked ID Review and recalculate the month.", "review");
   else if (setup || row.mappingStatus === "Mapping conflict" || row.mappingStatus === "ID not mapped")

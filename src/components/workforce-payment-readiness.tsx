@@ -111,6 +111,8 @@ export function PaymentReadiness({ rows, options, month, loading, failed, onOpen
               <td><strong>{row.location} · {row.name}</strong><small>{row.dropxId} {row.providerMemberId}</small></td>
               <td>{row.workDays} attendance units · {proof.dates.length} production days
                 {proof.dates.length > 0 && <small>{money(proof.amount)} {proof.backed ? "matches gross" : "in production"} · {days(proof.dates)}</small>}
+                {row.crossStationPay?.dates.length ? <small>Fixed and per-packet pay · {days(row.crossStationPay.dates)}</small> : null}
+                {row.crossStationPay?.pendingDates.length ? <small>Attendance pending · {days(row.crossStationPay.pendingDates)}</small> : null}
                 {row.readinessDates?.length ? <small>{row.reportUnits == null ? "Review" : row.reportUnits + " report units"} · {days(row.readinessDates)}</small> : null}
                 {!!proof.excluded.length && <small>Exclusions · {days(proof.excluded)}</small>}
                 {!!proof.mismatched.length && <small>Rate check · {days(proof.mismatched)}</small>}

@@ -1,9 +1,11 @@
 const ts=require('typescript'),fs=require('fs'),path=require('path'),assert=require('node:assert/strict');
 const root=process.cwd(),cache=new Map();let data={},paymentsError=false;
-const db={async rpc(name,args){
-  assert.equal(name,'worked_id_station_checks');
+const db={rpc(name,args){
   assert.equal(args.p_company,'company');
-  return {data:[],error:null};
+  if(name==='pay_advance_period_due')return db.from(name);
+  assert.equal(name,'worked_id_station_checks');
+  return Promise.resolve({data:(data.stationChecks??[]).filter(row=>args.p_stations.includes(row.station_id)
+    && row.day>=args.p_from && row.day<=args.p_to),error:null});
 },from(table){let rows=[...(data[table]??[])],single=false;const q=new Proxy({}, {get(_,k){if(k==='then')return resolve=>resolve({data:single?rows[0]??null:rows,error:paymentsError&&table==='payment_requests'?{message:'unavailable'}:null});return (...a)=>{if(k==='eq')rows=rows.filter(r=>r[a[0]]===a[1]);if(k==='in')rows=rows.filter(r=>a[1].includes(r[a[0]]));if(k==='gte')rows=rows.filter(r=>r[a[0]]>=a[1]);if(k==='lte')rows=rows.filter(r=>r[a[0]]<=a[1]);if(k==='range')rows=rows.slice(a[0],a[1]+1);if(k==='is')rows=rows.filter(r=>(r[a[0]]??null)===a[1]);if(k==='maybeSingle'||k==='single')single=true;return q;}}});return q;}};
 function load(file){file=path.resolve(file);if(!path.extname(file))file+='.ts';if(cache.has(file))return cache.get(file).exports;const m={exports:{}};cache.set(file,m);const code=ts.transpileModule(fs.readFileSync(file,'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,esModuleInterop:true}}).outputText;new Function('require','module','exports',code)(id=>{if(id==='server-only')return {};if(id.endsWith('/supabase-admin'))return {supabaseAdmin:db};if(id==='@/lib/ops-pulse/cod')return {todayKolkata:()=> '2026-10-25'};if(id.startsWith('@/'))return load(path.join(root,'src',id.slice(2)));if(id.startsWith('.'))return load(path.join(path.dirname(file),id));return require(id)},m,m.exports);return m.exports;}
 const {loadWorkforcePayoutRows}=load('src/lib/workforce-payout-loader.ts');
@@ -50,6 +52,62 @@ for (const monthly of [false,true]) for (const effect of ['full_day','base_only'
  data.payment_requests[0]={...payment,delivery_payout_station_ids:['station']};rows=await all();assert.equal(rows.find(r=>r.locationId==='xpt').baseAmount,5060,'Unrelated/unsnapshotted mapping untouched');
 }
 console.log('PASS real Workforce payouts: van driver full day zero; ODCD variable retained/rent removed, daily/monthly rent, parent and XPT, scoped XPT, adjacent-day and paid-only isolation.');
+
+// One worker and provider ID, with monthly attendance at CHM and packets at B.
+// Readiness must preserve the calculation and the existing pending station gate.
+{
+  fixture('Amazon');
+  const dates = data.workforce_payout_shipment_facts.map(row=>row.work_date);
+  data.stations.push({...data.stations[0],id:'b',station_code:'B'});
+  const packet = data.field_executive_provider_mappings[0];
+  packet.station_id='b';
+  data.field_executive_provider_mappings.push({
+    ...packet,id:'monthly',station_id:'station',payment_method_id:'monthly',
+    payment_values:{FIXED_PAY_PER_MONTH:31000},payment_methods:{name:'Fixed monthly'}
+  });
+  data.payment_method_components.push({
+    is_active:true,company_id:'company',payment_method_id:'monthly',component_code:'FIXED_PAY_PER_MONTH',component_type:'amount',
+    payment_fields:{id:'salary',code:'FIXED_PAY_PER_MONTH',label:'Fixed monthly',field_type:'amount',
+      pay_schedule:'per_month',calculation_type:'fixed_monthly',calculation_source:'attendance_eligibility'}
+  });
+  data.workforce[0].designations={code:'DA',name:'Delivery associate'};
+  data.workforce_payout_shipment_facts.forEach(row=>row.station_code='B');
+  data.workforce_attendance_capture_settings[0].capture_method='biometric';
+  data.workforce_payout_attendance_facts=dates.map(punch_date=>({
+    id:'attendance-'+punch_date,company_id:'company',workforce_id:'worker',location_id:'station',
+    station_code:'CHM',punch_date,status:'P',work_minutes:480,punch_count:2
+  }));
+  const monthly = async (includeReadiness,locationScopeIds=[])=>{
+    const r=await loadWorkforcePayoutRows('company',{hasAllLocationAccess:!locationScopeIds.length,locationScopeIds},
+      '2026-10-01','2026-10-31',{includeLossRecoveries:false,includeReadiness});
+    assert.equal(r.error,null);
+    return r.rows;
+  };
+  for(const pending of [true,false]){
+    data.stationChecks=dates.map(day=>({worker:'worker',station_id:'station',day,other_punch:false,other_report:true,pending}));
+    const baseline=await monthly(false);
+    const rows=await monthly(true);
+    assert.equal(rows.length,2);
+    const expected=pending?{dates:[],pendingDates:dates}:{dates,pendingDates:[]};
+    for(const [station,amount] of [['station',pending?0:2000],['b',3060]]){
+      const before=baseline.find(row=>row.locationId===station);
+      const row=rows.find(row=>row.locationId===station);
+      assert.equal(before.crossStationPay,undefined);
+      assert.deepEqual(row.crossStationPay,expected);
+      assert.equal(row.netAmount,amount);
+      assert.equal(row.netAmount,before.netAmount);
+      assert.equal(row.status,before.status);
+      assert.equal(row.paymentDetailsAvailable,before.paymentDetailsAvailable);
+    }
+    const scoped=await monthly(true,['b']);
+    assert.deepEqual(scoped.map(row=>row.locationId),['b']);
+    assert.deepEqual(scoped[0].crossStationPay,expected);
+  }
+  data.stationChecks.forEach(row=>row.pending=true);
+  data.field_executive_provider_mappings[1].payment_values.FIXED_PAY_PER_MONTH=0;
+  assert.ok((await monthly(true)).every(row=>!row.crossStationPay),'A station check alone cannot prove a payable fixed plan');
+}
+console.log('PASS cross-station review: both station rows, pending and earned dates, scoped visibility and unchanged net pay.');
 
 // Variable incentives must follow the same day exclusion as delivery production.
 for(const effect of ['full_day','base_only']) {
