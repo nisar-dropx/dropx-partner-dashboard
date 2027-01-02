@@ -65,7 +65,7 @@ export async function testPunchedOwner(db,{company,actor,id,station,owner,source
   assert.deepEqual(await credited(previous),[corrected[0]],'Legacy conflict suppresses the retained 60 deliveries');
   await batch(entry(legacy,[prior]));
   const before=await snapshot();
-  const sql=readFileSync('supabase/migrations/20270102131115_worked_id_punched_owner_guard.sql','utf8');
+  const sql=readFileSync('supabase/migrations/20270102132225_worked_id_punched_owner_guard.sql','utf8');
   await db.exec(sql);
   await db.exec(sql);
   assert.deepEqual(await snapshot(),before,'Existing confirmed absences are untouched');
