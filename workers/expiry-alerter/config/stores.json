@@ -1,0 +1,14 @@
+{
+  "_note": "Grocery Central expiration dashboard stores. warehouseId is the station code; storeId is DU-AA-* from getStores. WhatsApp groups come from AMAZON_STATION_GROUP_JIDS / TESTING_GROUP_JID.",
+  "stores": [
+    { "code": "TCC3", "city": "Chennai", "warehouseId": "TCC3", "storeId": "DU-AA-35" },
+    { "code": "TCD4", "city": "Chennai", "warehouseId": "TCD4", "storeId": "DU-AA-45" },
+    { "code": "TTA5", "city": "Hyderabad", "warehouseId": "TTA5", "storeId": "DU-AA-76" },
+    { "code": "TTB3", "city": "Hyderabad", "warehouseId": "TTB3", "storeId": "DU-AA-83" },
+    { "code": "TTG9", "city": "Hyderabad", "warehouseId": "TTG9", "storeId": "DU-AA-485" },
+    { "code": "TZC4", "city": "Kanpur", "warehouseId": "TZC4", "storeId": "DU-AA-533" },
+    { "code": "TFB7", "city": "Gurgaon", "warehouseId": "TFB7", "storeId": "DU-AA-247" },
+    { "code": "TNH1", "city": "Kanpur", "warehouseId": "TNH1", "storeId": "DU-AA-1500" },
+    { "code": "TCB7", "city": "Chennai", "warehouseId": "TCB7", "storeId": "DU-AA-31" }
+  ]
+}

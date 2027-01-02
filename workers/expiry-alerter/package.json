@@ -1,0 +1,17 @@
+{
+  "name": "dropx-expiry-alerter",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "DropX Grocery Central expiration flash. Runs on the WorkSpaces VM.",
+  "engines": { "node": ">=22.13" },
+  "scripts": {
+    "preview": "node expiry-alerter.mjs --preview",
+    "test": "node --test",
+    "tick": "node expiry-alerter.mjs --tick"
+  },
+  "dependencies": {
+    "@resvg/resvg-js": "^2.6.2",
+    "satori": "^0.10.14"
+  }
+}

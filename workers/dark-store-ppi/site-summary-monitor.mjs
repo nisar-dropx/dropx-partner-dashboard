@@ -24,7 +24,7 @@
  *   POLL_INTERVAL_SECONDS          default 60
  *   TESTING_GROUP_JID              override — send ALL alerts here instead of per-station groups
  *   AMAZON_STATION_GROUP_JIDS      TCC3:1203…@g.us,TCD4:…  (per-station war rooms)
- *   DARK_STORE_OPS_GROUP_JID       fallback if station JID missing
+ *   Station alerts send only when that station has a war-room JID.
  *   COMPANY_ID                     defaults to DropX production company
  */
 
@@ -88,7 +88,6 @@ const STATIC_WA_URLS = [
 ].map((u) => String(u || "").replace(/\/$/, "")).filter((u, i, arr) => u && arr.indexOf(u) === i);
 let waUrlCache = { urls: null, at: 0 };
 const TESTING_GROUP  = process.env.TESTING_GROUP_JID ?? "";   // set this to Dark Store Testing JID to test
-const FALLBACK_GROUP = process.env.DARK_STORE_OPS_GROUP_JID ?? "";
 const GC_BASE        = "https://eu.store-management.f3.amazon.dev";
 const STATE_DIR      = join(__dir, ".site-summary-state");
 const SUPABASE_URL   = (process.env.SUPABASE_URL || "https://uimajyffojydenqsegjv.supabase.co").replace(/\/$/, "");
@@ -112,6 +111,9 @@ const STORE_MAP = {
   "1435639d-7f28-478b-820b-619def7c267e": "TTA5",
   "46487da1-13b1-4c90-9c63-1f27572b966a": "TZC4",
   "f70fa43d-bcc3-4efd-8475-ef800adee1b1": "TFB7",
+  // Ready, not monitored until a war room exists:
+  // "525e276a-4b50-4fa0-a2f4-f923297625af": "TNH1",
+  // "1cd67cdb-1359-4928-af4b-e896c18f22ec": "TCB7",
 };
 const CODE_TO_STORE = Object.fromEntries(Object.entries(STORE_MAP).map(([id, code]) => [code, id]));
 
@@ -1000,7 +1002,7 @@ async function pollOnce() {
       const imageBase64 = imagePng.toString("base64");
 
       const clientRef = `ssmon_${createHash("sha1").update(`${station}|${Math.floor(Date.now() / (COOLDOWN_MS))}`).digest("hex").slice(0, 20)}`;
-      const to = TESTING_GROUP || stationGroupMap[station] || FALLBACK_GROUP;
+      const to = TESTING_GROUP || stationGroupMap[station];
       if (!to) { console.error(`[${station}] No WhatsApp group JID configured — skipping`); continue; }
 
       await sendWhatsApp({ to, clientRef, imageBase64, caption });

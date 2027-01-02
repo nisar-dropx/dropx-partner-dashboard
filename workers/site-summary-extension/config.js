@@ -28,6 +28,7 @@ const CONFIG = {
     TTA5: "120363425009535873@g.us",
     TZC4: "120363411844052790@g.us",
     TFB7: "120363432925308998@g.us",
+    // Add TNH1 / TCB7 here only after the war-room group is live.
   },
 
   // storeId → station code (from HAR analysis)
@@ -39,6 +40,9 @@ const CONFIG = {
     "1435639d-7f28-478b-820b-619def7c267e": "TTA5",
     "46487da1-13b1-4c90-9c63-1f27572b966a": "TZC4",
     "f70fa43d-bcc3-4efd-8475-ef800adee1b1": "TFB7",
+    // Ready, not monitored until a war room exists:
+    // "525e276a-4b50-4fa0-a2f4-f923297625af": "TNH1",
+    // "1cd67cdb-1359-4928-af4b-e896c18f22ec": "TCB7",
   },
 
   // Ordered list — extension cycles through these tabs in order

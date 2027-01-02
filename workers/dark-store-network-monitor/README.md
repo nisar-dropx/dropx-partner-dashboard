@@ -7,7 +7,7 @@ Zero-dependency Node.js agent that runs on **1–3 Windows PCs per Dark Store** 
 1. **Install Node.js 20 LTS** on the store PC if not already installed: https://nodejs.org (or run `winget install OpenJS.NodeJS.LTS`).
 2. **Extract** `dark-store-network-monitor.zip` to a permanent folder on the PC, e.g. `C:\DropX\dark-store-network-monitor\`.
 3. **Double-click `1-SETUP-STORE.bat`**.
-   - Enter the **Store Code** (e.g. `TCC3`, `TCD4`, `TTB3`, `TTA5`, `TZC4`, `TTG9`, `TFB7`).
+   - Enter the **Store Code** (e.g. `TCC3`, `TCD4`, `TTB3`, `TTA5`, `TZC4`, `TTG9`, `TFB7`, `TNH1`, `TCB7`).
    - Confirm the **PC Name / Agent ID** (press Enter to use the Windows computer name).
    - Confirm the **Load Balancer / Gateway URL** (auto-detected, usually `http://192.168.100.1` or `http://192.168.1.1`).
    - Enter the router username/password if this store uses a NetJunior NJ1600G (or press Enter to skip on other router brands — `ROUTER_TYPE=auto` will run in Generic Router Mode automatically).

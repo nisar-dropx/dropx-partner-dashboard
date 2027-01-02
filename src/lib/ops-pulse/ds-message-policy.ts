@@ -182,6 +182,10 @@ export function fallbackDsMessagePolicy(messageType: string): DsMessagePolicy {
       urgency: "high", frequency: "immediate", cooldownMinutes: 0,
       quietStartMinute: null, quietEndMinute: null, thresholdSeconds: null, enabled: true
     },
+    expiry_removed_flash: {
+      urgency: "high", frequency: "immediate", cooldownMinutes: 0,
+      quietStartMinute: null, quietEndMinute: null, thresholdSeconds: null, enabled: true
+    },
     report_bot_cold_chain: {
       urgency: "critical", frequency: "immediate", cooldownMinutes: 0,
       quietStartMinute: null, quietEndMinute: null, thresholdSeconds: null, enabled: true

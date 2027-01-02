@@ -30,7 +30,7 @@ Click the toolbar icon to open the popup:
 
 ## How it works
 
-- Cycles through all 7 stations (TTB3, TTG9, TCC3, TCD4, TTA5, TZC4, TFB7)
+- Cycles through all 7 live stations (TTB3, TTG9, TCC3, TCD4, TTA5, TZC4, TFB7). TNH1 and TCB7 stay out until their WhatsApp war rooms exist.
 - For each: switches the site dropdown, waits for data to load, reads the table
 - If any order's Acceptance Time ≥ 15s → builds a PNG image and sends via Report Bot worker
 - 5-minute cooldown per station to avoid repeat alerts

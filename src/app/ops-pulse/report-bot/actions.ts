@@ -80,6 +80,35 @@ function check<T>(result: { data: T | null; error: { message: string } | null },
   return result.data as T;
 }
 
+/** PostgREST caps a single response at 1000 rows, so bulk dismiss must walk the queue in pages. */
+async function dismissSubmissionBatches(
+  db: ReturnType<typeof reportBotDb>,
+  opts: {
+    companyId: string;
+    groupIds: string[];
+    statuses: string[];
+    patch: Record<string, string>;
+    context: string;
+  }
+) {
+  const dismissed: string[] = [];
+  for (;;) {
+    const page = check(await db.from("report_bot_submissions")
+      .select("id")
+      .eq("company_id", opts.companyId)
+      .in("group_id", opts.groupIds)
+      .in("status", opts.statuses)
+      .order("id")
+      .limit(200), `${opts.context} load`) as Array<{ id: string }>;
+    if (!page.length) break;
+    const ids = page.map((row) => row.id);
+    const updated = check(await db.from("report_bot_submissions").update(opts.patch).in("id", ids).in("status", opts.statuses).select("id"), opts.context) as Array<{ id: string }>;
+    dismissed.push(...updated.map((row) => row.id));
+    if (!updated.length || page.length < 200) break;
+  }
+  return dismissed;
+}
+
 async function scopedGroup(authorization: ReportBotAuthorization, companyId: string, groupId: string) {
   const group = check(await reportBotDb().from("report_bot_groups").select("id,location_id,is_enabled,wa_group_id,mode,group_name,workspace").eq("company_id", companyId).eq("id", groupId).maybeSingle(), "Load group");
   if (!group || !canSeeGroup(authorization, group)) throw new Error("This group is not available to you.");
@@ -541,20 +570,29 @@ export async function closeStuckReviewQueue(form: FormData) {
     if (!groupIds.length) return { notice: "No groups in scope." };
     const now = new Date().toISOString();
 
-    const waiting = check(await db.from("report_bot_submissions").update({
-      status: "rejected",
-      status_reason: "Closed in bulk — switching to image scraper checks.",
-      reviewed_by: authorization.userId,
-      reviewed_at: now,
-      updated_at: now
-    }).eq("company_id", companyId).in("group_id", groupIds).eq("status", "awaiting_approval").select("id"), "Close waiting") as Array<{ id: string }>;
+    const waiting = await dismissSubmissionBatches(db, {
+      companyId,
+      groupIds,
+      statuses: ["awaiting_approval"],
+      patch: {
+        status: "rejected",
+        status_reason: "Closed in bulk — switching to image scraper checks.",
+        reviewed_by: authorization.userId,
+        reviewed_at: now,
+        updated_at: now
+      },
+      context: "Close waiting"
+    });
 
     if (waiting.length) {
-      await db.from("report_bot_outbox").update({
-        status: "cancelled",
-        status_reason: "Waiting queue closed in bulk.",
-        updated_at: now
-      }).in("submission_id", waiting.map((row) => row.id)).eq("status", "pending");
+      for (let i = 0; i < waiting.length; i += 200) {
+        const ids = waiting.slice(i, i + 200);
+        await db.from("report_bot_outbox").update({
+          status: "cancelled",
+          status_reason: "Waiting queue closed in bulk.",
+          updated_at: now
+        }).in("submission_id", ids).eq("status", "pending");
+      }
       await db.from("report_bot_review_items").update({
         review_status: "dismissed",
         status_reason: "Closed in bulk — switching to image scraper checks.",
@@ -564,13 +602,19 @@ export async function closeStuckReviewQueue(form: FormData) {
       }).eq("company_id", companyId).in("group_id", groupIds).in("review_status", ["draft_ready", "observe_only", "approved"]);
     }
 
-    const failed = check(await db.from("report_bot_submissions").update({
-      status: "rejected",
-      status_reason: "Dismissed AI provider failure — image scraper is now primary for completion reports.",
-      reviewed_by: authorization.userId,
-      reviewed_at: now,
-      updated_at: now
-    }).eq("company_id", companyId).in("group_id", groupIds).in("status", ["failed", "blocked"]).select("id"), "Dismiss failed") as Array<{ id: string }>;
+    const failed = await dismissSubmissionBatches(db, {
+      companyId,
+      groupIds,
+      statuses: ["failed", "blocked"],
+      patch: {
+        status: "rejected",
+        status_reason: "Dismissed AI provider failure — image scraper is now primary for completion reports.",
+        reviewed_by: authorization.userId,
+        reviewed_at: now,
+        updated_at: now
+      },
+      context: "Dismiss failed"
+    });
 
     // Drop broken Groq fallback so cascade does not keep writing Needs attention rows.
     const settings = check(await db.from("report_bot_settings").select("ai_fallback_provider,ai_fallback_model").eq("company_id", companyId).maybeSingle(), "Load AI settings") as {

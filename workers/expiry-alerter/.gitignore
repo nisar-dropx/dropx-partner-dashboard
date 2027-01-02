@@ -1,0 +1,8 @@
+*.har
+.env
+.env.local
+!.env.example
+state/
+node_modules/
+out/
+*.log
