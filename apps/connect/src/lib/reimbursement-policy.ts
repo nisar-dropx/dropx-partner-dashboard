@@ -1,4 +1,5 @@
 export type ExpensePolicyQuote = {
+  mileage?: import("./expense-day").Mileage;
   id: string; category_id?: string; head_name: string; claimed_amount: number; limit_amount: number | null;
   limit_basis: "per_day" | "per_item" | "per_km" | "not_allowed" | null; already_used: number; permissible_amount: number | null;
   expense_allowed?: boolean;

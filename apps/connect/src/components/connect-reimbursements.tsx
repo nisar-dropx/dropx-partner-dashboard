@@ -1,5 +1,6 @@
 "use client";
 
+import { calculateMileage, mileageLabel, mileageRates, proofKind, travelCategory, validateDays, type ProofKind, type Vehicle } from "@/lib/expense-day";
 import { AlertTriangle, Check, ChevronDown, CircleDollarSign, CircleHelp, ClipboardList, Download, FileText, MapPin, Plus, ReceiptText, RotateCcw, Search, ShieldCheck, Trash2, Upload, UserRoundCheck, WalletCards, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 import { todayInIndia } from "@/lib/india-date";
@@ -21,7 +22,8 @@ import { expensePolicyMessage, type ExpensePolicyQuote } from "@/lib/reimburseme
 
 type Category = { id: string; code: string; name: string; show_in_expense_requests: boolean; description?: string | null; receipt_required: boolean; receipt_threshold: number; per_item_limit?: number | null; per_day_limit?: number | null };
 type Station = { id: string; code: string; name: string; region?: string | null; cluster?: string | null };
-type ExpenseItem = { id: string; categoryId: string; expenseDate: string; merchant: string; description: string; amount: string; quantity: string };
+type EntryFile = { file: File; proof: ProofKind };
+type ExpenseItem = { mode: "" | "fare" | Vehicle; opening: string; closing: string; files: EntryFile[]; id: string; categoryId: string; expenseDate: string; merchant: string; description: string; amount: string; quantity: string };
 type PreRequest = {
   id: string; request_no: string; purpose: string; purpose_code?: string | null; purpose_label?: string | null;
   estimated_amount?: number | null; trip_from?: string | null; trip_to?: string | null; notes?: string | null;
@@ -39,6 +41,7 @@ type Claim = {
   payment?: { request_no: string; status: string; approval_status?: string | null; utr_cin?: string | null; bank_status?: string | null; bank_processing_remarks?: string | null; processed_at?: string | null } | null;
 };
 type Payload = {
+  carAllowed?: boolean;
   policyDocument?: { id: string; title: string; version_label: string; effective_from: string } | null;
   categories: Category[];
   stations: Station[];
@@ -54,7 +57,7 @@ type ApprovalGuide = {
 type PreparedReceiptUpload = { contentType: string; fileName: string; path: string; signedUrl: string; size: number };
 
 function uid() { return typeof crypto !== "undefined" && crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`; }
-function newItem(): ExpenseItem { return { id: uid(), categoryId: "", expenseDate: todayInIndia(), merchant: "", description: "", amount: "", quantity: "" }; }
+function newItem(): ExpenseItem { return { id: uid(), mode:"", opening:"", closing:"", files:[], categoryId: "", expenseDate: todayInIndia(), merchant: "", description: "", amount: "", quantity: "" }; }
 function money(value: number | string | null | undefined) { return `₹${Number(value ?? 0).toLocaleString("en-IN", { maximumFractionDigits: 2 })}`; }
 function dateTime(value: string) { return new Date(value).toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short", timeZone: "Asia/Kolkata" }); }
 function first<T>(value: T | T[] | null | undefined) { return Array.isArray(value) ? value[0] : value; }
@@ -163,6 +166,7 @@ export function ConnectReimbursements({ account, active = true }: { account: App
   const [expectedExpenses, setExpectedExpenses] = useState<ExpectedExpenses>(emptyExpectedExpenses());
   const [purpose, setPurpose] = useState("");
   const [items, setItems] = useState<ExpenseItem[]>([newItem()]);
+  const [removedDocuments, setRemovedDocuments] = useState<string[]>([]);
   const [receipts, setReceipts] = useState<File[]>([]);
   const [supportingDocuments, setSupportingDocuments] = useState<File[]>([]);
   const [keepExistingDocuments, setKeepExistingDocuments] = useState(true);
@@ -243,7 +247,9 @@ export function ConnectReimbursements({ account, active = true }: { account: App
     [data?.claims, editingClaimId]
   );
   const existingDocuments = editingClaim?.attachments ?? [];
-  const keepsExistingReceipts = keepExistingDocuments && existingDocuments.some((attachment) => attachment.document_kind !== "supporting_approval");
+  const retained = existingDocuments.filter(file => keepExistingDocuments && !removedDocuments.includes(file.id)
+    && (!file.item_id || items.some(i => i.id === file.item_id && (proofKind(file.file_name) === "bill" || i.mode === "bike" || i.mode === "car"))));
+  const dayFiles = items.flatMap(item => item.files.map(entry => ({...entry,itemId:item.id})));
   const today = todayInIndia();
   const selectedStations = useMemo(
     () => (data?.stations ?? []).filter((station) => selectedStationIds.includes(station.id)),
@@ -268,7 +274,18 @@ export function ConnectReimbursements({ account, active = true }: { account: App
   );
 
   function changeItem(id: string, changes: Partial<ExpenseItem>) {
-    setItems((current) => current.map((item) => item.id === id ? { ...item, ...changes } : item));
+    setItems(current => current.map(item => {
+      if (item.id !== id) return item;
+      const next = {...item,...changes};
+      if (next.mode === "bike" || next.mode === "car") {
+        try {
+          const trip = calculateMileage(next.mode,next.opening,next.closing);
+          next.amount = String(trip.amount);
+          next.quantity = String(trip.distance);
+        } catch { next.amount = ""; next.quantity = ""; }
+      }
+      return next;
+    }));
   }
 
   function setExpectedAmount(key: ExpectedExpenseKey, raw: string) {
@@ -302,8 +319,9 @@ export function ConnectReimbursements({ account, active = true }: { account: App
     setPurpose(request.purpose_label || request.purpose);
     setTripFrom(request.trip_from ?? "");
     setTripTo(request.trip_to ?? "");
-    setItems([newItem()]);
+    setItems([{...newItem(),expenseDate:request.trip_from || today}]);
     setReceipts([]);
+    setRemovedDocuments([]);
     setSupportingDocuments([]);
     setEditingClaimId(null);
     setTab("claims");
@@ -409,11 +427,25 @@ export function ConnectReimbursements({ account, active = true }: { account: App
     event.preventDefault(); setSaving(true); setError(""); setNotice("");
     try {
       if (!editingClaimId && !selectedRequestId) throw new Error("Select an approved request before submitting a claim.");
-      if (!receipts.length && !keepsExistingReceipts) throw new Error("Attach at least one receipt image or PDF.");
+      validateDays(items.map(item => ({
+        expenseDate:item.expenseDate, mileage:item.mode === "bike" || item.mode === "car" ? calculateMileage(item.mode,item.opening,item.closing) : undefined
+      })),tripFrom,tripTo);
+      for (const item of items) {
+        if (data?.categories.find(c => c.id === item.categoryId)?.code === "FOOD" && !item.files.some(f => f.proof === "bill")
+          && !retained.some(f => f.item_id === item.id && proofKind(f.file_name) === "bill"))
+          throw new Error(`Attach the food bill for ${item.expenseDate} on that entry.`);
+      }
+      if (dayFiles.length > 100) throw new Error("Attach up to 100 files across expense entries.");
       if (items.some((item) => item.expenseDate > today)) throw new Error("An expense date cannot be in the future. Correct the date on each expense line.");
-      const uploadedReceipts = receipts.length ? await prepareAndUploadReceipts(account, receipts) : [];
+      const uploadedReceipts: Array<Awaited<ReturnType<typeof prepareAndUploadReceipts>>[number] & {itemId?:string; proof?:ProofKind}> = [];
       let uploadedSupporting: Awaited<ReturnType<typeof prepareAndUploadReceipts>> = [];
       try {
+        for (let start=0; start<dayFiles.length; start+=20) {
+          const batch = dayFiles.slice(start,start+20);
+          const uploaded = await prepareAndUploadReceipts(account,batch.map(entry => entry.file));
+          uploadedReceipts.push(...uploaded.map((file,i) => ({...file,itemId:batch[i].itemId,proof:batch[i].proof})));
+        }
+        if (receipts.length) uploadedReceipts.push(...await prepareAndUploadReceipts(account,receipts));
         uploadedSupporting = supportingDocuments.length ? await prepareAndUploadReceipts(account, supportingDocuments) : [];
       } catch (reason) {
         discardPreparedReceipts(account, uploadedReceipts.map((receipt) => receipt.path));
@@ -428,7 +460,8 @@ export function ConnectReimbursements({ account, active = true }: { account: App
       form.set("tripTo", tripTo);
       form.set("claimRequestId", selectedRequestId);
       if (editingClaimId) form.set("claimId", editingClaimId);
-      form.set("items", JSON.stringify(items.map((item) => ({ ...item, amount: Number(item.amount) }))));
+      form.set("items", JSON.stringify(items.map(({ files: _files,...item }) => ({ ...item, amount: Number(item.amount) }))));
+      form.set("removedDocuments", JSON.stringify(removedDocuments));
       form.set("uploadedReceipts", JSON.stringify(uploadedReceipts));
       form.set("uploadedSupportingDocuments", JSON.stringify(uploadedSupporting));
       if (editingClaimId && keepExistingDocuments) form.set("keepExistingDocuments", "1");
@@ -455,20 +488,25 @@ export function ConnectReimbursements({ account, active = true }: { account: App
     setTripFrom(claim.trip_from ?? "");
     setTripTo(claim.trip_to ?? "");
     setItems(claim.items.map((item) => ({
-      id: uid(),
+      id: item.id,
+      mode: item.finance_policy_snapshot?.mileage?.vehicle || "",
+      opening: String(item.finance_policy_snapshot?.mileage?.opening ?? ""),
+      closing: String(item.finance_policy_snapshot?.mileage?.closing ?? ""),
+      files: [],
       categoryId: first(item.hr_expense_categories)?.id ?? "",
       expenseDate: item.expense_date,
-      merchant: item.merchant ?? "",
+      merchant: item.finance_policy_snapshot?.mileage ? "" : item.merchant ?? "",
       description: item.description,
-      quantity: item.finance_policy_snapshot?.quantity ? String(item.finance_policy_snapshot.quantity) : "",
+      quantity: first(item.hr_expense_categories)?.code === "FOOD" ? "1" : item.finance_policy_snapshot?.quantity ? String(item.finance_policy_snapshot.quantity) : "",
       amount: String(item.amount)
     })));
     setReceipts([]);
+    setRemovedDocuments([]);
     setSupportingDocuments([]);
     setKeepExistingDocuments(true);
     setExpanded(null);
     setTab("claims");
-    setNotice("Correct the returned claim and resubmit. Your attached receipts are kept; add any document the approver asked for.");
+    setNotice("Review each date, choose the travel type and attach each food bill. Existing trip documents are kept by default.");
   }
 
   return <section className="dx-expenses">
@@ -686,7 +724,7 @@ export function ConnectReimbursements({ account, active = true }: { account: App
         {editingClaimId ? <div className="dx-alert warning">You are correcting a returned claim. Previous decisions remain in the audit timeline.{editingClaim?.return_reason ? <><br /><strong>Returned because:</strong> {editingClaim.return_reason}</> : null}</div> : null}
         <section className="dx-expense-summary">
           <div><ReceiptText /><span><small>Report total</small><strong>{money(total)}</strong></span></div>
-          <div><FileText /><span><small>Documents</small><strong>{receipts.length + supportingDocuments.length + (keepExistingDocuments ? existingDocuments.length : 0)}</strong></span></div>
+          <div><FileText /><span><small>Documents</small><strong>{receipts.length + dayFiles.length + supportingDocuments.length + retained.length}</strong></span></div>
         </section>
         <section className="dx-expense-card">
           <h2>Claim against approved request</h2>
@@ -713,16 +751,20 @@ export function ConnectReimbursements({ account, active = true }: { account: App
             <label>Visit from<input onChange={(event) => setTripFrom(event.target.value)} type="date" value={tripFrom} /></label>
             <label>Visit to<input min={tripFrom || undefined} onChange={(event) => setTripTo(event.target.value)} type="date" value={tripTo} /></label>
           </div>
-          {selectedRequest ? <p className="dx-expense-help">Linked request {selectedRequest.request_no}. Receipts are merged into one PDF for approvers.</p> : null}
+          {selectedRequest ? <p className="dx-expense-help">Linked request {selectedRequest.request_no}. Attach each bill to the expense it covers.</p> : null}
         </section>
         <section className="dx-expense-card">
           <header>
-            <div><h2>Expense lines</h2><p>Add every bill. For a hotel or daily-allowance bill covering several days, enter the first date and the number of days / nights.</p></div>
-            <button className="dx-small-action" onClick={() => setItems((current) => [...current, newItem()])} type="button"><Plus /> Add line</button>
+            <div><h2>Expense lines</h2><p>Add a separate entry for each date and category. Enter food bills by day and one odometer pair per mileage day.</p></div>
+            <button className="dx-small-action" onClick={() => setItems(current => [...current, {...newItem(),expenseDate:current.at(-1)?.expenseDate || tripFrom || today}])} type="button"><Plus /> Add line</button>
           </header>
           <div className="dx-expense-lines">{items.map((item, index) => {
             const category = data?.categories.find((entry) => entry.id === item.categoryId);
             const quote = policyQuotes.find((line) => line.id === item.id && line.category_id === item.categoryId);
+            const driving = item.mode === "bike" || item.mode === "car";
+            const food = category?.code === "FOOD";
+            const multiDay = !food && !driving && quote?.limit_basis === "per_day";
+            const attached = existingDocuments.filter(file => file.item_id === item.id);
             return <article key={item.id}>
               <header>
                 <strong>#{index + 1}</strong>
@@ -731,14 +773,46 @@ export function ConnectReimbursements({ account, active = true }: { account: App
                 {items.length > 1 ? <button aria-label="Remove expense line" onClick={() => setItems((current) => current.filter((entry) => entry.id !== item.id))} type="button"><Trash2 /></button> : null}
               </header>
               <div className="dx-expense-line-grid">
-                <label>Category<select onChange={(event) => changeItem(item.id, { categoryId: event.target.value, quantity: "" })} required value={item.categoryId}><option value="">Select</option>{data?.categories.map((entry) => <option key={entry.id} value={entry.id}>{entry.name}</option>)}</select></label>
-                <label>{quote?.limit_basis === "per_day" ? "First date" : "Date"}<input max={today} onChange={(event) => changeItem(item.id, { expenseDate: event.target.value })} required type="date" value={item.expenseDate} /></label>
-                <label>Amount<input min="0.01" onChange={(event) => changeItem(item.id, { amount: event.target.value })} required step="0.01" type="number" value={item.amount} /></label>
-                {quote?.limit_basis === "per_day" ? <label>Days / nights<input min="1" max="31" step="1" type="number" inputMode="numeric" value={item.quantity || "1"} onChange={event => changeItem(item.id, { quantity: event.target.value })} /></label> : null}
-                {quote?.limit_basis === "per_km" ? <label>Distance (km)<input min="0.001" max="100000" step="0.001" type="number" inputMode="decimal" required value={item.quantity} onChange={event => changeItem(item.id, { quantity: event.target.value })} /></label> : null}
-                <label>Merchant<input maxLength={160} onChange={(event) => changeItem(item.id, { merchant: event.target.value })} placeholder="Vendor / hotel" value={item.merchant} /></label>
+                <label>Category<select onChange={(event) => changeItem(item.id, { categoryId: event.target.value, mode:"", opening:"",closing:"",quantity: "", amount: driving ? "" : item.amount, files:item.files.filter(f=>f.proof === "bill") })} required value={item.categoryId}><option value="">Select</option>{data?.categories.map((entry) => <option key={entry.id} value={entry.id}>{entry.name}</option>)}</select></label>
+                <label>{multiDay ? "First date" : "Date"}<input max={today} onChange={(event) => changeItem(item.id, { expenseDate: event.target.value })} required type="date" value={item.expenseDate} /></label>
+                {travelCategory(category?.code) && <label>Travel type<select required value={item.mode} onChange={event => changeItem(item.id,{
+                  mode:event.target.value as ExpenseItem["mode"],quantity:"",amount:event.target.value === "fare" && !driving ? item.amount : "",opening:"",closing:"",files:item.files.filter(f => f.proof === "bill")
+                })}>
+                  <option value="">Choose travel type</option>
+                  <option value="bike">Own bike · ₹{mileageRates.bike}/km</option>
+                  {data?.carAllowed && <option value="car">Own car · ₹{mileageRates.car}/km</option>}
+                  <option value="fare">Other travel · tickets or fares only</option>
+                </select></label>}
+                {item.mode === "fare" && <small className="wide">Use tickets or transport receipts here. Personal fuel must be claimed through vehicle mileage.</small>}
+                {driving && <>
+                  <label>Opening km<input type="number" inputMode="decimal" min="0" step="0.001" required value={item.opening} onChange={e=>changeItem(item.id,{opening:e.target.value})}/></label>
+                  <label>Closing km<input type="number" inputMode="decimal" min="0" step="0.001" required value={item.closing} onChange={e=>changeItem(item.id,{closing:e.target.value})}/></label>
+                  <output className="wide dx-trip-result" aria-live="polite">{item.quantity ? `${item.quantity} km × ₹${mileageRates[item.mode as Vehicle]} = ${money(item.amount)}` : item.opening && item.closing ? "Check readings. Closing km must exceed opening km." : "Enter both readings to calculate reimbursement."}</output>
+                </>}
+                {!driving && <label>Amount<input min="0.01" onChange={(event) => changeItem(item.id, { amount: event.target.value })} required step="0.01" type="number" value={item.amount} /></label>}
+                {multiDay ? <label>Days / nights<input min="1" max="31" step="1" type="number" inputMode="numeric" value={item.quantity || "1"} onChange={event => changeItem(item.id, { quantity: event.target.value })} /></label> : null}
+                {!driving && quote?.limit_basis === "per_km" ? <label>Distance (km)<input min="0.001" max="100000" step="0.001" type="number" inputMode="decimal" required value={item.quantity} onChange={event => changeItem(item.id, { quantity: event.target.value })} /></label> : null}
+                {!driving && <label>Merchant<input maxLength={160} onChange={(event) => changeItem(item.id, { merchant: event.target.value })} placeholder="Vendor / hotel" value={item.merchant} /></label>}
                 <label className="wide">Description<input maxLength={500} onChange={(event) => changeItem(item.id, { description: event.target.value })} placeholder="What was this expense for?" required value={item.description} /></label>
               </div>
+              {category && <div className="dx-line-files">
+                {(driving ? ["opening","closing"] as const : ["bill"] as const).map(proof => <label key={proof}>
+                  {proof === "bill" ? food ? "Food bills · required" : "Bills for this entry" : proof === "opening" ? "Opening photo · optional" : "Closing photo · optional"}
+                  <input type="file" multiple={proof === "bill"} accept={proof === "bill" ? "image/jpeg,image/png,image/webp,application/pdf" : "image/jpeg,image/png,image/webp"} onChange={event=>{
+                    const files = Array.from(event.target.files ?? []);
+                    event.target.value = "";
+                    if (!files.length) return;
+                    if (files.some(f => f.size > 10485760 || !f.size)) {setError("Choose non-empty files up to 10 MB each."); return;}
+                    changeItem(item.id,{files:[...item.files.filter(f=> proof === "bill" || f.proof !== proof),...files.map(file=>({file,proof}))]});
+                    if (proof !== "bill") setRemovedDocuments(prev => [...prev,...attached.filter(f=>proofKind(f.file_name)===proof).map(f=>f.id)]);
+                  }}/>
+                </label>)}
+                {item.files.map(({file,proof},i)=><div className="dx-line-file" key={i}><span>{proof} · {file.name}</span><button type="button" onClick={()=>changeItem(item.id,{files:item.files.filter((_,n)=>n!==i)})}>Remove</button></div>)}
+                {attached.map(file => <div className="dx-line-file" key={file.id}>
+                  <a href={file.url || undefined} target="_blank" rel="noreferrer">{file.file_name}</a>
+                  {keepExistingDocuments && <button type="button" onClick={()=>setRemovedDocuments(old=>old.includes(file.id)?old.filter(id=>id!==file.id):[...old,file.id])}>{removedDocuments.includes(file.id) ? "Undo removal" : "Remove"}</button>}
+                </div>)}
+              </div>}
               {category ? <p role="status" className="dx-expense-help">{policyLoading ? "Checking Finance policy…" : quote ? expensePolicyMessage(quote) : "Policy check unavailable. Submission will be checked by the server."}</p> : null}
             </article>;
           })}</div>
@@ -746,27 +820,27 @@ export function ConnectReimbursements({ account, active = true }: { account: App
           {policyQuotes.some(line => line.excess_amount > 0) ? <p className="dx-alert warning">Bill total {money(total)} · Maximum payable {money(policyQuotes.reduce((sum,line)=>sum+Number(line.eligible_amount),0))}{policyQuotes.some(line => line.special_approver_user_id) ? " subject to special approval. Your full bill amount is retained." : ". The excess will not be reimbursed."}</p> : null}
         </section>
         <section className="dx-expense-card">
-          <h2>Receipts</h2>
-          <p className="dx-expense-help">Upload multiple images or PDFs. They are merged into a single PDF before storage.</p>
+          <h2>Other documents</h2>
+          <p className="dx-expense-help">For documents covering the whole trip. Add food bills and odometer photos on the individual entries above.</p>
           {editingClaimId && existingDocuments.length ? <>
-            <ul className="dx-expense-file-list">{existingDocuments.map((attachment) => <li key={attachment.id}>
+            <ul className="dx-expense-file-list">{existingDocuments.filter(a=>!a.item_id).map((attachment) => <li key={attachment.id}>
               <FileText /><span>{documentLabel(attachment)}</span><small>{keepExistingDocuments ? "Attached" : "Will be replaced"}</small>
               {attachment.url ? <a aria-label={`View ${documentLabel(attachment)}`} href={attachment.url} rel="noreferrer" target="_blank"><Download /></a> : <i />}
             </li>)}</ul>
             <label className="dx-expense-keep-documents">
               <input checked={keepExistingDocuments} onChange={(event) => setKeepExistingDocuments(event.target.checked)} type="checkbox" />
-              <span>Keep the documents already attached<small>New files are added to the same pack. Untick to replace everything with new uploads.</small></span>
+              <span>Keep the documents already attached<small>Untick to replace all previous documents, including line attachments.</small></span>
             </label>
           </> : null}
           <label className="dx-expense-upload">
             <Upload />
-            <span><strong>{keepsExistingReceipts ? "Add more receipts" : "Add images or PDFs"}</strong><small>PDF, JPG, PNG, WebP · max 10 MB each</small></span>
+            <span><strong>Add trip documents · optional</strong><small>PDF, JPG, PNG, WebP · max 10 MB each</small></span>
             <input accept="application/pdf,image/jpeg,image/png,image/webp" multiple onChange={(event) => {
               // The input is cleared so the same file can be picked again after removal.
               const picked = Array.from(event.target.files ?? []);
               event.target.value = "";
               setReceipts((current) => addPickedFiles(current, picked, 20));
-            }} required={receipts.length === 0 && !keepsExistingReceipts} type="file" />
+            }} type="file" />
           </label>
           {receipts.length ? <ul className="dx-expense-file-list">{receipts.map((file, index) => <li key={`${file.name}-${file.size}-${file.lastModified}`}><FileText /><span>{file.name}</span><small>{Math.ceil(file.size / 1024)} KB</small><button aria-label={`Remove ${file.name}`} onClick={() => setReceipts((current) => current.filter((_, position) => position !== index))} type="button"><X /></button></li>)}</ul> : null}
         </section>
@@ -807,13 +881,14 @@ export function ConnectReimbursements({ account, active = true }: { account: App
             {claim.items.map((item) => <div className="dx-expense-row" key={item.id}>
               <span>
                 <strong>{first(item.hr_expense_categories)?.name ?? "Expense"}</strong>
-                <small>{item.expense_date}{Number(item.finance_policy_snapshot?.days) > 1 ? ` · ${item.finance_policy_snapshot?.days} days / nights` : ""} · {item.merchant || item.description}</small>
+                <small>{item.expense_date}{Number(item.finance_policy_snapshot?.days) > 1 ? ` · ${item.finance_policy_snapshot?.days} days / nights` : ""} · {item.finance_policy_snapshot?.mileage ? mileageLabel(item.finance_policy_snapshot.mileage) : item.merchant || item.description}</small>
+                {claim.attachments.filter(a=>a.item_id===item.id).map(a=><a key={a.id} href={a.url || undefined} target="_blank" rel="noreferrer">{a.file_name}</a>)}
                 {Number(item.approved_amount ?? item.amount) < Number(item.amount) ? <small>Claimed {money(item.amount)}</small> : null}
                 {item.finance_policy_snapshot ? <small>{expensePolicyMessage(item.finance_policy_snapshot)}</small> : null}
               </span>
               <b>{money(item.approved_amount ?? item.amount)}</b>
             </div>)}
-            {claim.attachments.filter((attachment) => attachment.url).map((attachment) => (
+            {claim.attachments.filter((attachment) => !attachment.item_id && attachment.url).map((attachment) => (
               <a href={attachment.url ?? "#"} key={attachment.id} rel="noreferrer" target="_blank"><FileText /> {documentLabel(attachment)}</a>
             ))}
           </section>
