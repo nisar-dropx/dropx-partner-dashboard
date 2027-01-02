@@ -56,9 +56,18 @@ function isRangeTooShort(error) {
   return /\b400\b/.test(msg) && /ALERTS_RANGE_TOO_SHORT|range.?too.?short/i.test(msg);
 }
 
+function isProofFailure(error) {
+  const msg = String(error?.message ?? error ?? "");
+  return /PROOF_REQUIRED|PROOF_INVALID/i.test(msg);
+}
+
+function isProofRequired(error) {
+  return /PROOF_REQUIRED/i.test(String(error?.message ?? error ?? ""));
+}
+
 function isAuthFailure(error) {
   const msg = String(error?.message ?? error ?? "");
-  if (isRateLimited(error) || isRangeTooShort(error) || /\b400\b/.test(msg)) return false;
+  if (isRateLimited(error) || isRangeTooShort(error) || isProofFailure(error) || /\b400\b/.test(msg)) return false;
   return /\b401\b|\b403\b|unauthorized|auth[_ ]?token|session\s*(expired|invalid)|LOGIN_/i.test(msg);
 }
 
@@ -107,7 +116,12 @@ async function jsonFetch(url, { method = "GET", headers = {}, body } = {}) {
     data = { raw: text };
   }
   if (!res.ok) {
-    const msg = data?.message ?? data?.error ?? data?.code ?? text?.slice(0, 200) ?? res.statusText;
+    const parts = [data?.code, data?.message ?? data?.error]
+      .filter((value) => value != null && String(value).trim())
+      .map((value) => String(value).trim());
+    const msg = parts.length
+      ? [...new Set(parts)].join(" ")
+      : (text?.slice(0, 200) ?? res.statusText);
     throw new Error(`Datoms ${method} ${url}: ${res.status} ${msg}`);
   }
   return data;
@@ -626,13 +640,20 @@ export class DatomsClient {
 
     const fails = await this.readAuthFailCount();
     if (fails.count >= MAX_AUTH_FAILURES) {
-      await this.writeLoginBackoff(
-        `Stopped after ${fails.count} consecutive Datoms auth failures`,
-        LOGIN_BACKOFF_SEC
-      );
-      throw new Error(
-        `Datoms login blocked after ${fails.count} consecutive failures. Ops alert path engaged; will not keep trying.`
-      );
+      const previousUntil = await this.readBackoffUntil();
+      // After the 25h window elapses, allow one recovery login. Re-arming here
+      // would trap a dead stored session forever.
+      if (previousUntil > Date.now() || previousUntil === 0) {
+        if (previousUntil === 0) {
+          await this.writeLoginBackoff(
+            `Stopped after ${fails.count} consecutive Datoms auth failures`,
+            LOGIN_BACKOFF_SEC
+          );
+        }
+        throw new Error(
+          `Datoms login blocked after ${fails.count} consecutive failures. Ops alert path engaged; will not keep trying.`
+        );
+      }
     }
 
     const locked = await this.acquireLoginLock();
@@ -731,6 +752,17 @@ export class DatomsClient {
       this.sessionBound = true;
 
       await this.persistSession();
+      // Persist first so a later proof mismatch cannot trigger another login.
+      try {
+        await this.verifyBoundSession();
+      } catch (error) {
+        if (await this.storedTokenStillRecognized()) {
+          throw new Error(
+            "Datoms rejected the DPoP proof for the stored session. The stored token is still recognized; this request will not sign in again."
+          );
+        }
+        throw error;
+      }
     } finally {
       await this.releaseLoginLock();
     }
@@ -793,7 +825,14 @@ export class DatomsClient {
     try {
       return await run(this.sessionBound);
     } catch (error) {
-      if (!isAuthFailure(error)) throw error;
+      if (isProofRequired(error) && this.privateKey) {
+        try {
+          return await run(true);
+        } catch (proofRetryError) {
+          error = proofRetryError;
+        }
+      }
+      if (!isAuthFailure(error) && !isProofFailure(error)) throw error;
 
       // Stale local copy — reload the durable session once. Never mint a new login here.
       await this.clearLocalSession();
@@ -801,16 +840,64 @@ export class DatomsClient {
       if (fresh) {
         await this.applySession(fresh);
         try {
-          return await run(this.sessionBound);
+          return await run(this.sessionBound || Boolean(this.privateKey));
         } catch (retryError) {
-          if (!isAuthFailure(retryError)) throw retryError;
+          if (isProofRequired(retryError) && this.privateKey) {
+            try {
+              return await run(true);
+            } catch (proofRetryError) {
+              retryError = proofRetryError;
+            }
+          }
+          if (!isAuthFailure(retryError) && !isProofFailure(retryError)) throw retryError;
+          error = retryError;
         }
+      }
+
+      // A 401 is not automatically a dead token. Datoms returns PROOF_REQUIRED
+      // for a live token that still needs DPoP, and can briefly return
+      // Unauthorized Access while a bound proof is settling.
+      if (await this.storedTokenStillRecognized()) {
+        throw new Error(
+          "Datoms rejected the DPoP proof for the stored session. The stored token is still recognized; this request will not sign in again."
+        );
+      }
+
+      // Login only after the stored token itself is confirmed dead. Keep-alive
+      // sets allowLogin=false, so this path is poll-only and still honours backoff.
+      const backoffUntil = await this.readBackoffUntil();
+      if (this.allowLogin && !(backoffUntil > Date.now())) {
+        await this.clearSession();
+        await this.ensureSession({ forceLogin: true });
+        return await run(this.sessionBound);
       }
 
       throw new Error(
         "Datoms session rejected. Reuse the stored session or wait for the login lock; this request will not sign in again."
       );
     }
+  }
+
+  async storedTokenStillRecognized() {
+    if (!this.authToken) return false;
+    const url = `${API_BASE}/customers/${this.customerId}/options-single-app`;
+    try {
+      await jsonFetch(url, { headers: { auth_token: this.authToken } });
+      return true;
+    } catch (error) {
+      return isProofRequired(error);
+    }
+  }
+
+  async verifyBoundSession() {
+    // Direct request: authedFetch here could treat a proof miss as a dead
+    // session and log in again immediately after persist.
+    const url = `${API_BASE}/customers/${this.customerId}/options-single-app`;
+    const headers = { auth_token: this.authToken };
+    if (this.privateKey && this.publicJwk) {
+      headers.dpop = await mintDpop(this.privateKey, "GET", url, this.publicJwk);
+    }
+    await jsonFetch(url, { headers });
   }
 
   async fetchEvents({ generatedAfter, generatedBefore } = {}) {
@@ -1099,6 +1186,8 @@ export const datomsAuthInternals = {
   DATOMS_OPS_ALERT_JID,
   isRateLimited,
   isAuthFailure,
+  isProofFailure,
+  isProofRequired,
   isRangeTooShort,
   isPlaceholderToken,
   isUnboundKey,

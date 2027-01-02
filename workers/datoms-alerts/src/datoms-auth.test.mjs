@@ -1,10 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { generateKeyPair, exportJWK } from "jose";
 import { DatomsClient, datomsAuthInternals, isUnboundKey, publicJwkForDpop, toUnixSeconds } from "./datoms.mjs";
 
 const {
   isRateLimited,
   isAuthFailure,
+  isProofFailure,
   isRangeTooShort,
   isPlaceholderToken,
   pickToken,
@@ -12,6 +14,13 @@ const {
   MAX_AUTH_FAILURES,
   DATOMS_OPS_ALERT_JID
 } = datomsAuthInternals;
+
+async function boundSessionKeys() {
+  const { privateKey, publicKey } = await generateKeyPair("ES256", { extractable: true });
+  const privateKeyJwk = await exportJWK(privateKey);
+  const publicJwk = publicJwkForDpop(await exportJWK(publicKey));
+  return { privateKeyJwk, publicJwk };
+}
 
 test("isRateLimited detects 429 and Datoms copy", () => {
   assert.equal(isRateLimited(new Error("Datoms POST …: 429 TOO_MANY_REQUESTS")), true);
@@ -23,6 +32,15 @@ test("isRateLimited detects 429 and Datoms copy", () => {
 test("isAuthFailure ignores rate limits", () => {
   assert.equal(isAuthFailure(new Error("Datoms GET …: 401 unauthorized")), true);
   assert.equal(isAuthFailure(new Error("429 too many requests")), false);
+});
+
+test("DPoP proof failures are not treated as a dead session", () => {
+  const required = new Error("Datoms GET …/events: 401 PROOF_REQUIRED");
+  const invalid = new Error("Datoms GET …/events: 401 PROOF_INVALID");
+  assert.equal(isProofFailure(required), true);
+  assert.equal(isProofFailure(invalid), true);
+  assert.equal(isAuthFailure(required), false);
+  assert.equal(isAuthFailure(invalid), false);
 });
 
 test("short Datoms alert windows are not auth failures", () => {
@@ -158,6 +176,259 @@ test("durable Supabase session wins over a stale KV copy", async () => {
     const row = await client.loadPersistedSession();
     assert.equal(row.authToken, "supabase-token");
     assert.equal(kvPuts.length, 1);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("a rejected stored session does not login while backoff is active", async () => {
+  const originalFetch = globalThis.fetch;
+  const calls = [];
+  const future = new Date(Date.now() + 60 * 60 * 1000).toISOString();
+  globalThis.fetch = async (url, init = {}) => {
+    const href = String(url);
+    calls.push(href);
+    if (href.includes("/rest/v1/ds_datoms_session")) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ([{
+          email: "tech@example.com",
+          auth_token: "dead-token",
+          private_key_jwk: { unbound: true },
+          public_jwk: null,
+          saved_at: "2027-01-02T12:55:11.008Z",
+          last_keepalive_at: null,
+          login_backoff_until: future,
+          login_lock_until: null,
+          login_fail_count: 3
+        }]),
+        text: async () => "[]"
+      };
+    }
+    if (href.includes("datoms.io")) {
+      return {
+        ok: false,
+        status: 401,
+        json: async () => ({ message: "Unauthorized Access!" }),
+        text: async () => "{\"status\":\"error\",\"message\":\"Unauthorized Access!\"}"
+      };
+    }
+    return { ok: false, status: 500, json: async () => ({}), text: async () => "unexpected" };
+  };
+  try {
+    const client = new DatomsClient({
+      email: "tech@example.com",
+      password: "unused",
+      customerId: "17428",
+      applicationId: "16",
+      companyId: "company-1",
+      allowLogin: true,
+      supabase: { url: "https://example.supabase.co", serviceKey: "service-key" }
+    });
+    await assert.rejects(
+      () => client.fetchEvents({
+        generatedAfter: new Date(Date.now() - 90 * 60 * 1000).toISOString(),
+        generatedBefore: new Date().toISOString()
+      }),
+      /session rejected/
+    );
+    assert.equal(calls.some((href) => /accounts\/login/i.test(href)), false);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("a live stored token is not replaced when Datoms returns Unauthorized Access", async () => {
+  const originalFetch = globalThis.fetch;
+  const calls = [];
+  const keys = await boundSessionKeys();
+  globalThis.fetch = async (url, init = {}) => {
+    const href = String(url);
+    const headers = init.headers || {};
+    calls.push({ href, dpop: Boolean(headers.dpop) });
+    if (href.includes("/rest/v1/ds_datoms_session")) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ([{
+          email: "tech@example.com",
+          auth_token: "live-token",
+          private_key_jwk: keys.privateKeyJwk,
+          public_jwk: keys.publicJwk,
+          saved_at: "2027-01-02T13:17:44.674Z",
+          last_keepalive_at: null,
+          login_backoff_until: null,
+          login_lock_until: null,
+          login_fail_count: 0
+        }]),
+        text: async () => "[]"
+      };
+    }
+    if (href.includes("options-single-app") && !headers.dpop) {
+      return {
+        ok: false,
+        status: 401,
+        json: async () => ({ status: "error", code: "PROOF_REQUIRED" }),
+        text: async () => "{\"status\":\"error\",\"code\":\"PROOF_REQUIRED\"}"
+      };
+    }
+    if (href.includes("datoms.io")) {
+      return {
+        ok: false,
+        status: 401,
+        json: async () => ({ status: "error", message: "Unauthorized Access!" }),
+        text: async () => "{\"status\":\"error\",\"message\":\"Unauthorized Access!\"}"
+      };
+    }
+    return { ok: false, status: 500, json: async () => ({}), text: async () => "unexpected" };
+  };
+  try {
+    const client = new DatomsClient({
+      email: "tech@example.com",
+      password: "unused",
+      customerId: "17428",
+      applicationId: "16",
+      companyId: "company-1",
+      allowLogin: true,
+      supabase: { url: "https://example.supabase.co", serviceKey: "service-key" }
+    });
+    await assert.rejects(
+      () => client.fetchEvents({
+        generatedAfter: new Date(Date.now() - 90 * 60 * 1000).toISOString(),
+        generatedBefore: new Date().toISOString()
+      }),
+      /still recognized/
+    );
+    assert.equal(calls.some((call) => /accounts\/login/i.test(call.href)), false);
+    assert.equal(calls.some((call) => /options-single-app/.test(call.href) && !call.dpop), true);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("PROOF_REQUIRED is retried with DPoP and does not login", async () => {
+  const originalFetch = globalThis.fetch;
+  const calls = [];
+  const keys = await boundSessionKeys();
+  let eventCalls = 0;
+  globalThis.fetch = async (url, init = {}) => {
+    const href = String(url);
+    const headers = init.headers || {};
+    calls.push({ href, dpop: Boolean(headers.dpop) });
+    if (href.includes("/rest/v1/ds_datoms_session")) {
+      const method = String(init.method || "GET").toUpperCase();
+      if (method === "PATCH" || method === "POST") {
+        return { ok: true, status: 204, json: async () => [], text: async () => "" };
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ([{
+          email: "tech@example.com",
+          auth_token: "live-token",
+          private_key_jwk: keys.privateKeyJwk,
+          public_jwk: keys.publicJwk,
+          saved_at: "2027-01-02T13:17:44.674Z",
+          last_keepalive_at: null,
+          login_lock_until: null
+        }]),
+        text: async () => "[]"
+      };
+    }
+    if (href.includes("/events")) {
+      eventCalls += 1;
+      if (eventCalls === 1) {
+        return {
+          ok: false,
+          status: 401,
+          json: async () => ({ status: "error", code: "PROOF_REQUIRED" }),
+          text: async () => "{\"status\":\"error\",\"code\":\"PROOF_REQUIRED\"}"
+        };
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ status: "success", events: [] }),
+        text: async () => "{\"status\":\"success\",\"events\":[]}"
+      };
+    }
+    return { ok: true, status: 200, json: async () => ({}), text: async () => "{}" };
+  };
+  try {
+    const client = new DatomsClient({
+      email: "tech@example.com",
+      password: "unused",
+      customerId: "17428",
+      applicationId: "16",
+      companyId: "company-1",
+      allowLogin: true,
+      supabase: { url: "https://example.supabase.co", serviceKey: "service-key" }
+    });
+    const events = await client.fetchEvents({
+      generatedAfter: new Date(Date.now() - 90 * 60 * 1000).toISOString(),
+      generatedBefore: new Date().toISOString()
+    });
+    assert.deepEqual(events, []);
+    assert.equal(eventCalls >= 2, true);
+    assert.equal(calls.some((call) => /accounts\/login/i.test(call.href)), false);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("keep-alive never logs in when the stored token is confirmed dead", async () => {
+  const originalFetch = globalThis.fetch;
+  const calls = [];
+  const keys = await boundSessionKeys();
+  globalThis.fetch = async (url, init = {}) => {
+    const href = String(url);
+    calls.push(href);
+    if (href.includes("/rest/v1/ds_datoms_session")) {
+      const method = String(init.method || "GET").toUpperCase();
+      if (method === "PATCH" || method === "POST") {
+        return { ok: true, status: 204, json: async () => [], text: async () => "" };
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ([{
+          email: "tech@example.com",
+          auth_token: "dead-token",
+          private_key_jwk: keys.privateKeyJwk,
+          public_jwk: keys.publicJwk,
+          saved_at: "2027-01-02T12:55:11.008Z",
+          last_keepalive_at: null,
+          login_backoff_until: null,
+          login_lock_until: null,
+          login_fail_count: 0
+        }]),
+        text: async () => "[]"
+      };
+    }
+    if (href.includes("datoms.io")) {
+      return {
+        ok: false,
+        status: 401,
+        json: async () => ({ status: "error", message: "Unauthorized Access!" }),
+        text: async () => "{\"status\":\"error\",\"message\":\"Unauthorized Access!\"}"
+      };
+    }
+    return { ok: false, status: 500, json: async () => ({}), text: async () => "unexpected" };
+  };
+  try {
+    const client = new DatomsClient({
+      email: "tech@example.com",
+      password: "unused",
+      customerId: "17428",
+      applicationId: "16",
+      companyId: "company-1",
+      allowLogin: true,
+      supabase: { url: "https://example.supabase.co", serviceKey: "service-key" }
+    });
+    const result = await client.keepAlive();
+    assert.equal(result.kept_alive, false);
+    assert.equal(calls.some((href) => /accounts\/login/i.test(href)), false);
   } finally {
     globalThis.fetch = originalFetch;
   }

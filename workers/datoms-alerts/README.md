@@ -18,9 +18,12 @@ As long as Datoms accepts the stored token, polls do **not** call `/accounts/log
 
 Rate-limit / account-lock protections:
 
-- Prefer **stored session + keep-alive**; login only when no durable session exists
-- A 401 on a stored session never calls `/accounts/login` and never deletes that session
-- After **3 consecutive auth failures** (or any rate-limit response): stop login, arm **25h backoff**, and WhatsApp ops at `919645881397`. Later failures do not slide that window forward
+- Prefer **stored session + keep-alive**; login only when no durable session exists, or when the stored token itself is confirmed dead
+- A 401 is not enough to declare the session dead. Datoms returns `PROOF_REQUIRED` for a live token that still needs DPoP, and `Unauthorized Access` can be transient. If a token-only probe still gets `PROOF_REQUIRED`, keep the stored session and do **not** log in
+- Proof failures do not increment the login-fail lock
+- After **3 consecutive confirmed auth failures** (or any rate-limit response): stop login, arm **25h backoff**, and WhatsApp ops at `919645881397`. Later failures do not slide that window forward
+- After that backoff expires, the 5-minute poll may replace a confirmed-dead stored session with **one** login. Keep-alive still never logs in
+- After login, persist the session before verifying the bound DPoP key so a proof mismatch cannot stampede `/accounts/login`
 - **Distributed login lock** (`login_lock_until`) so parallel cron ticks cannot stampede login
 - UI “Refresh from Datoms” is **session-only** (never logs in)
 - Optional kill switch: `DATOMS_ALLOW_LOGIN=0` on OpsPulse
