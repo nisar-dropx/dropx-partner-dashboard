@@ -68,7 +68,7 @@
     "test:amazon-priority": "node scripts/test-amazon-priority-filters.cjs && node scripts/test-amazon-da-desk-api.cjs",
     "test:workforce-lifecycle": "node scripts/test-da-setup.cjs && node scripts/test-workforce-onboarding-access.cjs && node scripts/test-live-workforce-onboarding.cjs && pnpm run test:amazon-priority && node --experimental-strip-types --test src/lib/da-onboarding-registry.test.mjs && node scripts/test-da-onboarding-api.cjs && node scripts/test-workforce-lifecycle.mjs && node --experimental-strip-types --test src/lib/workforce-lifecycle-policy.test.mjs",
     "test:payment-release": "node scripts/test-payment-release.mjs",
-    "test:vehicle-service": "node scripts/test-vehicle-service-episode.mjs && node scripts/test-vehicle-service-ui.mjs && node scripts/test-adhoc-driver-migration.mjs && node scripts/test-adhoc-driver-validate-one-person.mjs && node scripts/test-payment-request-write-timeout.mjs && node --experimental-strip-types --test src/lib/adhoc-driver.test.mjs src/lib/payment-request-write.test.mjs src/lib/expense-submission.test.mjs src/components/payment-approval-review-launcher.test.mjs"
+    "test:vehicle-service": "node scripts/test-vehicle-service-episode.mjs && node scripts/test-vehicle-service-ui.mjs && node scripts/test-adhoc-driver-migration.mjs && node scripts/test-adhoc-driver-validate-one-person.mjs && node scripts/test-adhoc-driver-context-roster.mjs && node scripts/test-payment-request-write-timeout.mjs && node --experimental-strip-types --test src/lib/adhoc-driver.test.mjs src/lib/payment-request-write.test.mjs src/lib/expense-submission.test.mjs src/components/payment-approval-review-launcher.test.mjs"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "0.132.1",

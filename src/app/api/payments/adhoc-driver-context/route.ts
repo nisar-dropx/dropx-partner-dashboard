@@ -15,6 +15,9 @@ export async function GET(request: Request) {
   const email = auth.email?.trim().toLowerCase();
   if (!auth.hasAllLocationAccess && !auth.locationScopeIds.includes(location) && !(email && [station.station_email, station.station_manager_email].some(e => e?.trim().toLowerCase() === email))) return Response.json({ error: 'Station outside your access.' }, { status: 403 });
   const result = await supabaseAdmin.rpc('adhoc_driver_request_context', { p_company: company, p_station: location, p_day: day });
-  if (result.error) return Response.json({ error: 'Unable to load driver options. Please retry.' }, { status: 503 });
+  if (result.error) {
+    console.error('adhoc_driver_request_context failed', { location, day, message: result.error.message, code: result.error.code });
+    return Response.json({ error: 'Unable to load driver options. Please retry.' }, { status: 503 });
+  }
   return Response.json(result.data, { headers: { 'Cache-Control': 'private, no-store' } });
 }
