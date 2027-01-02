@@ -24,9 +24,10 @@ import { WorkedIdProviderActivity } from "./worked-id-provider-activity";
 import { WorkedIdPerformer } from "./worked-id-performer";
 import { WorkedIdImport } from "./worked-id-import";
 import { WorkedIdBulkPerformer } from "./worked-id-bulk-performer";
-import { workedIdDayReports, workedIdShareSelectionError, workedIdSourceLabel, workedIdReportSources, workedIdBulkOptions, workedIdSourceBlock, workedIdSourceOption, workedIdSourceKey, workedIdEmptySources } from '@/lib/worked-id-picker';
+import { workedIdLockLabel } from "@/lib/worked-id-locks";
+import { workedIdOwnerRemainder, workedIdDayReports, workedIdShareSelectionError, workedIdSourceLabel, workedIdReportSources, workedIdBulkOptions, workedIdSourceBlock, workedIdSourceOption, workedIdSourceKey, workedIdEmptySources } from '@/lib/worked-id-picker';
 import { keepIncludedAttendance } from '@/lib/worked-id-attendance-adjustments';
-import { workedIdReviewDays, workedIdStationMatch, workedIdStationHint, workedIdStationQueue, workedIdDayCount, workedIdMatchingDates, workedIdChecks, workedIdAdhocProcessed, workedIdPending as pending, workedIdDailyNeedsReview } from '@/lib/worked-id-history';
+import { workedIdLatestReports, workedIdReviewable, workedIdReviewStatuses, workedIdShowEvidence, workedIdBulkDays, workedIdReviewDays, workedIdStationMatch, workedIdStationHint, workedIdStationQueue, workedIdDayCount, workedIdMatchingDates, workedIdChecks, workedIdAdhocProcessed, workedIdPending as pending, workedIdDailyNeedsReview } from '@/lib/worked-id-history';
 type Location = {
   id: string;
   station_code: string;
@@ -74,7 +75,7 @@ const reasons: Record<string, string> = {
   zero: "No deliveries on own ID",
 };
 const status = (r: any) =>
-  workedIdAdhocProcessed(r) ? r.lockReason : r.lockReason ? "Locked · view details" : r.resolvedByAllocation ? "Assigned to actual worker" : r.training && r.training.status !== "cancelled"
+  r.lockReason ? workedIdLockLabel(r.lockReason) : r.reviewElsewhere ? "Reviewed at " + r.reviewElsewhere : r.resolvedByAllocation ? "Assigned to actual worker" : r.training && r.training.status !== "cancelled"
     ? `Training · ${r.training.status}`
     : pending(r)
       ? "Needs review"
@@ -100,12 +101,14 @@ export function WorkedIdReview({
   managerOptions,
   canEdit,
   dailyUsage = false,
+  ownerPunchCheck = false,
 }: {
   locations: Location[];
   initialMonth: string;
   managerOptions: { value: string; label: string }[];
   canEdit: boolean;
   dailyUsage?: boolean;
+  ownerPunchCheck?: boolean;
 }) {
   const request = useRef(0),
     listAbort = useRef<AbortController | null>(null),
@@ -120,7 +123,7 @@ export function WorkedIdReview({
     [clusters, setClusters] = useState<string[]>([]),
     [stations, setStations] = useState<string[]>([]),
     [query, setQuery] = useState(""),
-    [show, setShow] = useState(dailyUsage ? "all" : "pending"),
+    [show, setShow] = useState(dailyUsage ? ownerPunchCheck ? "owner-punch" : "all" : "pending"),
     [includeMissingReports, setIncludeMissingReports] = useState(false),
     [caseType, setCaseType] = useState("all"),
     [view, setView] = useState("associate");
@@ -134,7 +137,7 @@ export function WorkedIdReview({
   const visibilityOnly = false;
   const crossView = !dailyUsage && gapView === "cross_station";
   const deliveryReview = !dailyUsage && !crossView && gapView !== "punch_without_delivery";
-  const bulkEnabled = !dailyUsage && view !== "bulk" && ["punch_without_delivery","delivery_without_punch"].includes(gapView);
+  const bulkEnabled = !dailyUsage && show !== "readonly" && view !== "bulk" && ["punch_without_delivery","delivery_without_punch"].includes(gapView);
   const reviewScope = dailyUsage ? "daily" : crossView || gapView === "punch_without_delivery" ? "exceptions" : gapView;
   const [visibilityRows, setVisibilityRows] = useState<any[]>([]);
   const [drafts, setDrafts] = useState<Draft[]>([]),
@@ -184,11 +187,11 @@ export function WorkedIdReview({
     return ()=>{request.current++;listAbort.current?.abort();};
   }, [month, allIds, gapView]);
   useEffect(()=>{
-    if (!crossView || drafts.length || saving || importEditing) return;
+    if (dailyUsage || drafts.length || saving || importEditing || bulkKeys.length) return;
     const refresh=()=>{if(document.visibilityState==="visible")void load();};
     window.addEventListener("focus",refresh);
     return ()=>window.removeEventListener("focus",refresh);
-  },[crossView,month,allIds,drafts.length,saving,importEditing]);
+  },[dailyUsage,gapView,month,allIds,drafts.length,saving,importEditing,bulkKeys.length]);
   const currentLocations = new Map(
     locations.map((location) => [location.id, location]),
   );
@@ -200,6 +203,7 @@ export function WorkedIdReview({
   const statusOptions = dailyUsage
     ? [
         { value: "gaps", label: "Attendance / delivery gaps" },
+        { value: "owner-punch", label: "Owner absence with punch" },
         { value: "checks", label: "Attendance and payment checks" },
         { value: "locked", label: "Payment locked" },
         { value: "readonly", label: "Non-delivery roles · view only" },
@@ -242,8 +246,9 @@ export function WorkedIdReview({
                 ? "pending"
                 : "reviewed"
               : !dailyUsage
-                ? workedIdAdhocProcessed(r) && !r.version ? [] : (pending(r) ? "pending" : "reviewed")
+                ? workedIdReviewStatuses(r)
                 : [
+                    ...(r.excludedWithPunch ? ["owner-punch"] : []),
                     ...(workedIdChecks(r).length ? ["checks"] : []),
                     ...(r.paymentLocked ? ["locked"] : []),
                     ...(r.canAllocate === false ? ["readonly"] : []),
@@ -259,7 +264,7 @@ export function WorkedIdReview({
       },
       (r) =>
         (dailyUsage || view === "bulk" || workedIdStationQueue(r,crossView)) &&
-        (dailyUsage || view === "bulk" || includeMissingReports || r.crossStationReview || r.hasStationDeliveryData === true) &&
+        (dailyUsage || view === "bulk" || workedIdShowEvidence(r,includeMissingReports)) &&
         `${r.name} ${r.dropxId} ${(r.providerIds || []).join(" ")} ${(r.usages || []).map((u: any) => `${u.providerId} ${u.providerName} ${u.ownerName}`).join(" ")} ${r.stationCode} ${r.date || ""}`
           .toLowerCase()
           .includes(query.trim().toLowerCase()),
@@ -289,6 +294,7 @@ export function WorkedIdReview({
       )
       .map((l) => l.id),
   );
+  const latestReports = workedIdLatestReports(data?.reportDates || [], scope);
   const statusRows = useMemo(
     () => reviewFacets.rows.map(currentRow),
     [reviewFacets],
@@ -330,7 +336,15 @@ export function WorkedIdReview({
   );
   const current = drafts[0]?.row;
   const [chosenSite,setChosenSite]=useState<Record<string,string>>({});
-  const dayGroups=useMemo(()=>crossView?workedIdReviewDays(rows):rows.map((r:any)=>[r]),[rows,crossView]);
+  const dayGroups=useMemo(()=>workedIdReviewDays(rows),[rows]);
+  const bulkRowsForEdit=useMemo(()=>bulkEnabled ? workedIdBulkDays(dayGroups, data?.rows) : [],[bulkEnabled,dayGroups,data]);
+  const eligibleKeys=useMemo(()=>new Set(bulkRowsForEdit.map(r=>r.key)),[bulkRowsForEdit]);
+  function bulkCheckbox(label:string, list:any[]) {
+    const keys=list.map(r=>r.key).filter(key=>eligibleKeys.has(key));
+    return <input aria-label={label} type="checkbox" disabled={saving || !keys.length}
+      checked={!!keys.length && keys.every(key=>bulkKeys.includes(key))}
+      onChange={e=>{const checked=e.target.checked;setBulkKeys(old=>checked?[...new Set([...old,...keys])]:old.filter(k=>!keys.includes(k)));}}/>;
+  }
   const reviewDays=workedIdReviewDays(drafts.map(d=>d.row));
   const reviewChoice=new Map(reviewDays.map(sites=>{
     const date=sites[0].date;
@@ -356,7 +370,8 @@ export function WorkedIdReview({
     setError("");
   }
   function patch(index: number, value: Partial<Draft>) {
-    setDrafts((a) => a.map((d, i) => (i === index ? { ...d, ...value } : d)));
+    setDrafts((a) => a.map((d, i) => i === index ? { ...d, ...value } :
+      value.enabled && d.row.date === a[index].row.date ? {...d, enabled:false} : d));
   }
   const byDay = useMemo(() => {
     const days = new Map<string,any[]>();
@@ -585,7 +600,7 @@ export function WorkedIdReview({
       setError("Select at least one day.");
       return;
     }
-    if (crossView && selected.some(d=>d.row.version>0 && d.row.decision==="worked" && d.decision!=="worked" && d.decision!=="reopened")) {
+    if (selected.some(d=>d.row.version>0 && d.row.decision==="worked" && d.decision!=="worked" && d.decision!=="reopened")) {
       setError("Reopen an existing allocation before changing who worked.");return;
     }
     if (crossView && selected.some(d=>!d.decision)) {
@@ -600,7 +615,7 @@ export function WorkedIdReview({
     }
     for (const d of selected) {
       if (d.row.lockReason) {
-        setError(d.row.lockReason);
+        setError(workedIdLockLabel(d.row.lockReason));
         return;
       }
       if (
@@ -654,6 +669,29 @@ export function WorkedIdReview({
           if (problem) {
             setError(`${d.row.date}: ${problem}`);
             return;
+          }
+          const unchanged = d.row.shares?.some((prior: any) =>
+            prior.owner_worked === s.owner_worked && (s.owner_worked || prior.owner_absence_confirmed === true) &&
+            prior.source_shipment_id === source.id && prior.owner_workforce_id === source.ownerId &&
+            workedIdMetrics.every(k => prior.quantities?.[k] === s.quantities?.[k]));
+          if (!unchanged && (source.ownerTrainingPending || (s.owner_worked && source.ownerMarkedAbsent))) {
+            setError(d.row.date + " · " + source.ownerDropxId + (source.ownerTrainingPending
+              ? " has pending training. Resolve the request first."
+              : " is marked absent. Verify attendance in Daily ID usage before splitting deliveries."));
+            return;
+          }
+          if (s.owner_worked === false) {
+            if (source.ownerPunchNeedsReview && !unchanged) {
+              setError(`${d.row.date} · ${source.ownerDropxId} has a biometric punch. Verify the owner's attendance in Daily ID usage before marking them absent.`);
+              return;
+            }
+            const [left] = workedIdOwnerRemainder(daySources(d.row), d.row, d.shares, source.ownerId);
+            if (left) {
+              const line = left.source;
+              const why = workedIdSourceBlock(line, d.row) || "Verify who did this work before marking the owner absent.";
+              setError(`${d.row.date} · ${line.station_code} · ID ${line.provider_employee_id} · ${left.remaining} deliveries unassigned. ${why}`);
+              return;
+            }
           }
         }
       }
@@ -843,14 +881,19 @@ export function WorkedIdReview({
           )}
         </div>
       </section>
+      {!dailyUsage && data && !loading && view !== "bulk" && <p className={styles.scope}>
+        {latestReports.length ? "Latest delivery dates in the selected stations · " + latestReports.map(([client,day])=>client+" "+day).join(" · ")
+          : "No delivery reports for the selected stations this month. Check the report before deciding attendance."}
+      </p>}
       {!dailyUsage && !visibilityOnly && view !== "bulk" && (
         <section className={styles.finalSections} aria-label="Review progress">
           <div className={styles.tabs} aria-label="Review status">
-            {[["pending", "Pending review"], ["reviewed", "Final updates"], ["all", "All"]].map(([key, label]) => (
-              <button key={key} aria-pressed={show === key} onClick={() => setShow(key)}>{label}</button>
+            {[["pending", "Pending review"], ["reviewed", "Final updates"], ["readonly", "View only"], ["all", "All"]].map(([key, label]) => (
+              <button key={key} aria-pressed={show === key} disabled={importEditing || saving} onClick={() => {setShow(key);setBulkKeys([]);setCaseType("all");}}>{label}</button>
             ))}
           </div>
-          <small>{show === "pending" ? "Processed ad hoc days are under All."
+          <small>{show === "pending" ? "Locked dates are under View only."
+            : show === "readonly" ? "Check the reason before requesting a correction. A lock alone does not confirm attendance."
             : show === "reviewed" ? "Shared history across all checks · selected month. Publication status is separate."
               : "Includes processed ad hoc days and payment locks."}</small>
         </section>
@@ -908,13 +951,13 @@ export function WorkedIdReview({
               {label}{" "}
               <strong>
                 {
-                  statusRows.filter(
+                  workedIdDayCount(statusRows.filter(
                     (r: any) =>
                       key === "all" ||
                       (key === "training"
                         ? r.training?.status === "pending"
                         : category(r) === key),
-                  ).length
+                  ))
                 }
               </strong>
             </button>
@@ -942,6 +985,7 @@ export function WorkedIdReview({
                 : dailyUsage
                   ? "ID ownership and actual daily usage · expand for dates"
                   : visibilityOnly ? "Fixed-pay deliveries without a biometric punch · visibility only"
+                    : show === "readonly" ? "Locked dates and decisions recorded at other stations"
                     : crossView ? "Grouped by associate · each date counts once" : deliveryReview ? "Check actual worker · attendance · monthly pattern" : show === "reviewed" ? "Final decisions · used by Workforce Payouts"
                     : show === "all" ? "Pending and final decisions" : "Punch found, delivery evidence needs review"}
             </p>
@@ -962,7 +1006,7 @@ export function WorkedIdReview({
               </button>
               {!deliveryReview && !crossView && <button
                 aria-pressed={view === "bulk"}
-                onClick={() => setView("bulk")}
+                onClick={() => {if(show==="readonly") setShow("all");setView("bulk");}}
               >
                 Bulk periods ·{" "}
                 {bulkScoped.filter((p: any) => p.needsReview).length} flagged
@@ -970,7 +1014,11 @@ export function WorkedIdReview({
             </div>
           )}
         </div>
-        {bulkEnabled && !loading && !error && <WorkedIdImport key={month+gapView} scope={reviewScope} rows={rows} selected={bulkKeys} onEditing={setImportEditing} month={month} disabled={saving} canEdit={canEdit} onBusy={setSaving} onSaved={message=>{setNotice(message);setBulkKeys([]);void load();}}/>}
+        {dailyUsage && show === "owner-punch" && !loading && !error &&
+          <p className={styles.scope}>Another review marked the ID owner absent despite a punch. Verify who worked before changing either record. A punch alone does not confirm pay.</p>}
+        {bulkEnabled && !loading && !error && dayGroups.length>bulkRowsForEdit.length &&
+          <p className={styles.scope}>Bulk updates skip locked dates and dates with multiple station choices. Open the day to check the stations.</p>}
+        {bulkEnabled && !loading && !error && <WorkedIdImport key={month+gapView} scope={reviewScope} rows={bulkRowsForEdit} selected={bulkKeys} onEditing={setImportEditing} month={month} disabled={saving} canEdit={canEdit} onBusy={setSaving} onSaved={message=>{setNotice(message);setBulkKeys([]);void load();}}/>}
         {loading ? (
           <p className="panel-body">Loading all permitted stations…</p>
         ) : error ? (
@@ -986,7 +1034,7 @@ export function WorkedIdReview({
             <table>
               <thead>
                 <tr>
-                  {bulkEnabled && <th><input aria-label="Select all visible dates" type="checkbox" disabled={saving} checked={rows.length>0&&rows.every((r:any)=>bulkKeys.includes(r.key))} onChange={e=>setBulkKeys(e.target.checked?rows.map((r:any)=>r.key):[])}/></th>}
+                  {bulkEnabled && <th>{bulkCheckbox("Select all available dates", rows)}</th>}
                   <th>
                     {view === "associate"
                       ? "Associate / days"
@@ -1003,7 +1051,7 @@ export function WorkedIdReview({
                 {view === "associate"
                   ? groups.map((g) => (
                       <tr key={String(g.id)}>
-                        {bulkEnabled && <td><input aria-label={`Select ${g.rows[0].name} dates`} type="checkbox" disabled={saving} checked={g.rows.every((r:any)=>bulkKeys.includes(r.key))} onChange={e=>setBulkKeys(keys=>e.target.checked?[...new Set([...keys,...g.rows.map((r:any)=>r.key)])]:keys.filter(k=>!g.rows.some((r:any)=>r.key===k)))}/></td>}
+                        {bulkEnabled && <td>{bulkCheckbox(`Select ${g.rows[0].name} dates`, g.rows)}</td>}
                         <td>
                           <strong>{g.rows[0].name}</strong>
                           <small className={styles.sub}>
@@ -1035,13 +1083,13 @@ export function WorkedIdReview({
                         <td>
                           {[
                             ...new Set(
-                              g.rows.map((r: any) => pending(r) ? crossView ? workedIdChecks(r).join(" · ") : deliveryReview ? r.punches === 0 ? "Deliveries · no punch" : "Below 15 deliveries" : reasons[category(r)] : status(r)),
+                              g.rows.map((r: any) => workedIdReviewable(r) ? crossView ? workedIdChecks(r).join(" · ") : deliveryReview ? r.punches === 0 ? "Deliveries · no punch" : "Below 15 deliveries" : reasons[category(r)] : status(r)),
                             ),
                           ].join(" · ")}
                           <small className={styles.sub}>
-                            {visibilityOnly ? "Visibility only · no automatic pay change" : g.rows.filter(pending).length > 0
-                              ? `${workedIdDayCount(g.rows.filter(pending))} to review / approve`
-                              : "Final update saved"}
+                            {visibilityOnly ? "Visibility only · no automatic pay change" : g.rows.filter(workedIdReviewable).length > 0
+                              ? `${workedIdDayCount(g.rows.filter(workedIdReviewable))} to review / approve`
+                              : g.rows.every((r:any)=>r.lockReason || r.reviewElsewhere) ? "View only" : "Final updates"}
                           </small>
                           {!visibilityOnly && g.rows.some((r: any) => r.updatedAt) && <small className={styles.sub}>
                             {updatedLabel([...g.rows].sort((a: any, b: any) => String(b.updatedAt || "").localeCompare(String(a.updatedAt || "")))[0])}
@@ -1056,15 +1104,15 @@ export function WorkedIdReview({
                             className="button secondary compact"
                             onClick={() => void open(g.rows)}
                           >
-                            {visibilityOnly ? "View dates" : g.rows.some(pending) ? "Review" : "View update"} · {workedIdDayCount(g.rows)} days
+                            {visibilityOnly || g.rows.every((r:any)=>r.lockReason || r.reviewElsewhere) ? "View dates" : g.rows.some(workedIdReviewable) ? "Review" : "View update"} · {workedIdDayCount(g.rows)} days
                           </button>
                         </td>
                       </tr>
                     ))
                   : dayGroups.map((day:any[]) => {
-                    const r=day.find(workedIdStationMatch)||day[0];
+                    const r=day.find(x=>x.version&&!x.reviewElsewhere)||day.find(workedIdStationMatch)||day.find(workedIdReviewable)||day[0];
                     return <tr key={r.key}>
-                        {bulkEnabled && <td><input aria-label={`Select ${r.name} ${r.date}`} type="checkbox" disabled={saving} checked={bulkKeys.includes(r.key)} onChange={e=>setBulkKeys(keys=>e.target.checked?[...keys,r.key]:keys.filter(k=>k!==r.key))}/></td>}
+                        {bulkEnabled && <td>{bulkCheckbox(`Select ${r.name} ${r.date}`, day)}</td>}
                         <td>
                           {r.date}
                           <strong className={styles.sub}>{r.name}</strong>
@@ -1073,7 +1121,7 @@ export function WorkedIdReview({
                         <td>{day.map(x=>x.stationCode).join(" / ")}{crossView && <small className={styles.sub}>{[...new Set(day.map(fixedLabels))].join(" · ")}</small>}</td>
                         <td>
                           <span className={styles.punch}>
-                            {crossView ? r.punchBreakdown?.join(" / ") || r.punchSites?.join(", ") || "No recorded punch" : r.punches+" biometric punches"}
+                            {crossView ? r.punchBreakdown?.join(" / ") || r.punchSites?.join(", ") || "No recorded punch" : day.length>1 ? day.map(x=>x.stationCode+" · "+x.punches).join(" / ") : r.punches+" biometric punches"}
                           </span>
                         </td>
                         <td>
@@ -1088,8 +1136,8 @@ export function WorkedIdReview({
                           </small>
                         </td>
                         <td>
-                          {!pending(r) ? status(r) : crossView ? workedIdChecks(r).join(" · ") : deliveryReview ? r.punches === 0 ? "Deliveries · no punch" : "Below 15 deliveries" : reasons[category(r)]}
-                          {pending(r) && <small className={styles.sub}>{visibilityOnly ? "Visibility only" : status(r)}</small>}
+                          {!workedIdReviewable(r) ? status(r) : crossView ? workedIdChecks(r).join(" · ") : deliveryReview ? r.punches === 0 ? "Deliveries · no punch" : "Below 15 deliveries" : reasons[category(r)]}
+                          {workedIdReviewable(r) && <small className={styles.sub}>{visibilityOnly ? "Visibility only" : status(r)}</small>}
                           {!visibilityOnly && r.updatedAt && <small className={styles.sub}>{updatedLabel(r)}</small>}
                           <WorkedIdCaseHistory rows={day} />
                           {!visibilityOnly && !pending(r) && r.payoutStatus && <small className={styles.sub}>{r.payoutStatus.label}</small>}
@@ -1099,7 +1147,7 @@ export function WorkedIdReview({
                             className="button secondary compact"
                             onClick={() => void open(day)}
                           >
-                            {visibilityOnly ? "View day" : pending(r) ? "Review day" : "View update"}
+                            {visibilityOnly || r.lockReason || r.reviewElsewhere ? "View day" : workedIdReviewable(r) ? "Review day" : "View update"}
                           </button>
                         </td>
                       </tr>;
@@ -1202,8 +1250,8 @@ export function WorkedIdReview({
                   not exclude the owner’s fixed attendance pay.
                 </p>
               )}
-              {drafts.some(d=>d.row.lockReason) && <p className={styles.warning}>{workedIdDayCount(drafts.filter(d=>d.row.lockReason).map(d=>d.row))} dates have payment or payroll locks and are not selected. Expand a date to see the payment reference.</p>}
-              {(crossView ? advanced && selected.length>0 : drafts.length > 1) && (
+              {drafts.some(d=>d.row.lockReason) && <p className={styles.warning}>{workedIdDayCount(drafts.filter(d=>d.row.lockReason).map(d=>d.row))} locked dates excluded. Expand a date for the reason.</p>}
+              {(crossView ? advanced && selected.length>0 : reviewDays.length > 1 && selected.length>0) && (
                 <section className={styles.bulk}>
                   <strong>Apply to selected days</strong>
                   <p className="subtle">
@@ -1336,10 +1384,13 @@ export function WorkedIdReview({
               </section>}
               {drafts.map((d, i) => {
                 const choice=reviewChoice.get(d.row.date)!;
-                if(crossView && choice.visible!==d.row)return null;
+                const chooseStation = crossView || choice.sites.length > 1;
+                if (chooseStation && choice.visible !== d.row) return null;
+                const blocked = !evidenceReady || saving || !!d.row.lockReason || !!d.row.reviewElsewhere ||
+                  (chooseStation && !choice.chosen) || (crossView && (!d.row.hasPaySetup || (!d.row.crossStationPending && !d.row.version)));
                 const r = d.row, pair=pairedSource(d)?.pair,
                   selectedReports = new Set(d.shares.map(s => s.source_shipment_id)),
-                  readOnly = !canEdit || saving || !evidenceReady || !!r.lockReason || !!r.reviewElsewhere,
+                  readOnly = !canEdit || blocked,
                   reportOptions = d.decision === "worked" && (!d.shares.length || d.addingSource)
                     ? reportSources(d).filter(s => !selectedReports.has(s.id)) : [],
                   reportStations = new Map<string,string>([[r.stationId, r.stationCode]]);
@@ -1360,9 +1411,9 @@ export function WorkedIdReview({
                   <details
                     key={r.key}
                     className={styles.dayCard}
-                    open={drafts.length === 1 ? true : undefined}
+                    open={reviewDays.length === 1 ? true : undefined}
                   >
-                    <summary className={crossView?styles.stationDay:undefined}>
+                    <summary className={chooseStation?styles.stationDay:undefined}>
                       <label
                         className={styles.check}
                         onClick={(e) => e.stopPropagation()}
@@ -1371,29 +1422,26 @@ export function WorkedIdReview({
                           type="checkbox"
                           checked={d.enabled}
                           disabled={
-                            saving ||
-                            !!r.reviewElsewhere ||
-                            !!r.lockReason ||
-                            (crossView && (!choice.chosen || !evidenceReady || !r.hasPaySetup || !r.crossStationPending && !r.version)) || (!canEdit && !r.training?.canApprove)
+                            blocked || (!canEdit && !r.training?.canApprove)
                           }
                           onChange={(e) =>
-                            crossView ? setDrafts(drafts.map((entry,index)=> index===i ? {...entry,enabled:e.target.checked} :
-                              entry.row.date===r.date ? {...entry,enabled:false} : entry)) : patch(i, { enabled: e.target.checked })
+                            patch(i, { enabled: e.target.checked })
                           }
                         />
                         <strong>
-                          {r.date}{!crossView && " · "+r.stationCode}
+                          {r.date}{!chooseStation && " · "+r.stationCode}
                         </strong>
                       </label>
-                      {crossView ? <>
-                        <span>Punch · {r.punchSites?.join(", ") || "None"}<br/>Deliveries · {r.reportSites?.join(", ") || "None shown"}</span>
+                      {chooseStation ? <>
+                        {crossView ? <span>Punch · {r.punchSites?.join(", ") || "None"}<br/>Deliveries · {r.reportSites?.join(", ") || "None shown"}</span> :
+                          <span>{choice.sites.map(site=>site.stationCode+" · "+(deliveryReview ? site.reportDeliveries+" deliveries" : site.punches+" punches")).join(" / ")}</span>}
                         <select aria-label={"Pay station for "+r.date} disabled={!canEdit||!evidenceReady||saving||workerEditing||choice.sites.length===1||!!r.version}
                           onClick={e=>e.stopPropagation()} value={choice.chosen?.stationId||""}
                           onChange={e=>chooseSite(r.date,e.target.value)}>
                           <option value="" disabled>Choose pay station</option>
-                          {choice.sites.map(site=><option key={site.stationId} value={site.stationId}>Pay at {site.stationCode}</option>)}
+                          {choice.sites.map(site=><option key={site.stationId} value={site.stationId} disabled={!!site.lockReason || !!site.reviewElsewhere}>Review at {site.stationCode}</option>)}
                         </select>
-                        <span>{d.enabled ? (d.reason.trim().length>=3&&d.decision?"Selected · "+d.decision.replaceAll("_"," "):d.decision?"Add review note":"Choose decision") : workedIdStationHint(r)} ▾</span>
+                        <span>{d.enabled ? (d.reason.trim().length>=3&&d.decision?"Selected · "+d.decision.replaceAll("_"," "):d.decision?"Add review note":"Choose decision") : crossView ? workedIdStationHint(r) : choice.chosen ? status(r) : "Select one station"} ▾</span>
                       </> : <span>{r.punches} punches ·{" "}
                         {r.hasStationDeliveryData ? r.ownDeliveries+" own-ID deliveries" : "report missing"} · {status(r)}</span>}
                     </summary>
@@ -1401,13 +1449,12 @@ export function WorkedIdReview({
                       <WorkedIdCaseHistory rows={[r]} />
                       {r.lockReason && (
                         <p role="alert">
-                          {r.lockReason} · {workedIdAdhocProcessed(r)
-                            ? "This day is locked to prevent duplicate pay. Contact Finance if the payment covers different work."
-                            : "View only. Resolve the lock before changing this day."}
+                          {workedIdLockLabel(r.lockReason)}{workedIdAdhocProcessed(r) &&
+                            " · Locked to prevent duplicate pay. Contact Finance if the payment covers different work."}
                         </p>
                       )}
                       {crossView && choice.chosen && <p className={styles.scope}>Pay station · {r.stationCode} · {fixedLabels(r)}. {workedIdStationHint(r)}.</p>}
-                      {crossView && !choice.chosen && <p className={styles.warning}>Choose a pay station above before selecting this date.</p>}
+                      {chooseStation && !choice.chosen && <p className={styles.warning}>Check both locations and choose one station for this date. Only one attendance decision can be saved.</p>}
                       {!!workedIdChecks(r).length && <p className={styles.warning}>
                         {workedIdChecks(r).join(" · ")}. Verify the date and evidence before changing pay.
                       </p>}
@@ -1609,7 +1656,7 @@ export function WorkedIdReview({
                           {r.training.canApprove && (
                             <div className={styles.tabs}>
                               <button
-                                disabled={saving}
+                                disabled={blocked}
                                 onClick={() =>
                                   patch(i, {
                                     enabled: true,
@@ -1621,7 +1668,7 @@ export function WorkedIdReview({
                                 Approve training
                               </button>
                               <button
-                                disabled={saving}
+                                disabled={blocked}
                                 onClick={() =>
                                   patch(i, {
                                     enabled: true,
@@ -1678,15 +1725,15 @@ export function WorkedIdReview({
                           <strong>{report.stationCode} · {report.deliveries} deliveries · {r.date}</strong>
                           {!report.nil.length && <WorkedIdPerformer row={{...r,stationId:report.stationId,stationCode:report.stationCode}} month={month}
                             onBusy={setSaving} onEditing={open=>workerEditor(r.key+"|"+report.stationId,open)}
-                            disabled={!canEdit||saving||!evidenceReady||!!r.lockReason||!!r.reviewElsewhere|| (workerEditing&&!workerEditors[r.key+"|"+report.stationId])}
+                            disabled={readOnly || (workerEditing&&!workerEditors[r.key+"|"+report.stationId])}
                             onSaved={message=>{setNotice(message);close();void load();}}/>}
                         </div>)}
-                      {!crossView && r.hasFixedPay && r.reportDeliveries>0 && d.decision==='confirmed_work' && <WorkedIdPerformer row={r} month={month} onBusy={setSaving} onEditing={open=>workerEditor(r.key,open)} disabled={!canEdit||saving||!evidenceReady||!!r.lockReason||!!r.reviewElsewhere} onSaved={message=>{setNotice(message);close();void load();}}/>}
+                      {!crossView && r.hasFixedPay && r.reportDeliveries>0 && d.decision==='confirmed_work' && <WorkedIdPerformer row={r} month={month} onBusy={setSaving} onEditing={open=>workerEditor(r.key,open)} disabled={readOnly} onSaved={message=>{setNotice(message);close();void load();}}/>}
                       {d.decision === "other_present" && <p className={styles.scope}>Marks this date Present using this associate’s own payment terms. Remarks are required. Existing attendance is counted once.</p>}
                       {d.decision === "confirmed_work" && !workerEditing && <p className={styles.scope}>Confirm {r.name} performed delivery work on {r.date}. Counts one attendance day; existing attendance is not added again. Own payment rules still apply.</p>}
                       {['not_worked','confirmed_work','other_present'].includes(d.decision) && (r.bulkPeriods || []).map((p:any) => <label key={p.id} className={styles.warning}>
                         Attendance total · {p.quantity} {p.attendance_basis} · uploaded {p.original_quantity ?? p.quantity} · {p.effective_from} – {p.effective_to}
-                        {p.attendance_basis === 'days' ? <select aria-label={`${r.date} uploaded attendance adjustment`} value={attendanceChoice(d,p)} disabled={saving||!canEdit} onChange={e=>patch(i,{attendanceChoices:{...d.attendanceChoices,[p.id]:e.target.value}})}>
+                        {p.attendance_basis === 'days' ? <select aria-label={`${r.date} uploaded attendance adjustment`} value={attendanceChoice(d,p)} disabled={readOnly} onChange={e=>patch(i,{attendanceChoices:{...d.attendanceChoices,[p.id]:e.target.value}})}>
                           <option value="">Was this date included in the uploaded total?</option>
                           {d.decision==='not_worked' ? <><option value="-1">Yes — reduce total by 1 day</option><option value="0">Already excluded — keep total</option></> : <><option value="0">Already included — keep total</option><option value="1">Missing from total — add 1 day</option></>}
                         </select> : <small>Use dated attendance to correct a bulk hours upload.</small>}
@@ -1737,6 +1784,9 @@ export function WorkedIdReview({
                             if (!source)
                               return <p key={j}>Source changed. Reload.</p>;
                             const remaining = available(d, source);
+                            const firstAbsence = s.owner_worked === false && !d.shares.slice(0,j).some(prev =>
+                              prev.owner_worked === false && daySources(r).some(line=>line.id===prev.source_shipment_id && line.ownerId===source.ownerId));
+                            const outstanding = firstAbsence ? workedIdOwnerRemainder(daySources(r), r, d.shares, source.ownerId) : [];
                             const group = workedIdDayReports(daySources(r), source);
                             const showGroup = group.rows.length > 1 && !d.shares.slice(0,j).some(prev =>
                               group.rows.some(line => line.id === prev.source_shipment_id));
@@ -1790,14 +1840,21 @@ export function WorkedIdReview({
                                     <option value="" disabled>
                                       Choose yes or no
                                     </option>
-                                    <option value="yes">
+                                    <option value="yes" disabled={source.ownerMarkedAbsent || source.ownerTrainingPending}>
                                       Both worked — split this date’s deliveries
                                     </option>
-                                    <option value="no">
+                                    <option value="no" disabled={source.ownerPunchNeedsReview || source.ownerTrainingPending}>
                                       Only the ID was used — owner absent on this date
                                     </option>
                                   </select>
                                 </label>
+                                {source.ownerTrainingPending ? <p className={styles.warning}>
+                                  Resolve {source.ownerDropxId}’s pending training request before transferring work.
+                                </p> : source.ownerMarkedAbsent ? <p className={styles.warning}>
+                                  {source.ownerDropxId} is marked absent. If both worked, correct the owner’s attendance in Daily ID usage before splitting deliveries.
+                                </p> : source.ownerPunchNeedsReview && <p className={styles.warning}>
+                                  {source.ownerDropxId} has a punch on {r.date}. Verify the owner's attendance in Daily ID usage before marking them absent. If both worked, enter only {r.name}’s share.
+                                </p>}
                                 {s.owner_worked === false && (
                                   <p className={styles.warning}>
                                     {source.ownerName} will be marked absent for
@@ -1806,6 +1863,19 @@ export function WorkedIdReview({
                                     remaining work on this report goes to {r.name}. Check all reports for this owner before marking them absent.
                                   </p>
                                 )}
+                                {outstanding.length > 0 && <div className={styles.reportGroup} role="alert">
+                                  <strong>Unassigned work for {source.ownerDropxId} on {r.date}</strong>
+                                  {outstanding.map(({source:line,remaining:count})=>{
+                                    const block = workedIdSourceBlock(line,r);
+                                    return <div key={line.id} className={styles.sourceBar}>
+                                      <span>{line.station_code} · {line.client} · {line.provider_employee_id} · {count} deliveries left</span>
+                                      {block ? <small>{block}</small> : selectedReports.has(line.id) ? <small>Review selected share</small> :
+                                        !group.rows.some(item=>item.id===line.id) && <button type="button" className="button secondary compact"
+                                          disabled={readOnly || d.shares.length>=10} onClick={()=>addReport(i,line)}>+ Add report</button>}
+                                    </div>;
+                                  })}
+                                  <small>Add a report only if {r.name} did that work. Otherwise verify the actual worker before recording an absence.</small>
+                                </div>}
                                 <div className={`table-wrap ${styles.split}`}>
                                   <table>
                                     <thead>
@@ -1930,7 +2000,7 @@ export function WorkedIdReview({
                           maxLength={1800}
                           value={d.reason}
                           disabled={
-                            saving || (crossView && (!choice.chosen || !evidenceReady || !r.hasPaySetup || !r.crossStationPending && !r.version)) || (!canEdit && !r.training?.canApprove)
+                            blocked || (!canEdit && !r.training?.canApprove)
                           }
                           onChange={(e) => patch(i, { reason: e.target.value })}
                           placeholder="Record what was confirmed with the station team."

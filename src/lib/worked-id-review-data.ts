@@ -10,6 +10,7 @@ import { readAllRows } from "./supabase-pagination";
 import { readWorkedIdRows, workedIdReadBatches } from "./worked-id-read";
 import {
   workedIdCounts,
+  workedIdMetrics,
   workedIdKey,
   workedIdDeliveryRoles,
   hasWorkedIdFixedSalary,
@@ -18,7 +19,7 @@ import {
 import { workedIdTrainingRouting } from "./worked-id-training-routing";
 import { workedIdPayoutStatus } from "./worked-id-payout-status";
 import { unpunchedDeliveryDays } from "./worked-id-delivery-gap";
-import { missingWorkedIdHistoryDays, workedIdHistoryKey, workedIdRowVisible, workedIdReviewByDay, workedIdAllocationState } from "./worked-id-history";
+import { workedIdReportDates, missingWorkedIdHistoryDays, workedIdHistoryKey, workedIdRowVisible, workedIdReviewByDay, workedIdAllocationState } from "./worked-id-history";
 import { compareBulkAttendancePeriod } from "./worked-id-bulk-period";
 import { todayKolkata } from "./ops-pulse/cod";
 import {
@@ -204,7 +205,7 @@ export async function loadWorkedIdReview(
   const candidateIds = new Set([
     ...stationChecks.map(c=>c.worker),
     ...reviews.map(r => r.workforce_id),
-    ...((dailyUsage || deliveriesWithoutPunch || lowDelivery) ? shipments.map(s=>resolve(s).workforceId).filter(Boolean) : []),
+    ...((dailyUsage || deliveriesWithoutPunch || lowDelivery || evidenceWorker || includeSources) ? shipments.map(s=>resolve(s).workforceId).filter(Boolean) : []),
     ...(dailyUsage ? allocations.map(a => a.workforce_id) : []),
     ...((dailyUsage || deliveriesWithoutPunch || lowDelivery)
       ? mids.filter(m => selectedCodes.includes(m.stationCode)).map(m => m.workforceId) : []),
@@ -631,73 +632,13 @@ export async function loadWorkedIdReview(
     const lock = workedIdLockOn(locksByWorker,r.workerId,r.date);
     if (lock) { r.paymentLocked = true; r.lockReason = lock.reason; }
   }
-  if (dailyUsage) {
-    const { incoming, outgoing } = dailyUsageShares(shipments, reviews, wm);
-    const sourcesByDay = new Map<string, any[]>();
-    for (const shipment of shipments) {
-      const workerId = resolve(shipment).workforceId;
-      const key = `${shipment.station_code}|${workerId}|${shipment.work_date}`;
-      sourcesByDay.set(key, [...(sourcesByDay.get(key) || []), shipment]);
-    }
-    for (const r of rows.values()) {
-      const ownSources =
-        sourcesByDay.get(`${r.stationCode}|${r.workerId}|${r.date}`) || [];
-      // Reference counters also include pickup-only rows with zero deliveries.
-      r.sourceCounts = workedIdCounts({});
-      for (const source of ownSources) for (const metric of Object.keys(r.sourceCounts))
-        r.sourceCounts[metric] += Number(source[metric] || 0);
-      r.dailyUsage = true;
-      const received = incoming.get(r.key) || [];
-      r.ownDeliveries = ownSources.reduce(
-        (sum, s) => sum + Number(s.total_delivery || 0),
-        0,
-      );
-      r.receivedDeliveries = received.reduce((sum, s) => sum + s.deliveries, 0);
-      r.givenDeliveries = ownSources.reduce(
-        (sum, s) =>
-          sum +
-          (outgoing.get(s.id) || []).reduce((n, v) => n + v.deliveries, 0),
-        0,
-      );
-      r.adjustedDeliveries =
-        r.ownDeliveries + r.receivedDeliveries - r.givenDeliveries;
-      r.ownerExcluded = ownSources.some((s) =>
-        (outgoing.get(s.id) || []).some((v) => v.ownerWorked === false),
-      );
-      r.payMethod = [...new Set(r.payPlans.map((p: any) => p.name))].join(
-        " / ",
-      );
-      r.usages = [
-        // An imported ID can have no local pay plan. Show actual usage
-        // at the reporting station exactly once, including borrowed IDs.
-        ...ownSources.filter(s=>Number(s.total_delivery)>0 || Number(s.c_return)>0 || Number(s.mfn)>0 || Number(s.mfn_return)>0)
-          .map(s=>({
-            providerId:s.provider_employee_id,providerName:s.provider_employee_name || "",
-            client:s.client,ownerName:r.name,ownerDropxId:r.dropxId,borrowed:false,
-            deliveries:Number(s.total_delivery || 0) - (outgoing.get(s.id)||[]).reduce((n,v)=>n+v.deliveries,0),
-          })),
-        ...received.map((s) => ({ ...s, borrowed: true })),
-      ];
-      const lock = workedIdLockOn(locksByWorker,r.workerId,r.date);
-      r.paymentLocked = Boolean(lock);
-      r.lockReason = lock?.reason || "";
-      r.canAllocate = workedIdDeliveryRoles.includes(
-        first(wm.get(r.workerId)?.designations)?.code ||
-          wm.get(r.workerId)?.designation,
-      );
-      if (!r.canAllocate && !r.lockReason)
-        r.lockReason =
-          "Delivery allocation is available for DA, DCD, ODCD and Wish Master only.";
-    }
-  }
-  for (const r of rows.values()) {
-    if (!r.lockReason && conflictingDays.has(workedIdKey(r.workerId,r.date)))
-      r.lockReason="More than one owner matches a reported ID on this date. Resolve the mapping before reviewing attendance.";
-  }
   // Company-wide day decisions prevent a station transfer from creating a
   // second pending review. Read only candidate identities; outside-scope notes,
   // reviewer identities and allocation details are never returned to the UI.
-  const candidateWorkers = [...new Set([...rows.values()].map(r => r.workerId))];
+  const candidateWorkers = [...new Set([
+    ...[...rows.values()].map(r => r.workerId),
+    ...(evidenceWorker || includeSources ? shipments.map(s => resolve(s).workforceId).filter(Boolean) : []),
+  ])];
   const sharedPages = await workedIdReadBatches(candidateWorkers, 100, ids => readAllRows(db.from('workforce_worked_id_reviews')
     .select('id,workforce_id,station_id,work_date,decision,version,updated_at,payroll_station_id,workforce_worked_id_shares(owner_worked,owner_absence_confirmed)')
     .eq('company_id', company).in('workforce_id', ids).gte('work_date', from).lte('work_date', to).order('id')));
@@ -765,10 +706,117 @@ export async function loadWorkedIdReview(
       });
     }
   }
-  const shares = reviews
-    .filter((r) => r.decision === "worked")
-    .flatMap((r) => r.workforce_worked_id_shares || []);
+  // Count all committed assignments against the same shipment, including work
+  // paid at another station. Only return totals on already permitted reports.
+  const trainingResult = await readAllRows(
+    db
+      .from("workforce_buddy_training_requests")
+      .select("*")
+      .eq("company_id", company)
+      .order("id"),
+  );
+  if (trainingResult.error) throw Error(trainingResult.error.message);
+  const training = trainingResult.data || [];
+  // Training can set a provisional absence without an attendance decision.
+  const pendingTrainingDays = new Set(training.filter(t => t.status === "pending")
+    .map(t => workedIdKey(t.workforce_id, t.work_date)));
+  const trainingAbsences = new Set(training.filter(t => t.status === "pending" ||
+    (t.status === "rejected" && t.review_version === reviewByDay.get(workedIdKey(t.workforce_id,t.work_date))?.version))
+    .map(t => workedIdKey(t.workforce_id,t.work_date)));
+  const needsOwnerReview = (key:string) => punchLocations.has(key) &&
+    (reviewByDay.get(key)?.decision !== "not_worked" || trainingAbsences.has(key));
+  const punchedExclusions = new Set<string>();
+  const assigned = new Map<string, number>();
+  const allocatedCounts = new Map<string, ReturnType<typeof workedIdCounts>>();
+  const absentOwners = new Set<string>();
+  if (dailyUsage || deliveriesWithoutPunch || lowDelivery || evidenceWorker || includeSources) {
+    const sourceIds = new Set(evidence.filter(s => Number(s.total_delivery) > 0).map(s => s.id));
+    if (sourceIds.size) {
+      const result = await readAllRows(db.from("workforce_worked_id_shares")
+        .select("id,source_shipment_id,owner_workforce_id,owner_worked,owner_absence_confirmed,quantities,workforce_worked_id_reviews!inner(decision,work_date)")
+        .eq("company_id",company).eq("workforce_worked_id_reviews.decision","worked")
+        .gte("workforce_worked_id_reviews.work_date",evidenceFrom).lte("workforce_worked_id_reviews.work_date",evidenceTo).order("id"));
+      if (result.error) throw Error("Delivery allocations could not be checked. Please retry.");
+      for (const sh of result.data || []) {
+        const id = sh.source_shipment_id;
+        if (!sourceIds.has(id)) continue;
+        const totals = allocatedCounts.get(id) || workedIdCounts({});
+        for (const k of workedIdMetrics) totals[k] += Number(sh.quantities?.[k] || 0);
+        allocatedCounts.set(id, totals);
+        assigned.set(id, totals.total_delivery);
+        if (sh.owner_worked === false && sh.owner_absence_confirmed) {
+          absentOwners.add(id);
+          const key = workedIdKey(sh.owner_workforce_id, first(sh.workforce_worked_id_reviews)?.work_date);
+          if (needsOwnerReview(key))
+            punchedExclusions.add(key);
+        }
+      }
+    }
+  }
+  if (dailyUsage) {
+    const { incoming } = dailyUsageShares(shipments, reviews, wm);
+    const sourcesByDay = new Map<string, any[]>();
+    for (const shipment of shipments) {
+      const workerId = resolve(shipment).workforceId;
+      const key = `${shipment.station_code}|${workerId}|${shipment.work_date}`;
+      sourcesByDay.set(key, [...(sourcesByDay.get(key) || []), shipment]);
+    }
+    for (const r of rows.values()) {
+      const ownSources =
+        sourcesByDay.get(`${r.stationCode}|${r.workerId}|${r.date}`) || [];
+      // Reference counters also include pickup-only rows with zero deliveries.
+      r.sourceCounts = workedIdCounts({});
+      for (const source of ownSources) for (const metric of Object.keys(r.sourceCounts))
+        r.sourceCounts[metric] += Number(source[metric] || 0);
+      r.dailyUsage = true;
+      const received = incoming.get(r.key) || [];
+      r.ownDeliveries = ownSources.reduce(
+        (sum, s) => sum + Number(s.total_delivery || 0),
+        0,
+      );
+      r.receivedDeliveries = received.reduce((sum, s) => sum + s.deliveries, 0);
+      r.givenDeliveries = ownSources.reduce(
+        (sum, s) => sum + (assigned.get(s.id) || 0),
+        0,
+      );
+      r.adjustedDeliveries =
+        r.ownDeliveries + r.receivedDeliveries - r.givenDeliveries;
+      r.ownerExcluded = ownSources.some(s => absentOwners.has(s.id));
+      r.payMethod = [...new Set(r.payPlans.map((p: any) => p.name))].join(
+        " / ",
+      );
+      r.usages = [
+        // An imported ID can have no local pay plan. Show actual usage
+        // at the reporting station exactly once, including borrowed IDs.
+        ...ownSources.filter(s=>Number(s.total_delivery)>0 || Number(s.c_return)>0 || Number(s.mfn)>0 || Number(s.mfn_return)>0)
+          .map(s=>({
+            providerId:s.provider_employee_id,providerName:s.provider_employee_name || "",
+            client:s.client,ownerName:r.name,ownerDropxId:r.dropxId,borrowed:false,
+            deliveries:Number(s.total_delivery || 0) - (assigned.get(s.id) || 0),
+          })),
+        ...received.map((s) => ({ ...s, borrowed: true })),
+      ];
+      const lock = workedIdLockOn(locksByWorker,r.workerId,r.date);
+      r.paymentLocked = Boolean(lock);
+      r.lockReason = lock?.reason || "";
+      r.canAllocate = workedIdDeliveryRoles.includes(
+        first(wm.get(r.workerId)?.designations)?.code ||
+          wm.get(r.workerId)?.designation,
+      );
+      if (!r.canAllocate && !r.lockReason)
+        r.lockReason =
+          "Delivery allocation is available for DA, DCD, ODCD and Wish Master only.";
+    }
+  }
   for (const r of rows.values()) {
+    if (!r.lockReason && conflictingDays.has(workedIdKey(r.workerId,r.date)))
+      r.lockReason="More than one owner matches a reported ID on this date. Resolve the mapping before reviewing attendance.";
+  }
+  for (const r of rows.values()) {
+    if (dailyUsage && punchedExclusions.has(workedIdKey(r.workerId, r.date))) {
+      r.excludedWithPunch = true;
+      r.ownerExcluded = true;
+    }
     r.ownerAbsenceNeedsReview ||= r.decision === 'worked' && r.shares.some(
       (s: any) => s.owner_worked === false && !s.owner_absence_confirmed,
     );
@@ -796,12 +844,7 @@ export async function loadWorkedIdReview(
       const sourceMappings = rr.matches.map((m) =>
         mappings.find((x) => x.id === m.id),
       );
-      const allocated = workedIdCounts({});
-      for (const a of shares.filter((a) => a.source_shipment_id === s.id))
-        for (const k of Object.keys(allocated))
-          allocated[k as keyof typeof allocated] += Number(
-            a.quantities[k] || 0,
-          );
+      const allocated = allocatedCounts.get(s.id) || workedIdCounts({});
       return {
         ...s,
         stationId: st.data.find((x) => x.station_code === s.station_code)?.id,
@@ -812,6 +855,9 @@ export async function loadWorkedIdReview(
         ownerName: owner?.full_name || "Mapping unresolved",
         ownerDropxId: owner?.dropx_id || "",
         mappedStations: [...new Set(rr.matches.map(m=>m.stationCode).filter(Boolean))].join(" / "),
+        ownerTrainingPending: !!owner && pendingTrainingDays.has(workedIdKey(owner.id, s.work_date)),
+        ownerMarkedAbsent: !!owner && reviewByDay.get(workedIdKey(owner.id, s.work_date))?.decision === "not_worked",
+        ownerPunchNeedsReview: !!owner && needsOwnerReview(workedIdKey(owner.id, s.work_date)),
         ownerPunches: owner
           ? punches.filter(
               (p) =>
@@ -834,42 +880,19 @@ export async function loadWorkedIdReview(
         ].join(", ") || (owner ? "Mapped at another station" : ""),
         nilMapped: isNilReport(s),
         mappingIssue: rr.kind !== "mapped" || isNilReport(s),
-        lockReason:
-          (locksByWorker.get(owner?.id) || []).find(
-            (l) => l.from_date <= s.work_date && l.to_date >= s.work_date,
-          )?.reason || "",
+        lockReason: workedIdLockOn(locksByWorker, owner?.id, s.work_date)?.reason || "",
       };
     });
   // Read the same allocation ledger used by Punch · no deliveries. A resolved
   // source must not appear as fresh, unassigned work in the reverse queue.
   if (deliveriesWithoutPunch || lowDelivery) {
-    const sourceIds = new Set(evidence.filter(s => Number(s.total_delivery) > 0).map(s => s.id));
     const sourcesByWorkerDay = new Map<string, any[]>();
     for(const s of evidence){const key=workedIdKey(resolve(s).workforceId,s.work_date);const list=sourcesByWorkerDay.get(key)||[];list.push(s);sourcesByWorkerDay.set(key,list);}
-    const assigned = new Map<string, number>();
-    const absentOwners = new Set<string>();
-    if (sourceIds.size) {
-      const result = await readAllRows(db.from("workforce_worked_id_shares")
-        .select("id,source_shipment_id,owner_worked,owner_absence_confirmed,quantities,workforce_worked_id_reviews!inner(decision,work_date)")
-        .eq("company_id",company).eq("workforce_worked_id_reviews.decision","worked")
-        .gte("workforce_worked_id_reviews.work_date",evidenceFrom).lte("workforce_worked_id_reviews.work_date",evidenceTo).order("id"));
-      if (result.error) throw Error("Delivery allocations could not be checked. Please retry.");
-      for (const sh of result.data || []) {if(!sourceIds.has(sh.source_shipment_id))continue;assigned.set(sh.source_shipment_id,(assigned.get(sh.source_shipment_id)||0)+Number(sh.quantities?.total_delivery||0));if(sh.owner_worked===false&&sh.owner_absence_confirmed)absentOwners.add(sh.source_shipment_id);}
-    }
     for (const r of rows.values()) {
       const own = sourcesByWorkerDay.get(workedIdKey(r.workerId,r.date)) || [];
       Object.assign(r, workedIdAllocationState(own, assigned, absentOwners));
     }
   }
-  const trainingResult = await readAllRows(
-    db
-      .from("workforce_buddy_training_requests")
-      .select("*")
-      .eq("company_id", company)
-      .order("id"),
-  );
-  if (trainingResult.error) throw Error(trainingResult.error.message);
-  const training = trainingResult.data || [];
   const route = await workedIdTrainingRouting(company, stationIds, hierarchy);
   const registeredFormatter = new Intl.DateTimeFormat("en-CA", {timeZone:"Asia/Kolkata",year:"numeric",month:"2-digit",day:"2-digit"});
   for (const r of rows.values()) {
@@ -1042,6 +1065,7 @@ export async function loadWorkedIdReview(
   for (const r of rows.values()) r.providerNames = Object.fromEntries(r.providerIds.map((id: string) => [id, providerNames.get(`${r.stationCode}|${id}`) || r.name]));
   return {
     stations: st.data,
+    reportDates: workedIdReportDates(shipments, stationByCode, from, to),
     bulkPeriods,
     rows: [...rows.values()]
       .filter(

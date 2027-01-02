@@ -6,7 +6,7 @@ import {providerMappingStationFamily} from '@/lib/provider-first-mapping-view';
 import {workedIdMonth,hasWorkedIdFixedSalary,workedIdErrorMessage} from '@/lib/worked-id-review';
 import {readAllRows} from '@/lib/supabase-pagination';
 import {workedIdReadBatches} from '@/lib/worked-id-read';
-import {workedIdCounts,workedIdMetrics} from '@/lib/worked-id-review';
+import {workedIdMetrics} from '@/lib/worked-id-review';
 import {workedIdSourceLabel} from '@/lib/worked-id-picker';
 export const dynamic='force-dynamic';export const maxDuration=300;
 const headers={'Cache-Control':'private, no-store'};
@@ -28,9 +28,6 @@ export async function POST(req:Request){try{
  const families=new Map(stationIds.map(id=>[id,providerMappingStationFamily(id,nodes).filter(x=>all||a.locationScopeIds.includes(x))]));
  const scope=[...new Set([...families.values()].flat())];
  const data=await loadWorkedIdReview(a.companyId,scope,period.from,period.to,a.userId,undefined,true,false,false,true);
- const assigned=await readAllRows(supabaseAdmin.from('workforce_worked_id_shares').select('id,source_shipment_id,quantities,workforce_worked_id_reviews!inner(decision,work_date)').eq('company_id',a.companyId).eq('workforce_worked_id_reviews.decision','worked').gte('workforce_worked_id_reviews.work_date',period.from).lte('workforce_worked_id_reviews.work_date',period.to).order('id'));
- if(assigned.error)throw Error('Existing allocations could not be checked.');
- const used=new Map<string,ReturnType<typeof workedIdCounts>>();for(const s of assigned.data||[]){const counts=used.get(s.source_shipment_id)||workedIdCounts({});for(const k of workedIdMetrics)counts[k]+=Number(s.quantities?.[k]||0);used.set(s.source_shipment_id,counts);}
  const workerIds=[...new Set<string>(p.rows.map((r:any)=>String(r.workerId)))];
  const people=(await workedIdReadBatches(workerIds,100,async ids=>{const r=await supabaseAdmin!.from('workforce').select('id,source_profile_id').eq('company_id',a.companyId!).in('id',ids);if(r.error)throw Error('Associate identity could not be checked.');return r.data;})).flat();
  const identities=new Map<string,string>();for(const w of people)for(const id of [w.id,w.source_profile_id].filter(Boolean))identities.set(id,w.id);
@@ -46,14 +43,21 @@ export async function POST(req:Request){try{
    .map(c=>({workerId:c.workerId,stationId:c.stationId,version:c.version,label:`${c.dropxId} · ${c.name} · ${c.stationCode}`}));
   if(!candidates.some(c=>c.workerId===r.workerId))candidates.unshift({workerId:r.workerId,stationId:r.stationId,version:r.version,label:`${r.dropxId} · ${r.name} · ${r.stationCode}`});
   const daySources=sourcesByDay.get(r.stationId+'|'+r.date)||[];
-  const sources=daySources.filter(s=>s.ownerId===r.workerId&&!s.mappingIssue).map(s=>({id:s.id,counts:s.counts,remaining:Math.max(0,s.counts.total_delivery-(used.get(s.id)?.total_delivery||0))}));
-  const alternativeSources=punch?daySources.filter(s=>s.ownerId!==r.workerId&&!s.mappingIssue&&!s.lockReason).map(s=>{
-   const own=r.shares?.find((x:any)=>x.source_shipment_id===s.id);
-   const remaining=Object.fromEntries(workedIdMetrics.map(k=>[k,Math.max(0,s.counts[k]-(used.get(s.id)?.[k]||0)+Number(own?.quantities?.[k]||0))]));
-   return {id:s.id,counts:s.counts,remaining,label:`${workedIdSourceLabel(s)} · ${s.station_code} · ${s.client}`};
-  }).filter(s=>s.remaining.total_delivery>0):[];
+  // Snapshot the report, not just its display label. All stations' saved
+  // shares are already included in allocated. Bulk edits never replace them.
+  const snapshot=(s:any)=>({
+   id:s.id,ownerId:s.ownerId,stationId:s.stationId,date:s.work_date,providerId:s.provider_employee_id,client:s.client,
+   counts:s.counts,remaining:Object.fromEntries(workedIdMetrics.map(k=>[k,s.counts[k]-s.allocated[k]]))
+  });
+  const sources=daySources.filter(s=>s.ownerId===r.workerId&&!s.mappingIssue).map(snapshot);
+  const alternativeSources=punch?daySources.filter(s=>s.ownerId&&s.ownerId!==r.workerId&&!s.mappingIssue&&!s.lockReason)
+   .map(s=>({...snapshot(s),label:`${workedIdSourceLabel(s)} · ${s.station_code} · ${s.client}`}))
+   .filter(s=>s.remaining.total_delivery>0):[];
+  // The workbook stores the whole record in a single cell. Keep only the
+  // dropdown fields here rather than serializing every punch report twice.
+  const choices=punch?alternativeSources.map(({id,label})=>({id,label})):candidates;
   const events=[...(punchesByDay.get(r.workerId+'|'+r.date)?.values()||[])];
-  return {scope:punch?'exceptions':'delivery_without_punch',workerId:r.workerId,stationId:r.stationId,date:r.date,version:r.version,name:r.name,dropxId:r.dropxId,stationCode:r.stationCode,providerIds:r.providerIds,providerNames:r.providerNames,deliveries:r.ownDeliveries,punches:events.length,punchTimes:events.filter(p=>all||a.locationScopeIds.includes(p.location_id)).map(p=>p.punch_time).sort(),payMethod:r.payMethod,payTerms:r.payPlans.map((p:any)=>`${p.name}: ${Object.entries(p.values||{}).map(([k,v])=>`${k}=${v}`).join('; ')}`).join(' / '),decision:r.decision,reason:r.reason,updatedBy:r.updatedBy,updatedAt:r.updatedAt,lockReason:r.lockReason,reviewElsewhere:r.reviewElsewhere,bulkPeriods:r.bulkPeriods,candidates:punch?alternativeSources:candidates,alternativeSources,sources,cReturn:r.sourceCounts?.c_return??null,mfn:r.sourceCounts?.mfn??null};
+  return {scope:punch?'exceptions':'delivery_without_punch',workerId:r.workerId,stationId:r.stationId,date:r.date,version:r.version,name:r.name,dropxId:r.dropxId,stationCode:r.stationCode,providerIds:r.providerIds,providerNames:r.providerNames,deliveries:r.ownDeliveries,punches:events.length,punchTimes:events.filter(p=>all||a.locationScopeIds.includes(p.location_id)).map(p=>p.punch_time).sort(),payMethod:r.payMethod,payTerms:r.payPlans.map((p:any)=>`${p.name}: ${Object.entries(p.values||{}).map(([k,v])=>`${k}=${v}`).join('; ')}`).join(' / '),decision:r.decision,reason:r.reason,updatedBy:r.updatedBy,updatedAt:r.updatedAt,lockReason:r.lockReason,reviewElsewhere:r.reviewElsewhere,bulkPeriods:r.bulkPeriods,candidates:choices,alternativeSources,sources,cReturn:r.sourceCounts?.c_return??null,mfn:r.sourceCounts?.mfn??null};
  });
  return Response.json({rows,validated:true},{headers});
 }catch(e){return Response.json({error:workedIdErrorMessage(e,'Could not prepare the bulk review.')},{status:400,headers});}}

@@ -79,6 +79,28 @@ export function workedIdDayReports(sources: any[], source: any) {
   return {rows, total};
 }
 
+// Owner absence covers the whole day. Even a locked or Nill Map report can
+// leave work outstanding, so use all visible day sources, not picker options.
+export function workedIdOwnerRemainder(sources: any[], row: any, shares: any[], ownerId: string): {source: any; remaining: number}[] {
+  if (!ownerId || !row.date) return [];
+  const deliveries = (items: any[]) => new Map<string, number>(items.map(item => [
+    item.source_shipment_id, Number(item.quantities?.total_delivery) || 0,
+  ]));
+  // Saving replaces only this recipient's shares. Other recipients keep theirs.
+  const saved = deliveries(row.shares || []);
+  const proposed = deliveries(shares);
+  const seen = new Set<string>();
+  const outstanding: {source: any; remaining: number}[] = [];
+  for (const source of sources) {
+    if (source.ownerId !== ownerId || source.work_date !== row.date || seen.has(source.id)) continue;
+    seen.add(source.id);
+    const others = Math.max(0, Number(source.allocated?.total_delivery || 0) - (saved.get(source.id) || 0));
+    const remaining = Number(source.counts.total_delivery) - others - (proposed.get(source.id) || 0);
+    if (remaining > 0) outstanding.push({source, remaining});
+  }
+  return outstanding;
+}
+
 export function workedIdShareSelectionError(shares: any[], sources: any[]) {
   if (shares.length > 10) return 'Choose up to 10 reports for one day.';
   const ids = new Set<string>();

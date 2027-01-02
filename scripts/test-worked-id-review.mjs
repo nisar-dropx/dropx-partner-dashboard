@@ -331,4 +331,5 @@ await testCrossLocationPresent(db,{id,company,station,owner,actor,source});
 const {testReportDay}=await import('./test-worked-id-report-day.mjs');
 await testReportDay(db,{id,company,station,owner,actor,source});
 await (await import('./test-worked-id-station-change.mjs')).stationChange(db,{company,actor,id,station,provider,owner});
+await (await import('./test-worked-id-punched-owner-guard.mjs')).testPunchedOwner(db,{company,actor,id,station,owner,source});
 await db.close();

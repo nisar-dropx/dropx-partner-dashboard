@@ -222,6 +222,36 @@ export async function POST(req: Request) {
     }
     if (clean.some(e => e.decision === "other_present") && (p.scope !== "exceptions" || importing || p.mode))
       throw Error("Other - Mark Present is available in the punch review form.");
+    if (importing) {
+      // The workbook is editable. Require the original report evidence again
+      // here. The RPC checks current ownership, quantities and versions under lock.
+      const edited = new Set<string>();
+      const existing = new Set<string>();
+      for (const e of clean) {
+        const day = e.workerId + "|" + e.date;
+        if (edited.has(day)) throw Error("Keep one update per associate and date.");
+        edited.add(day);
+        if (!Number.isInteger(e.version) || e.version < 0) throw Error("Download a fresh template to check the saved review.");
+        if (e.version > 0) existing.add(String(e.workerId));
+        const reports = punchImport ? e.shares : e.sources || [];
+        const other = punchImport ? e.sources || [] : e.shares;
+        if (!Array.isArray(reports) || !Array.isArray(other) || other.length ||
+            (e.decision !== "worked" ? reports.length : punchImport ? reports.length !== 1 : !reports.length || reports.length > 10) ||
+            reports.some((s: any) => punchImport
+              ? !(s?.source_shipment_id && s.expected_owner && s.expected_report_station && s.expected_provider &&
+                  s.expected_client && s.source_counts && s.quantities && typeof s.owner_worked === "boolean")
+              : !(s?.id && s.expectedOwner && s.counts && s.available && typeof s.ownerWorked === "boolean")))
+          throw Error(e.date + " · Delivery details are incomplete. Download a fresh template.");
+      }
+      // The single-ID workbook cannot replace an existing set of shares.
+      const pages = existing.size ? await workedIdReadBatches([...existing], 50, ids => readAllRows(supabaseAdmin!
+        .from("workforce_worked_id_reviews").select("id,workforce_id,work_date")
+        .eq("company_id", a.companyId!).eq("decision", "worked").in("workforce_id", ids)
+        .gte("work_date", selectedMonth.from).lte("work_date", selectedMonth.to).order("id"))) : [];
+      if (pages.some(page => page.error)) throw Error("Could not check existing allocations. Refresh and retry.");
+      if (pages.some(page => page.data?.some(r => edited.has(r.workforce_id + "|" + r.work_date))))
+        throw Error("A selected day already has an ID allocation. Check it in individual review.");
+    }
     const shared = clean.flatMap(e => (e.decision === "worked" ? e.shares : []).map((s: any) => ({ id: s.source_shipment_id, date: e.date })));
     if (shared.length) {
       const ids = [...new Set(shared.map(s => s.id))];

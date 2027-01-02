@@ -1,10 +1,37 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {workedIdSourceLabel,workedIdSourceKey,workedIdWorkerLabel,workedIdEmptySources} from './worked-id-picker.ts';
+import {workedIdSourceLabel,workedIdSourceKey,workedIdWorkerLabel,workedIdEmptySources,workedIdOwnerRemainder} from './worked-id-picker.ts';
 import {workedIdRowVisible} from './worked-id-history.ts';
 import {hasWorkedIdFixedSalary} from './worked-id-review.ts';
 import {keepIncludedAttendance} from './worked-id-attendance-adjustments.ts';
-import {workedIdPaymentLocks,workedIdLockOn} from './worked-id-locks.ts';
+import {workedIdPaymentLocks,workedIdLockOn,workedIdLockLabel} from './worked-id-locks.ts';
+
+test('A paid fortnight explains the month lock even when a mapping lock is listed first',()=>{
+ const firstHalf={workforce_id:'w',from_date:'2026-12-01',to_date:'2026-12-15'};
+ const mapping={...firstHalf,reason:'Mapping locked for this payout month. Unlock the ID and month in Workforce Payouts before updating.'};
+ const payments=['Finalized payroll payment','Bank payment paid'].map(reason=>({...firstHalf,reason}));
+ const adhoc={...firstHalf,from_date:'2026-12-05',to_date:'2026-12-05',reason:'Ad hoc processed · PA123'};
+ const locks=workedIdPaymentLocks([mapping],[...payments,adhoc],'2026-12-01','2026-12-31');
+ for (const date of ['2026-12-01','2026-12-09','2026-12-31']) {
+   const lock=workedIdLockOn(locks,'w',date);
+   assert.equal(lock.reason,'Bank payment paid');
+   assert.match(workedIdLockLabel(lock.reason),/bank payment.*Finance/);
+ }
+ assert.equal(workedIdLockOn(locks,'w','2026-12-05').reason,adhoc.reason);
+ assert.equal(workedIdLockLabel(adhoc.reason),adhoc.reason);
+ assert.equal(workedIdLockOn(locks,'w','2027-01-01'),undefined);
+ assert.equal(workedIdLockOn(locks,'another','2026-12-01'),undefined);
+ for(const reason of ['Bank payment processing','Finalized payroll payment','Payroll paid','Payroll approved']){
+   const other=workedIdPaymentLocks([mapping],[{...firstHalf,reason}],'2026-12-01','2026-12-31');
+   assert.equal(workedIdLockOn(other,'w','2026-12-01').reason,reason);
+   assert.match(workedIdLockLabel(reason),/Finance/);
+ }
+ const mappingOnly=workedIdPaymentLocks([mapping],[],'2026-12-01','2026-12-31');
+ assert.equal(workedIdLockOn(mappingOnly,'w','2026-12-31').reason,mapping.reason);
+ assert.match(workedIdLockLabel(mapping.reason),/Workforce Payouts/);
+ for(const reason of ['','More than one owner matches a reported ID on this date.','Payout notification is sending. Retry when delivery finishes.'])
+   assert.equal(workedIdLockLabel(reason),reason);
+});
 
 test('Akhil-shaped month keeps 25 review dates editable and protects three already-paid dates',()=>{
  const payments=[12,18,22].map(n=>({workforce_id:'a',from_date:`2026-11-${n}`,to_date:`2026-11-${n}`,reason:'Ad hoc processed · reference'}));
@@ -58,6 +85,31 @@ test('identical provider IDs at different report stations stay separate choices'
  assert.notEqual(workedIdSourceKey(source),workedIdSourceKey({...source,stationId:'B'}));
  const draft={enabled:true,decision:'other_present',row:{bulkPeriods:[{id:'a',attendance_basis:'days'}]}};
  assert.equal(keepIncludedAttendance([draft],'other_present')[0].attendanceChoices.a,'0');
+});
+
+test('absent owner check covers each ID across clients and stations, including blocked reports',()=>{
+ const row={workerId:'recipient',date:'2026-12-05',stationId:'A'};
+ const a={id:'a',stationId:'A',work_date:row.date,ownerId:'owner',provider_employee_id:'100',client:'Amazon',counts:{total_delivery:5}};
+ const b={...a,id:'b',stationId:'B',nilMapped:true,mappingIssue:true,counts:{total_delivery:3}};
+ const c={...a,id:'c',provider_employee_id:'101',client:'Flipkart',lockReason:'Payroll paid',allocated:{total_delivery:1}};
+ const sources=[a,b,b,c,{...a,id:'d',work_date:'2026-12-06'},{...a,id:'e',ownerId:'other'},
+   {...a,id:'f',ownerId:''},{...a,id:'g',counts:{total_delivery:0,mfn:7}},{...a,id:'h',allocated:{total_delivery:9}}];
+ const shares=[{source_shipment_id:'a',owner_worked:false,quantities:{total_delivery:12}}];
+ assert.deepEqual(workedIdOwnerRemainder(sources,row,shares,'owner'),[{source:b,remaining:3},{source:c,remaining:4}],
+   'Over-allocation on one report cannot offset unassigned work on its siblings');
+ assert.deepEqual(workedIdOwnerRemainder(sources,row,shares,''),[]);
+});
+
+test('editing an allocation returns only this recipient’s previous shares before applying the draft',()=>{
+ const share=(id,n)=>({source_shipment_id:id,owner_worked:false,quantities:{total_delivery:n}});
+ const row={workerId:'recipient',date:'2026-12-05',shares:[share('a',3),share('b',2)]};
+ const a={id:'a',work_date:row.date,ownerId:'owner',counts:{total_delivery:10},allocated:{total_delivery:7}};
+ const b={...a,id:'b',counts:{total_delivery:2},allocated:{total_delivery:2}};
+ const remaining=shares=>workedIdOwnerRemainder([a,b],row,shares,'owner');
+ assert.deepEqual(remaining(row.shares),[{source:a,remaining:3}]);
+ assert.deepEqual(remaining([share('a',5)]),[{source:a,remaining:1},{source:b,remaining:2}]);
+ assert.deepEqual(remaining([share('a',6),share('b',2)]),[]);
+ assert.deepEqual(remaining([]),[{source:a,remaining:6},{source:b,remaining:2}]);
 });
 
 import {workedIdSourceOption,workedIdReportSources,workedIdBulkOptions} from './worked-id-picker.ts';

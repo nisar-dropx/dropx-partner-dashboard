@@ -112,3 +112,35 @@ test('14 days with two mappings show 14 rows, only 13 matching work dates, and n
  const manual={...drafts[0],enabled:true,decision:'not_worked'};
  assert.deepEqual(workedIdMatchingDates([manual,drafts[1]]),[manual,drafts[1]]);
 });
+
+import { workedIdReviewStatuses, workedIdReviewable, workedIdShowEvidence, workedIdBulkDays, workedIdReviewDays as groupDays, workedIdLatestReports, workedIdReportDates } from './worked-id-history.ts';
+test('paid dates are read-only without treating a lock as a decision',()=>{
+  const row={decision:'pending',lockReason:'Bank payment paid'};
+  assert.deepEqual(workedIdReviewStatuses(row),['readonly']);
+  assert.equal(workedIdReviewable(row),false);
+  assert.deepEqual(workedIdReviewStatuses({...row,decision:'confirmed_work',version:2}),['readonly','reviewed']);
+  assert.deepEqual(workedIdReviewStatuses({...row,lockReason:'Ad hoc processed · REF'}),['readonly']);
+  assert.deepEqual(workedIdReviewStatuses({...row,lockReason:null}),['pending']);
+  assert.deepEqual(workedIdReviewStatuses({decision:'reopened',reviewElsewhere:'Y',version:2}),['readonly']);
+  assert.equal(workedIdShowEvidence({version:2},false),true);
+  assert.equal(workedIdShowEvidence(row,false),true);
+  assert.equal(workedIdShowEvidence({version:0},false),false);
+});
+test('a split punch is one day and needs a station choice before bulk update',()=>{
+  const x={date:'2026-12-01',stationId:'X',workerId:'W'},y={...x,stationId:'Y'};
+  const one={...x,date:'2026-12-02'};
+  const days=groupDays([x,y,one,{...one,workerId:'other',lockReason:'paid'}]);
+  assert.equal(days.length,3);
+  assert.deepEqual(workedIdBulkDays(days),[one]);
+  assert.deepEqual(workedIdBulkDays([[x],[one]], [x,y,one]),[one]);
+  assert.deepEqual(workedIdBulkDays([[x,{...y,reviewElsewhere:'X'}]]),[x]);
+});
+test('latest work dates use the selected month, client and allowed stations',()=>{
+  const stations=new Map([['X',{id:'x'}],['Y',{id:'y'}]]);
+  const data=workedIdReportDates([['X','Amazon','2026-12-23'],['Y','Amazon','2026-12-28'],
+    ['X','Amazon','2026-12-22'],['X','Flipkart','2026-12-15'],['Z','Amazon','2026-12-31'],
+    ['Y','Amazon','2027-01-01']].map(([station_code,client,work_date])=>({station_code,client,work_date})),stations,'2026-12-01','2026-12-31');
+  assert.deepEqual(workedIdLatestReports(data,new Set(['x'])),[['Amazon','2026-12-23'],['Flipkart','2026-12-15']]);
+  assert.deepEqual(workedIdLatestReports(data,new Set(['y'])),[['Amazon','2026-12-28']]);
+  assert.deepEqual(workedIdLatestReports(data,new Set()),[]);
+});

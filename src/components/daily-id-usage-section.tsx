@@ -13,8 +13,9 @@ import { supabaseAdmin } from "@/lib/supabase-admin";
 import { loadPeopleOperationalHierarchy } from "@/lib/people-operational-hierarchy";
 import { nlPeopleClusters } from "@/lib/ops-pulse/nl-loss-clusters";
 import { todayKolkata } from "@/lib/ops-pulse/cod";
+import { workedIdInitialMonth } from "@/lib/worked-id-initial-month";
 
-export async function DailyIdUsageSection({ month, review = false }: { month?: string; review?: boolean }) {
+export async function DailyIdUsageSection({ month, review = false, ownerPunchCheck = false }: { month?: string; review?: boolean; ownerPunchCheck?: boolean }) {
   const code = currentProviderMappingPageCode(),
     auth = await requirePagePermission(code, "access");
   const company = requireCompanyId(auth);
@@ -37,10 +38,7 @@ export async function DailyIdUsageSection({ month, review = false }: { month?: s
   const owners = hierarchy.error
     ? null
     : nlPeopleClusters(locations, hierarchy.byLocation);
-  const initialMonth =
-    month && /^\d{4}-(0[1-9]|1[0-2])$/.test(month)
-      ? month
-      : todayKolkata().slice(0, 7);
+  const initialMonth = workedIdInitialMonth(month, review, todayKolkata());
   return (
     <AppShell active="ID Mapping" pageCode={code}>
       <div className={workspace.workspace}>
@@ -63,6 +61,8 @@ export async function DailyIdUsageSection({ month, review = false }: { month?: s
           <p role="alert">Unable to load permitted stations. Please refresh.</p>
         ) : (
           <WorkedIdReview
+            key={`${review ? "review" : "days"}:${initialMonth}:${ownerPunchCheck}`}
+            ownerPunchCheck={ownerPunchCheck}
             dailyUsage={!review}
             locations={locations.map((s) => ({
               ...s,

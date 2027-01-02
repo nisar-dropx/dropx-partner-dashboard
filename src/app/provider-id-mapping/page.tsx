@@ -40,8 +40,8 @@ function appendMapValue<Key, Value>(map: Map<Key, Value[]>, key: Key, value: Val
   else map.set(key, [value]);
 }
 
-export default async function ProviderIdMappingPage({searchParams}: {searchParams?: {q?:string;station?:string;month?:string;mapping?:string;view?:string}}) {
-  if (searchParams?.view === 'days' || searchParams?.view === 'review') return <DailyIdUsageSection month={searchParams.month} review={searchParams.view === 'review'}/>;
+export default async function ProviderIdMappingPage({searchParams}: {searchParams?: {q?:string;station?:string;month?:string;mapping?:string;view?:string;check?:string}}) {
+  if (searchParams?.view === 'days' || searchParams?.view === 'review') return <DailyIdUsageSection month={searchParams.month} review={searchParams.view === 'review'} ownerPunchCheck={searchParams.view === 'days' && searchParams.check === 'owner-punch'}/>;
   const pageCode = currentProviderMappingPageCode();
   const authorization = await requirePagePermission(pageCode, "access");
   const companyId = requireCompanyId(authorization);

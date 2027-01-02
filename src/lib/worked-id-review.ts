@@ -111,6 +111,8 @@ export const workedIdKey = (worker: string, date: string) =>
   `${worker}|${date}`;
 export function workedIdErrorMessage(error: unknown, fallback: string) {
   const message = error instanceof Error ? error.message : fallback;
+  if (/ID owner still has deliveries on another ID or an unassigned report/i.test(message))
+    return message.replace(/(?:The )?ID owner still has deliveries on another ID or an unassigned report.*/i, "The ID owner still has unassigned deliveries that day. Refresh and check all report stations and IDs. If a report is outside your access, ask its station to verify who worked before recording an absence.");
   if (/<(?:!doctype|html|head|body)\b/i.test(message) || /SSL handshake|fetch failed|ECONNRESET|ETIMEDOUT|connection (?:terminated|refused)|statement timeout|canceling statement due to/i.test(message))
     return "The database connection is temporarily unavailable. Refresh and try again.";
   if (/schema cache|relation .+ does not exist|column .+ does not exist|could not find the function/i.test(message))

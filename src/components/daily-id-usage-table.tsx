@@ -3,8 +3,18 @@ import { WorkedIdCaseHistory } from "./worked-id-case-history";
 import { ChevronRight } from "lucide-react";
 import styles from "./daily-id-usage-table.module.css";
 import { useEffect, useMemo, useState } from "react";
-import { workedIdChecks, workedIdDailyNeedsReview } from "@/lib/worked-id-history";
+import {
+  workedIdChecks,
+  workedIdDailyNeedsReview as mismatch,
+  workedIdDayCount,
+} from "@/lib/worked-id-history";
 import { dailyUsageStatus } from "@/lib/daily-id-usage";
+import {
+  dailyIdAvailableDays,
+  dailyIdChooseStation,
+  dailyIdDay,
+  dailyIdEditable,
+} from "@/lib/daily-id-usage-selection";
 
 export function DailyIdUsageTable({
   rows,
@@ -16,7 +26,7 @@ export function DailyIdUsageTable({
   const [by, setBy] = useState("associate"),
     [expanded, setExpanded] = useState<Set<string>>(() => new Set()),
     [page, setPage] = useState(0);
-  const [selected, setSelected] = useState<string[]>([]);
+  const [selected, setSelected] = useState<Record<string, string>>({});
   const entries = useMemo(() => {
     const groups = new Map<
       string,
@@ -42,30 +52,33 @@ export function DailyIdUsageTable({
         groups.set(e.key, g);
       }
     }
-    return [...groups.entries()].sort((a, b) =>
-      a[1].name.localeCompare(b[1].name),
-    );
+    return [...groups.entries()]
+      .sort((a, b) => a[1].name.localeCompare(b[1].name))
+      .map(([key, group]) => [key, {
+        ...group,
+        gapDays: workedIdDayCount(group.rows.filter(mismatch)),
+        lockedDays: workedIdDayCount(group.rows.filter((r) => r.paymentLocked)),
+      }] as const);
   }, [rows, by]);
   useEffect(() => {
     setPage(0);
     setExpanded(new Set());
-    setSelected([]);
+    setSelected({});
   }, [rows, by]);
-  const picked = rows.filter((r) => selected.includes(r.key));
+  const isSelected = (r: any) => selected[dailyIdDay(r)] === r.key && dailyIdEditable(r);
+  const picked = rows.filter(isSelected);
   const validSelection =
     picked.length > 0 &&
     picked.length <= 31 &&
     new Set(picked.map((r) => r.workerId)).size === 1;
   const pageEntries = entries.slice(page * 30, (page + 1) * 30);
-  const editable = (r: any) =>
-    !r.lockReason && r.hasPaySetup && !r.reviewElsewhere;
-  const mismatch = workedIdDailyNeedsReview;
-  const metrics = [
+  const days = useMemo(() => workedIdDayCount(rows), [rows]);
+  const metrics = useMemo(() => [
     [new Set(rows.map((r) => r.workerId)).size, "Associates"],
-    [new Set(rows.filter(r=>r.punches || r.linkedPunchStations?.length).map(r=>r.workerId+"|"+r.date)).size, "Days with biometric punch"],
-    [rows.filter(mismatch).length, "Attendance / delivery gaps"],
-    [rows.filter((r) => r.paymentLocked).length, "Payment-locked days"],
-  ];
+    [workedIdDayCount(rows.filter((r) => r.punches || r.linkedPunchStations?.length)), "Days with biometric punch"],
+    [workedIdDayCount(rows.filter(mismatch)), "Attendance / delivery gaps"],
+    [workedIdDayCount(rows.filter((r) => r.paymentLocked)), "Payment-locked days"],
+  ], [rows]);
   return (
     <div className={styles.desk}>
       <div className={styles.overview}>
@@ -94,7 +107,7 @@ export function DailyIdUsageTable({
         <span>
           {entries.length.toLocaleString("en-IN")}{" "}
           {by === "associate" ? "associates" : "IDs"} ·{" "}
-          {rows.length.toLocaleString("en-IN")} associate days
+          {days.toLocaleString("en-IN")} associate {days === 1 ? "day" : "days"}
         </span>
         <button
           className="button secondary compact"
@@ -139,14 +152,14 @@ export function DailyIdUsageTable({
               <span>
                 {new Set(g.rows.map((r) => r.stationCode)).size} stations
               </span>
-              {g.rows.some(mismatch) && (
+              {g.gapDays > 0 && (
                 <span className={styles.status} data-tone="warning">
-                  {g.rows.filter(mismatch).length} gaps
+                  {g.gapDays} {g.gapDays === 1 ? "gap" : "gaps"}
                 </span>
               )}
-              {g.rows.some((r) => r.paymentLocked) && (
+              {g.lockedDays > 0 && (
                 <span className={styles.status} data-tone="locked">
-                  {g.rows.filter((r) => r.paymentLocked).length} locked
+                  {g.lockedDays} locked
                 </span>
               )}
             </span>
@@ -164,14 +177,14 @@ export function DailyIdUsageTable({
                   <button
                     className="button secondary compact"
                     onClick={() =>
-                      setSelected(g.rows.filter(editable).map((r) => r.key))
+                      setSelected((previous) => dailyIdAvailableDays(g.rows, previous))
                     }
                   >
                     Select available days
                   </button>
                 )}
                 <span>
-                  Select dates to review together. Locked days stay read-only.
+                  For dates with multiple stations, choose one manually. Locked days stay read-only.
                 </span>
               </div>
               <div className={styles.tableWrap}>
@@ -193,20 +206,17 @@ export function DailyIdUsageTable({
                   </thead>
                   <tbody>
                     {g.rows.map((r) => (
-                      <tr key={r.key} data-selected={selected.includes(r.key)}>
+                      <tr key={r.key} data-selected={isSelected(r)}>
                         <td>
                           <input
                             type="checkbox"
                             aria-label={`Select ${r.name} ${r.date} ${r.stationCode}`}
-                            checked={selected.includes(r.key)}
-                            disabled={!editable(r)}
-                            onChange={(e) =>
-                              setSelected((v) =>
-                                e.target.checked
-                                  ? [...v, r.key]
-                                  : v.filter((k) => k !== r.key),
-                              )
-                            }
+                            checked={isSelected(r)}
+                            disabled={!dailyIdEditable(r)}
+                            onChange={(e) => {
+                              const checked = e.target.checked;
+                              setSelected((previous) => dailyIdChooseStation(previous, r, checked));
+                            }}
                           />
                         </td>
                         <td>
@@ -343,7 +353,7 @@ export function DailyIdUsageTable({
       {picked.length > 0 && (
         <div className={styles.selection}>
           <span>
-            {picked.length} days selected
+            {picked.length} {picked.length === 1 ? "day" : "days"} selected
             {validSelection ? ` · ${picked[0].name}` : ""}
           </span>
           {!validSelection && (
@@ -351,7 +361,7 @@ export function DailyIdUsageTable({
           )}
           <button
             className="button secondary compact"
-            onClick={() => setSelected([])}
+            onClick={() => setSelected({})}
           >
             Clear
           </button>

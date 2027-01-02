@@ -70,7 +70,8 @@ export function workedIdChecks(r:any) {
   if (r.crossStationReport && !r.multipleFixedStations) checks.push("Delivery report and pay station differ");
   if (r.nilReports?.length) checks.push("Nill Map overlaps a dated ID");
   if (r.unlocatedPunch) checks.push("Punch location missing");
-  if ((r.decision === "not_worked" || r.ownerExcluded) && (r.punches || r.linkedPunchStations?.length))
+  if (r.excludedWithPunch) checks.push("ID owner marked absent despite punch · verify attendance");
+  else if ((r.decision === "not_worked" || r.ownerExcluded) && (r.punches || r.linkedPunchStations?.length))
     checks.push("Absence with a biometric punch");
   if (workedIdAdhocProcessed(r) && ["worked","confirmed_work"].includes(r.decision))
     checks.push("Ad hoc payment and confirmed work");
@@ -130,4 +131,60 @@ export function workedIdMatchingDates(drafts:any[],stationId?:string) {
     occupied.add(key);
     return {...d,enabled:true,decision:"confirmed_work"};
   });
+}
+
+// A payment lock is not a decision. Preserve actual final history even if a
+// later publication makes it read-only. The originating station owns edits.
+export function workedIdReviewStatuses(row: any): string[] {
+  const locked = !!(row.lockReason || row.reviewElsewhere);
+  const statuses = locked ? ["readonly"] : [];
+  if (workedIdPending(row)) {
+    if (!locked) statuses.push("pending");
+  } else if (row.version || !locked) statuses.push("reviewed");
+  return statuses;
+}
+
+export function workedIdReviewable(row: any): boolean {
+  return !row.lockReason && !row.reviewElsewhere && workedIdPending(row);
+}
+
+export function workedIdShowEvidence(row: any, includeMissing: boolean): boolean {
+  return includeMissing || !!(row.version || row.crossStationReview || row.hasStationDeliveryData || row.lockReason);
+}
+
+// A bulk operation can't choose between two pay stations. Keep both in the
+// day review and ask the reviewer to select the correct station there.
+export function workedIdBulkDays(days: any[][], allRows?: any[]): any[] {
+  const ambiguous = new Set<string>();
+  const key = (r:any) => r.workerId + "|" + r.date;
+  if (allRows) for (const sites of workedIdReviewDays(allRows)) {
+    if (sites.filter(r => !r.lockReason && !r.reviewElsewhere && r.hasPaySetup !== false).length > 1)
+      ambiguous.add(key(sites[0]));
+  }
+  return days.flatMap(sites => {
+    if (!sites.length || ambiguous.has(key(sites[0]))) return [];
+    const available = sites.filter(r => !r.lockReason && !r.reviewElsewhere);
+    return available.length === 1 ? available : [];
+  });
+}
+
+export function workedIdReportDates(shipments: any[], stations: Map<string,any>, from: string, to: string) {
+  const dates = new Map<string,{stationId:string,client:string,latest:string}>();
+  for (const s of shipments) {
+    const stationId = stations.get(s.station_code)?.id;
+    if (!stationId || !s.work_date || s.work_date < from || s.work_date > to) continue;
+    const client = String(s.client || "Other").trim();
+    const key = stationId + "|" + client;
+    if ((dates.get(key)?.latest || "") < s.work_date)
+      dates.set(key, {stationId, client, latest:s.work_date});
+  }
+  return [...dates.values()];
+}
+
+export function workedIdLatestReports(dates: ReturnType<typeof workedIdReportDates>, scope: Set<string>) {
+  const latest = new Map<string,string>();
+  for (const {stationId,client,latest:day} of dates) {
+    if (scope.has(stationId) && (latest.get(client) || "") < day) latest.set(client, day);
+  }
+  return [...latest].sort(([a],[b])=>a.localeCompare(b));
 }

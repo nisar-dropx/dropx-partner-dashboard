@@ -176,3 +176,21 @@ test('case history validates the station and reuses read scope without calculati
  assert.equal(r.calls.length,1);
  assert.deepEqual(r.calls[0].slice(1,5),["company",[station],station,station]);
 });
+
+test('spreadsheet cannot replace saved allocations or omit its evidence, even with a modified request', async()=>{
+ const query={data:[{workforce_id:station,work_date:'2026-11-20'}]};
+ for(const fn of ['select','eq','in','gte','lte','order']) query[fn]=()=>query;
+ let writes=0;
+ const app=route({db:{from:()=>query,rpc:()=>{writes++;}}});
+ const entry={workerId:station,stationId:station,date:'2026-11-20',decision:'not_worked',version:0,reason:'Verified'};
+ for(const [scope,entries,msg] of [
+   ['exceptions',[{...entry,version:1}],/already has an ID allocation/],
+   ['exceptions',[entry,entry],/one update/],
+   ['exceptions',[{...entry,decision:'worked',shares:[{source_shipment_id:'s'}]}],/incomplete/],
+   ['delivery_without_punch',[{...entry,decision:'worked',sources:[{id:'s'}]}],/incomplete/],
+ ]) {
+   const res=await app.POST(new Request('https://ops.dropxlogistics.com/api/provider-mapping/worked-id-review',{method:'POST',headers:{origin:'https://ops.dropxlogistics.com'},body:JSON.stringify({mode:'import_batch',scope,preview:false,entries})}));
+   assert.equal(res.status,400);assert.match((await res.json()).error,msg);
+ }
+ assert.equal(writes,0);
+});

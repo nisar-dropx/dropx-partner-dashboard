@@ -18,9 +18,9 @@ const worker={id:'w',source_profile_id:'legacy',full_name:'Sample associate',dro
 const mapping={id:'m',workforce_id:'w',station_id:'x',provider_member_id:'2001',effective_from:'2026-11-01',effective_to:null,payment_values:{MG_PER_DAY:800},providers:{code:'Amazon',name:'Amazon'},payment_methods:{name:'MG per day',payment_method_components:[{is_active:true,component_type:'amount',component_code:'MG_PER_DAY'}]}};
 const shipment=(id,station_code,total_delivery)=>({id,station_code,total_delivery,work_date:date,client:'Amazon',provider_employee_id:'2001',provider_employee_name:'Sample',amazon_delivery:total_delivery});
 const saved={id:'r',company_id:'c',workforce_id:'w',station_id:'x',payroll_station_id:'x',work_date:date,decision:'confirmed_work',reason:'Verified',version:1,updated_at:'2026-12-03T07:00:00Z',updated_by:'u',workforce_worked_id_shares:[]};
-function setup({stationChecks=[],nilPeriods=[],nodes=stations,reviews=[saved],shipments=[shipment('s','X',3)],punches=[],shares=[],failTable='',mappingOverride={},additional=[]}={}){
+function setup({training=[],stationChecks=[],nilPeriods=[],nodes=stations,reviews=[saved],shipments=[shipment('s','X',3)],punches=[],shares=[],failTable='',mappingOverride={},additional=[]}={}){
  const reads=[];
- const tables={stations:nodes,provider_member_nil_maps:nilPeriods,workforce:[worker,{...worker,id:"other",source_profile_id:null}],workforce_worked_id_reviews:reviews,workforce_worked_id_shares:shares,
+ const tables={workforce_buddy_training_requests:training,stations:nodes,provider_member_nil_maps:nilPeriods,workforce:[worker,{...worker,id:"other",source_profile_id:null}],workforce_worked_id_reviews:reviews,workforce_worked_id_shares:shares,
   profiles:[{id:'u',company_id:'c',full_name:'Reviewer'}],
   workforce_payout_publications:[{id:'pub',company_id:'c',publication_kind:'worksheet',workforce_id:'w',station_id:'x',period_start:'2026-11-01',period_end:'2026-11-30',source_calculated_at:'2026-12-03T08:00:00Z',published_at:'2026-12-03T08:01:00Z'}]};
  function query(name){let rows=[...(tables[name]||[])];const q={select(){return q},order(){return q},or(){return q},eq(k,v){if(k==='company_id')return q;rows=rows.filter(r=>k.includes('.')||r[k]===v);return q},in(k,v){rows=rows.filter(r=>v.includes(r[k]));return q},gte(k,v){rows=rows.filter(r=>k.includes('.')||r[k]>=v);return q},lte(k,v){rows=rows.filter(r=>k.includes('.')||r[k]<=v);return q},then(resolve){reads.push(name);return Promise.resolve({data:name===failTable?null:rows,error:name===failTable?{message:'Unavailable'}:null}).then(resolve)}};return q;}
@@ -158,4 +158,50 @@ test('cross-station rows show positive dated pay, deduplicate the provider and k
  assert.equal(list.rows[0].fixedTerms[0].rate,undefined);
  const none=setup({stationChecks,reviews:[],punches,shipments:[],mappingOverride:{payment_values:{MG_PER_DAY:0}}});
  assert.equal((await none.load('punch',['x','y'])).rows.length,0);
+});
+
+test('individual and bulk review subtract assignments from outside the selected station without disclosing recipient details', async()=>{
+  const shares=[{id:'sh',source_shipment_id:'s',quantities:{total_delivery:2,c_return:1},review_id:'private'}];
+  const fixture=setup({shares,reviews:[],shipments:[shipment('s','X',3),shipment('hidden','Y',12)]});
+  for(const scope of ['punch','daily','no-punch']) {
+    const {sources,reportDates,rows}=await fixture.load(scope,['x'],true);
+    assert.equal(sources.length,1);
+    assert.equal(sources[0].allocated.total_delivery,2);
+    assert.equal(sources[0].allocated.c_return,1);
+    if(scope==='daily') {
+      const row=rows.find(r=>r.stationId==='x' && r.date===date && r.workerId==='w');
+      assert.equal(row.givenDeliveries,2);
+      assert.equal(row.adjustedDeliveries,1);
+      assert.equal(row.usages[0].deliveries,1);
+      assert.equal(JSON.stringify(row).includes('private'),false);
+    }
+    assert.equal(JSON.stringify(sources).includes('private'),false);
+    assert.deepEqual(reportDates,[{stationId:'x',client:'Amazon',latest:date}]);
+  }
+  await assert.rejects(setup({failTable:'workforce_worked_id_shares'}).load('punch',['x'],true),/allocations/);
+});
+
+test('owner absence against a biometric punch at a different station needs a review even when deliveries were fully transferred',async()=>{
+ const punches=[{id:'p',account_id:'legacy',location_id:'y',punch_date:date,punch_time:date+'T04:00:00Z'}];
+ const shares=[{id:'sh',source_shipment_id:'s',owner_workforce_id:'w',owner_worked:false,owner_absence_confirmed:true,
+   quantities:{total_delivery:3},workforce_worked_id_reviews:{decision:'worked',work_date:date}}];
+ for (const [reviews,needsReview] of [[[],true],[[{...saved,decision:'not_worked'}],false]]){
+   const data=await setup({punches,shares,reviews}).load('daily',['x','y'],true);
+   assert.equal(data.sources[0].ownerPunchNeedsReview,needsReview);
+   assert.equal(data.sources[0].ownerMarkedAbsent,!!reviews.length);
+   const row=data.rows.find(r=>r.stationId==='x'&&r.date===date);
+   assert.equal(!!row.excludedWithPunch,needsReview);
+   if(needsReview)assert.match(history.workedIdChecks(row).join(' '),/verify attendance/);
+ }
+});
+
+test('provisional training absence does not count as a separate attendance decision',async()=>{
+ const punches=[{id:'p',account_id:'legacy',location_id:'x',punch_date:date,punch_time:date+'T04:00:00Z'}];
+ for(const [status,version,expected] of [['pending',1,true],['rejected',1,true],['rejected',2,false]]) {
+   const training=[{status,workforce_id:'w',work_date:date,station_id:'x',review_version:1,approver_ids:[]}];
+   const reviews=[{...saved,decision:'not_worked',version}];
+   const {sources}=await setup({training,punches,reviews}).load('daily',['x','y'],true);
+   assert.equal(sources[0].ownerTrainingPending,status==='pending');
+   assert.equal(sources[0].ownerPunchNeedsReview,expected);
+ }
 });
